@@ -1,10 +1,11 @@
-# ADR 0002 v1.1: HIYELX Studio Software Stack, Domain-Driven Architecture, Security, and Runtime Boundary
+# ADR 0002 v1.2: HIYELX Studio Software Stack, Domain-Driven Architecture, Security, and Runtime Boundary
 
-* **Status:** Accepted (v1.1 Final Architecture Decision)
-* **Date:** 2026-11-24 (v1.0: 2026-11-22)
+* **Status:** Accepted (v1.2 — Aligned with v1.0 Simulation-First RDE Roadmap)
+* **Date:** 2026-11-25 (v1.1: 2026-11-24, v1.0: 2026-11-22)
 * **Authors:** HIYELX Core Architecture Team
-* **Target Release:** Studio V0.1 (Visual Foundation: P1–P3) → V1.0 (Robotics IDE: P4, P5, P7) → V1.5 (P6) → V2.0 (P8, P9)
+* **Target Release:** Studio V0.1 (Visual Foundation: P1–P3) → v1.0 Simulation-First RDE (Faz 1–4: Project Wizard, Sim Topology, Kinematics/Motion Lab, 3D Sim & Replay) → v1.1 Hardware/Deploy (Faz 5–6) → v2.0 Cloud/ML (Faz 7+)
 * **Synchronized Companion Documents:**
+  * [`docs/plans/HIYELX_Technical_Architecture_v1.0_v2.0.md`](../plans/HIYELX_Technical_Architecture_v1.0_v2.0.md) (authoritative v1.0–v2.0 roadmap)
   * [`docs/architecture/studio-engineering-specification.md`](../architecture/studio-engineering-specification.md) (v1.1)
   * [`docs/plans/STUDIO_ROADMAP.md`](../plans/STUDIO_ROADMAP.md) (v1.1)
   * [`docs/architecture/studio-local-host.md`](../architecture/studio-local-host.md) (P2 frozen host contract)
@@ -43,7 +44,7 @@ Bu mimari karar kaydı (ADR), Studio'nun ürün vizyonunu, yazılım yığının
   * **Server / Runtime State:** TanStack Query (Runtime sağlık durumu, oturum ve canlı telemetri önbelleği; tek otorite Runtime).
 * **Görsel Mühendislik & Grafik Editörü:**
   * **Robot Builder / Node Canvas:** React Flow / xyflow + ELK.js (ELK.js yalnızca otomatik yerleşim algoritması olarak çalışır; grafın kendisi DAG ile sınırlandırılmaz).
-  * **3D Görselleştirme:** Three.js ilk sürümlerde zorunlu tutulmamış, V1.5+/V2.0 (URDF / TF ağacı) aşamasına ertelenmiştir.
+  * **3D Görselleştirme (v1.2 Güncellemesi):** Three.js tabanlı 3D Viewport ve 3D Gizmo (sürükle-çöz IK, erişilebilirlik/çarpışma vurgusu ve canlı simülasyon sahnesi) **v1.0 (Faz 2–3)** kapsamına alınmıştır; yalnızca opsiyonel fizik adaptörleri (`hiyelx[mujoco]`, `hiyelx[pybullet]`) ve ağır kinematik çözümleyiciler (`hiyelx[kinematics]`) çekirdekten ayrılmış marka soyutlama katmanı arkasında tutulur.
 * **Kod ve Konfigürasyon Editörü:** Monaco Editor (YAML, JSON ve P6'da kod düzenleme). Dil sunucusu (LSP), formatter, linter ve debugger (DAP) entegrasyonları P6 kapsamına bırakılmıştır.
 * **Telemetri & Grafikler:** Apache ECharts (yüksek frekanslı motor ve sensör zaman serisi).
 * **Tasarım Sistemi & UI Bileşenleri:** Tailwind CSS + Radix UI erişilebilir primitifler + Lucide ikonları (karanlık tema öncelikli, endüstriyel netlikte görsel dil).
@@ -116,7 +117,7 @@ Studio içerisinde dört veri modeli kesin sınırlarla ayrılmıştır ve birbi
 | Model Katmanı | Sorumluluk | Kalıcı Kaynak / Otorite |
 |---|---|---|
 | **Studio Project Model** | Proje kimliği, dosya ağacı, robot tasarımı yerleşim verisi, uygulamalar, testler, ortam profilleri | Yerel Dosya Sistemi (`hiyelx.project.yaml` ve proje dizini) |
-| **Robot Configuration Model** | Runtime'ın doğrulayıp çalıştırabileceği robot topolojisi ve bileşen ayarları | `robot/robot.yaml` (`RobotConfig` v2 şeması) |
+| **Robot Configuration Model** | Runtime'ın doğrulayıp çalıştırabileceği robot topolojisi, `backend: sim \| hardware` seçimi ve bileşen ayarları | `hiyelx.yaml` (v1.0 kanonik) veya `robot/robot.yaml` (`RobotConfig` v2 şeması — tam geriye dönük uyumlu) |
 | **Runtime State Model** | Çalışan robotun gerçek yaşam döngüsü, sağlık, cihaz ve telemetri durumu | **Yalnızca HIYELX Runtime** |
 | **UI State Model** | Açık paneller, aktif sekmeler, seçili düğüm, zoom/pan ve görünüm tercihleri | **Zustand** (yalnızca geçici bellek / yerel UI tercihi) |
 

@@ -12,6 +12,59 @@ export const STARTER_TEMPLATES = [
 
 export type StarterTemplate = (typeof STARTER_TEMPLATES)[number];
 
+export const V1_ROBOT_TEMPLATES = [
+  "4-dof-arm",
+  "6-dof-arm",
+  "diff-drive",
+  "gimbal",
+  "blank",
+] as const;
+
+export type V1RobotTemplate = (typeof V1_ROBOT_TEMPLATES)[number];
+
+export const V1_PHYSICS_ENGINES = ["kinematic", "mujoco", "pybullet"] as const;
+export type V1PhysicsEngine = (typeof V1_PHYSICS_ENGINES)[number];
+
+export interface V1TemplateInfo {
+  readonly id: V1RobotTemplate;
+  readonly label: string;
+  readonly summary: string;
+  readonly componentSummary: string;
+}
+
+export const V1_TEMPLATE_CATALOG: readonly V1TemplateInfo[] = [
+  {
+    id: "4-dof-arm",
+    label: "4-DOF Manipulator Arm",
+    summary: "4 revolute SimServo joints (MG995 profile) + parallel SimGripper.",
+    componentSummary: "4× sim.servo + 1× sim.gripper",
+  },
+  {
+    id: "6-dof-arm",
+    label: "6-DOF Articulated Arm",
+    summary: "6 revolute SimServo joints (XL430 profile) + wrist SimIMU + SimGripper.",
+    componentSummary: "6× sim.servo + 1× sim.imu + 1× sim.gripper",
+  },
+  {
+    id: "diff-drive",
+    label: "Differential Drive Mobile Base",
+    summary: "Dual SimBLDC wheels with SimEncoder feedback, SimIMU, and front SimRangeSensor.",
+    componentSummary: "2× sim.bldc + 2× sim.encoder + sim.imu + sim.range_sensor",
+  },
+  {
+    id: "gimbal",
+    label: "2-Axis Stabilized Gimbal",
+    summary: "Stabilized pan/tilt SimServo platform driven by a base SimIMU.",
+    componentSummary: "2× sim.servo + 1× sim.imu",
+  },
+  {
+    id: "blank",
+    label: "Blank Simulation Canvas",
+    summary: "Minimal valid hiyelx.yaml (backend: sim) ready for custom topology design.",
+    componentSummary: "0 components",
+  },
+];
+
 export class ProjectPathError extends Error {
   readonly path: string;
 
@@ -370,5 +423,294 @@ export function createStarterProjectSnapshot(
     ].join("\n"),
     graphYaml: stringifyYaml({ schema_version: "1", nodes: [], edges: [] }),
     layout: { schema_version: "1", positions: {} },
+  };
+}
+
+export function slugifyProjectId(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug.length > 0 ? slug : "hiyelx-robot";
+}
+
+export function createV1ProjectSnapshot(options: {
+  readonly template: V1RobotTemplate;
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly physicsEngine: V1PhysicsEngine;
+}): ProjectWorkspaceSnapshot {
+  const { template, projectId, projectName, physicsEngine } = options;
+  const manifest = projectManifestSchema.parse({
+    schema_version: "1",
+    project: {
+      id: projectId,
+      name: projectName,
+      version: "0.1.0",
+      description: `HIYELX v1.0 simulation-first project (${template} · ${physicsEngine})`,
+      template,
+    },
+    workspace: {
+      robot_config: "hiyelx.yaml",
+      graph_file: "robot/connections/graph.yaml",
+      layout_file: "robot/connections/layout.yaml",
+      default_profile: "sim",
+    },
+    profiles: {
+      sim: {
+        description: `Simulation profile (${physicsEngine})`,
+        overrides: "configs/sim.yaml",
+      },
+      dev: {
+        description: "Local developer profile",
+        overrides: "configs/dev.yaml",
+      },
+    },
+    runtime: {
+      min_version: "0.2.0a1",
+      robot_schema_version: "2",
+    },
+  });
+
+  type CompRow = {
+    readonly id: string;
+    readonly label: string;
+    readonly nodeKind: "actuator" | "sensor";
+    readonly category: "actuator" | "feedback" | "spatial";
+    readonly model: string;
+    readonly depends_on: readonly string[];
+    readonly settings: Readonly<Record<string, unknown>>;
+  };
+
+  let rows: CompRow[] = [];
+  if (template === "4-dof-arm") {
+    rows = [
+      {
+        id: "base_yaw",
+        label: "Base Yaw Servo",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.servo",
+        depends_on: [],
+        settings: { profile: "MG995", min_angle_deg: 0, max_angle_deg: 180, max_speed_deg_per_s: 180, max_torque_nm: 1.0 },
+      },
+      {
+        id: "shoulder_pitch",
+        label: "Shoulder Pitch Servo",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.servo",
+        depends_on: ["base_yaw"],
+        settings: { profile: "MG995", min_angle_deg: 15, max_angle_deg: 165, max_speed_deg_per_s: 150, max_torque_nm: 1.0 },
+      },
+      {
+        id: "elbow_pitch",
+        label: "Elbow Pitch Servo",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.servo",
+        depends_on: ["shoulder_pitch"],
+        settings: { profile: "MG995", min_angle_deg: 0, max_angle_deg: 180, max_speed_deg_per_s: 180, max_torque_nm: 1.0 },
+      },
+      {
+        id: "wrist_pitch",
+        label: "Wrist Pitch Servo",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.servo",
+        depends_on: ["elbow_pitch"],
+        settings: { profile: "MG995", min_angle_deg: 0, max_angle_deg: 180, max_speed_deg_per_s: 240, max_torque_nm: 1.0 },
+      },
+      {
+        id: "end_gripper",
+        label: "End Gripper",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.gripper",
+        depends_on: ["wrist_pitch"],
+        settings: { min_aperture_m: 0.0, max_aperture_m: 0.06, max_force_n: 25.0 },
+      },
+    ];
+  } else if (template === "6-dof-arm") {
+    const joints = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"];
+    rows = joints.map((jid, idx) => ({
+      id: jid,
+      label: `Joint ${idx + 1} (XL430)`,
+      nodeKind: "actuator" as const,
+      category: "actuator" as const,
+      model: "sim.servo",
+      depends_on: idx === 0 ? [] : [joints[idx - 1]!],
+      settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 240, max_torque_nm: 1.4 },
+    }));
+    rows.push(
+      {
+        id: "wrist_imu",
+        label: "Wrist IMU",
+        nodeKind: "sensor",
+        category: "spatial",
+        model: "sim.imu",
+        depends_on: ["joint_6"],
+        settings: { sample_rate_hz: 100.0 },
+      },
+      {
+        id: "tool_gripper",
+        label: "Tool Gripper",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.gripper",
+        depends_on: ["wrist_imu"],
+        settings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 40.0 },
+      },
+    );
+  } else if (template === "diff-drive") {
+    rows = [
+      {
+        id: "left_encoder",
+        label: "Left Encoder",
+        nodeKind: "sensor",
+        category: "feedback",
+        model: "sim.encoder",
+        depends_on: [],
+        settings: { resolution_cpr: 4096 },
+      },
+      {
+        id: "right_encoder",
+        label: "Right Encoder",
+        nodeKind: "sensor",
+        category: "feedback",
+        model: "sim.encoder",
+        depends_on: [],
+        settings: { resolution_cpr: 4096 },
+      },
+      {
+        id: "left_wheel",
+        label: "Left Wheel BLDC",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.bldc",
+        depends_on: ["left_encoder"],
+        settings: { max_rpm: 400.0, max_torque_nm: 4.0 },
+      },
+      {
+        id: "right_wheel",
+        label: "Right Wheel BLDC",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.bldc",
+        depends_on: ["right_encoder"],
+        settings: { max_rpm: 400.0, max_torque_nm: 4.0 },
+      },
+      {
+        id: "base_imu",
+        label: "Base IMU",
+        nodeKind: "sensor",
+        category: "spatial",
+        model: "sim.imu",
+        depends_on: [],
+        settings: { sample_rate_hz: 100.0 },
+      },
+      {
+        id: "front_range",
+        label: "Front Range Sensor",
+        nodeKind: "sensor",
+        category: "spatial",
+        model: "sim.range_sensor",
+        depends_on: ["base_imu"],
+        settings: { min_range_m: 0.05, max_range_m: 5.0, fov_deg: 20.0 },
+      },
+    ];
+  } else if (template === "gimbal") {
+    rows = [
+      {
+        id: "base_imu",
+        label: "Stabilizer IMU",
+        nodeKind: "sensor",
+        category: "spatial",
+        model: "sim.imu",
+        depends_on: [],
+        settings: { sample_rate_hz: 200.0 },
+      },
+      {
+        id: "pan_servo",
+        label: "Pan Servo (XL430)",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.servo",
+        depends_on: ["base_imu"],
+        settings: { profile: "XL430", min_angle_deg: -120, max_angle_deg: 120, max_speed_deg_per_s: 300, max_torque_nm: 1.4 },
+      },
+      {
+        id: "tilt_servo",
+        label: "Tilt Servo (XL430)",
+        nodeKind: "actuator",
+        category: "actuator",
+        model: "sim.servo",
+        depends_on: ["pan_servo"],
+        settings: { profile: "XL430", min_angle_deg: -60, max_angle_deg: 60, max_speed_deg_per_s: 300, max_torque_nm: 1.4 },
+      },
+    ];
+  }
+
+  const robotDoc = {
+    schema_version: "2",
+    backend: "sim",
+    physics_engine: physicsEngine,
+    robot: {
+      id: projectId,
+      name: projectName,
+      version: "0.1.0",
+      description: `HIYELX v1.0 simulation-first project (${template})`,
+    },
+    runtime: {
+      tick_rate_hz: 50.0,
+      log_level: "INFO",
+      history_retention_days: 7,
+    },
+    components: rows.map((row) => ({
+      id: row.id,
+      category: row.category,
+      model: row.model,
+      ...(row.depends_on.length > 0 ? { depends_on: [...row.depends_on] } : {}),
+      settings: { ...row.settings },
+    })),
+  };
+
+  const edges: { id: string; source: string; target: string; kind: "dependency" }[] = [];
+  for (const row of rows) {
+    for (const dep of row.depends_on) {
+      edges.push({
+        id: `dep-${dep}-${row.id}`,
+        source: dep,
+        target: row.id,
+        kind: "dependency",
+      });
+    }
+  }
+
+  const positions: Record<string, NodePosition> = {};
+  for (const [idx, row] of rows.entries()) {
+    positions[row.id] = { x: 80 + (idx % 4) * 240, y: 120 + Math.floor(idx / 4) * 160 };
+  }
+
+  return {
+    manifest,
+    robotYaml: `# HIYELX v1.0 Simulation-First Config (${template})\n${stringifyYaml(robotDoc)}`,
+    graphYaml: stringifyYaml({
+      schema_version: "1",
+      nodes: rows.map((row) => ({
+        id: row.id,
+        kind: row.nodeKind,
+        label: row.label,
+        component_id: row.id,
+        category: row.category,
+        model: row.model,
+      })),
+      edges,
+    }),
+    layout: {
+      schema_version: "1",
+      positions,
+    },
   };
 }

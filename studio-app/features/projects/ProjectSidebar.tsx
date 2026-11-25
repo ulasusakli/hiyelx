@@ -1,4 +1,4 @@
-import { FolderTree, Layers, PlusCircle } from "lucide-react";
+import { FolderTree, Layers, PlusCircle, Sparkles } from "lucide-react";
 import {
   STARTER_TEMPLATES,
   type ProjectManifest,
@@ -10,11 +10,13 @@ export function ProjectSidebar({
   activeProfile,
   onSelectProfile,
   onCreateFromTemplate,
+  onOpenWizard,
 }: {
   readonly manifest: ProjectManifest;
   readonly activeProfile: string;
   readonly onSelectProfile: (profile: string) => void;
   readonly onCreateFromTemplate: (template: StarterTemplate) => void;
+  readonly onOpenWizard: () => void;
 }) {
   const profileNames = Object.keys(manifest.profiles);
   const workspaceTree = [
@@ -83,6 +85,14 @@ export function ProjectSidebar({
       </div>
 
       <div className="mt-auto border-t border-slate-800 pt-3">
+        <button
+          type="button"
+          className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-md bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-500"
+          onClick={onOpenWizard}
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          New Project Wizard
+        </button>
         <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-400">
           <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
           New from starter template

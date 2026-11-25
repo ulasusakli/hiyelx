@@ -19,6 +19,13 @@ from hiyelx.project.errors import (
     ProjectValidationError,
     UnsupportedProjectSchemaVersionError,
 )
+from hiyelx.project.init_templates import (
+    CANONICAL_CONFIG_FILENAME,
+    SUPPORTED_PHYSICS_ENGINES,
+    V1_INIT_TEMPLATES,
+    InitializedRobotProject,
+    init_robot_project,
+)
 from hiyelx.project.loader import (
     PROJECT_MANIFEST_FILENAME,
     atomic_write_text,
@@ -51,18 +58,22 @@ from hiyelx.project.models import (
 from hiyelx.project.templates import STARTER_TEMPLATES, create_studio_project
 
 __all__ = [
+    "CANONICAL_CONFIG_FILENAME",
     "PROJECT_MANIFEST_FILENAME",
     "STARTER_TEMPLATES",
     "SUPPORTED_GRAPH_SCHEMA_VERSION",
     "SUPPORTED_LAYOUT_SCHEMA_VERSION",
+    "SUPPORTED_PHYSICS_ENGINES",
     "SUPPORTED_PROJECT_SCHEMA_VERSION",
     "SUPPORTED_WORKFLOW_SCHEMA_VERSION",
+    "V1_INIT_TEMPLATES",
     "ApplicationMetadata",
     "ApplicationWorkflowDocument",
     "CanvasLayoutDocument",
     "GraphDependencyCycleError",
     "GraphEdge",
     "GraphNode",
+    "InitializedRobotProject",
     "LoadedStudioProject",
     "NodePosition",
     "ProfileDefinition",
@@ -83,6 +94,7 @@ __all__ = [
     "WorkspacePaths",
     "atomic_write_text",
     "create_studio_project",
+    "init_robot_project",
     "load_canvas_layout",
     "load_project_manifest",
     "load_robot_graph",

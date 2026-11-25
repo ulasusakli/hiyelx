@@ -6,8 +6,10 @@ import {
   ProjectPathError,
   STARTER_TEMPLATES,
   UnsupportedProjectSchemaError,
+  V1_ROBOT_TEMPLATES,
   assertSafeRelativePath,
   createStarterProjectSnapshot,
+  createV1ProjectSnapshot,
   parseProjectManifestYaml,
   serializeProjectManifestYaml,
 } from "@hiyelx/project-engine";
@@ -145,6 +147,52 @@ describe("P4.2 shared engine packages", () => {
         "base_imu",
         "front_camera",
       ]);
+    }
+  });
+
+  it.each(V1_ROBOT_TEMPLATES)(
+    "creates valid v1.0 simulation-first snapshot for %s with sim presets and acyclic DAG",
+    (template) => {
+      const bundle = createV1ProjectSnapshot({
+        template,
+        projectId: `v1-${template}`,
+        projectName: `V1 ${template}`,
+        physicsEngine: "mujoco",
+      });
+      const validated = validateRobotConfigYaml(bundle.robotYaml);
+      expect(validated.ok).toBe(true);
+      if (validated.ok) {
+        expect(validated.config.backend).toBe("sim");
+        expect(validated.config.physics_engine).toBe("mujoco");
+      }
+      const graph = parseRobotGraphYaml(bundle.graphYaml);
+      const dag = validateDependencyDag(graph);
+      expect(dag.ok).toBe(true);
+    },
+  );
+
+  it("rejects out-of-bounds simulation preset limits before saving", () => {
+    const badServoLimits = validateRobotConfigYaml(
+      [
+        'schema_version: "2"',
+        "backend: sim",
+        "robot:",
+        '  id: "bad-arm"',
+        '  name: "Bad Arm"',
+        "components:",
+        '  - id: "joint_1"',
+        '    category: "actuator"',
+        '    model: "sim.servo"',
+        "    settings:",
+        "      min_angle_deg: 180",
+        "      max_angle_deg: 90",
+        "      max_torque_nm: -1",
+      ].join("\n"),
+    );
+    expect(badServoLimits.ok).toBe(false);
+    if (!badServoLimits.ok) {
+      expect(badServoLimits.diagnostics.some((d) => d.message.includes("min_angle_deg"))).toBe(true);
+      expect(badServoLimits.diagnostics.some((d) => d.message.includes("max_torque_nm"))).toBe(true);
     }
   });
 });

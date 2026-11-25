@@ -18,6 +18,9 @@ from hiyelx.resources import ResourceIdentity
 
 SUPPORTED_ROBOT_SCHEMA_VERSION: Final = "2"
 
+BackendMode = Literal["sim", "hardware"]
+PhysicsEngine = Literal["kinematic", "mujoco", "pybullet"]
+
 
 def _resource_identity(value: object) -> ResourceIdentity:
     if isinstance(value, ResourceIdentity):
@@ -149,6 +152,8 @@ class RobotConfig(BaseModel):
     )
 
     schema_version: Literal["2"] = "2"
+    backend: BackendMode = "sim"
+    physics_engine: PhysicsEngine = "kinematic"
     robot: RobotMetadata
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     components: list[ComponentDefinition]

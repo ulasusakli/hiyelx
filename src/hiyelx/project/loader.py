@@ -202,6 +202,8 @@ def serialize_robot_config_yaml(config: RobotConfig) -> str:
     """Serialize a validated RobotConfig v2 into canonical YAML."""
     payload: dict[str, object] = {
         "schema_version": config.schema_version,
+        "backend": config.backend,
+        "physics_engine": config.physics_engine,
         "robot": config.robot.model_dump(mode="json", exclude_none=True),
         "runtime": config.runtime.model_dump(mode="json"),
         "components": [

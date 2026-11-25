@@ -3,7 +3,9 @@
 from hiyelx.config.v2.loader import load_robot_config, load_robot_config_from_str
 from hiyelx.config.v2.models import (
     SUPPORTED_ROBOT_SCHEMA_VERSION,
+    BackendMode,
     ComponentDefinition,
+    PhysicsEngine,
     RobotConfig,
     RobotMetadata,
     RuntimeSettings,
@@ -11,7 +13,9 @@ from hiyelx.config.v2.models import (
 
 __all__ = [
     "SUPPORTED_ROBOT_SCHEMA_VERSION",
+    "BackendMode",
     "ComponentDefinition",
+    "PhysicsEngine",
     "RobotConfig",
     "RobotMetadata",
     "RuntimeSettings",

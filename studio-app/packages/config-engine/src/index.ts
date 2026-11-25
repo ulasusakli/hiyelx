@@ -11,6 +11,12 @@ import {
 
 export const SUPPORTED_ROBOT_SCHEMA_VERSION = "2" as const;
 
+export const BACKEND_MODES = ["sim", "hardware"] as const;
+export type BackendMode = (typeof BACKEND_MODES)[number];
+
+export const PHYSICS_ENGINES = ["kinematic", "mujoco", "pybullet"] as const;
+export type PhysicsEngine = (typeof PHYSICS_ENGINES)[number];
+
 const nonBlank = z.string().refine((value) => value.trim().length > 0, "Must not be blank");
 
 export const robotMetadataSchema = z
@@ -44,6 +50,8 @@ export const componentDefinitionSchema = z
 export const robotConfigSchema = z
   .object({
     schema_version: z.literal(SUPPORTED_ROBOT_SCHEMA_VERSION),
+    backend: z.enum(BACKEND_MODES).default("sim"),
+    physics_engine: z.enum(PHYSICS_ENGINES).default("kinematic"),
     robot: robotMetadataSchema,
     runtime: runtimeSettingsSchema.default({
       tick_rate_hz: 100.0,
@@ -90,6 +98,8 @@ export const robotConfigSchema = z
         }
         seenDeps.add(dep);
       }
+
+      validateSimPresetSettings(comp, index, ctx);
     }
 
     const cycle = detectComponentDependencyCycle(config.components);
@@ -101,6 +111,130 @@ export const robotConfigSchema = z
       });
     }
   });
+
+function finiteNumberOrUndefined(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function validateSimPresetSettings(
+  comp: ComponentDefinition,
+  index: number,
+  ctx: z.RefinementCtx,
+): void {
+  const settings = comp.settings;
+  if (comp.model === "sim.servo") {
+    const minAngle = finiteNumberOrUndefined(settings["min_angle_deg"]);
+    const maxAngle = finiteNumberOrUndefined(settings["max_angle_deg"]);
+    const maxSpeed = finiteNumberOrUndefined(settings["max_speed_deg_per_s"]);
+    const maxTorque = finiteNumberOrUndefined(settings["max_torque_nm"]);
+    if (minAngle !== undefined && maxAngle !== undefined && minAngle >= maxAngle) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings"],
+        message: `SimServo "${comp.id}" min_angle_deg (${minAngle}) must be less than max_angle_deg (${maxAngle})`,
+      });
+    }
+    if (maxSpeed !== undefined && maxSpeed <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "max_speed_deg_per_s"],
+        message: `SimServo "${comp.id}" max_speed_deg_per_s must be positive`,
+      });
+    }
+    if (maxTorque !== undefined && maxTorque <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "max_torque_nm"],
+        message: `SimServo "${comp.id}" max_torque_nm must be positive`,
+      });
+    }
+  } else if (comp.model === "sim.bldc") {
+    const maxRpm = finiteNumberOrUndefined(settings["max_rpm"]);
+    const maxTorque = finiteNumberOrUndefined(settings["max_torque_nm"]);
+    if (maxRpm !== undefined && maxRpm <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "max_rpm"],
+        message: `SimBLDC "${comp.id}" max_rpm must be positive`,
+      });
+    }
+    if (maxTorque !== undefined && maxTorque <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "max_torque_nm"],
+        message: `SimBLDC "${comp.id}" max_torque_nm must be positive`,
+      });
+    }
+  } else if (comp.model === "sim.gripper") {
+    const minAp = finiteNumberOrUndefined(settings["min_aperture_m"]);
+    const maxAp = finiteNumberOrUndefined(settings["max_aperture_m"]);
+    const maxForce = finiteNumberOrUndefined(settings["max_force_n"]);
+    if (minAp !== undefined && minAp < 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "min_aperture_m"],
+        message: `SimGripper "${comp.id}" min_aperture_m must be non-negative`,
+      });
+    }
+    if (minAp !== undefined && maxAp !== undefined && minAp >= maxAp) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings"],
+        message: `SimGripper "${comp.id}" max_aperture_m must exceed min_aperture_m`,
+      });
+    }
+    if (maxForce !== undefined && maxForce <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "max_force_n"],
+        message: `SimGripper "${comp.id}" max_force_n must be positive`,
+      });
+    }
+  } else if (comp.model === "sim.range_sensor") {
+    const minRange = finiteNumberOrUndefined(settings["min_range_m"]);
+    const maxRange = finiteNumberOrUndefined(settings["max_range_m"]);
+    const fov = finiteNumberOrUndefined(settings["fov_deg"]);
+    if (minRange !== undefined && minRange < 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "min_range_m"],
+        message: `SimRangeSensor "${comp.id}" min_range_m must be non-negative`,
+      });
+    }
+    if (minRange !== undefined && maxRange !== undefined && minRange >= maxRange) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings"],
+        message: `SimRangeSensor "${comp.id}" max_range_m must exceed min_range_m`,
+      });
+    }
+    if (fov !== undefined && (fov <= 0 || fov > 360)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "fov_deg"],
+        message: `SimRangeSensor "${comp.id}" fov_deg must be within (0, 360]`,
+      });
+    }
+  } else if (comp.model === "sim.encoder") {
+    const cpr = finiteNumberOrUndefined(settings["resolution_cpr"]);
+    if (cpr !== undefined && (!Number.isInteger(cpr) || cpr <= 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "resolution_cpr"],
+        message: `SimEncoder "${comp.id}" resolution_cpr must be a positive integer`,
+      });
+    }
+  } else if (comp.model === "sim.imu") {
+    const hz = finiteNumberOrUndefined(settings["sample_rate_hz"]);
+    if (hz !== undefined && hz <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "sample_rate_hz"],
+        message: `SimIMU "${comp.id}" sample_rate_hz must be positive`,
+      });
+    }
+  }
+}
 
 export type ComponentDefinition = z.infer<typeof componentDefinitionSchema>;
 export type RobotConfig = z.infer<typeof robotConfigSchema>;
@@ -236,6 +370,8 @@ export function patchRobotConfigYamlRoundTrip(
   }
 
   doc.setIn(["schema_version"], validated.schema_version);
+  doc.setIn(["backend"], validated.backend);
+  doc.setIn(["physics_engine"], validated.physics_engine);
   doc.setIn(["robot", "id"], validated.robot.id);
   doc.setIn(["robot", "name"], validated.robot.name);
   doc.setIn(["robot", "version"], validated.robot.version);
@@ -270,6 +406,68 @@ export interface BuiltInModelSpec {
 }
 
 export const BUILTIN_COMPONENT_CATALOG: readonly BuiltInModelSpec[] = [
+  {
+    model: "sim.servo",
+    label: "SimServo (MG995/XL430)",
+    category: "actuator",
+    defaultSettings: {
+      profile: "MG995",
+      min_angle_deg: 0.0,
+      max_angle_deg: 180.0,
+      max_speed_deg_per_s: 300.0,
+      max_torque_nm: 1.0,
+    },
+    capabilities: [
+      "can_set_position",
+      "can_set_velocity",
+      "has_angular_position",
+      "has_angular_velocity",
+    ],
+  },
+  {
+    model: "sim.bldc",
+    label: "SimBLDC Brushless",
+    category: "actuator",
+    defaultSettings: { max_rpm: 1200.0, max_torque_nm: 5.0 },
+    capabilities: [
+      "can_set_velocity",
+      "can_set_torque",
+      "has_angular_position",
+      "has_angular_velocity",
+    ],
+  },
+  {
+    model: "sim.gripper",
+    label: "SimGripper",
+    category: "actuator",
+    defaultSettings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 40.0 },
+    capabilities: ["can_set_aperture", "can_set_torque"],
+  },
+  {
+    model: "sim.imu",
+    label: "SimIMU 9-DOF",
+    category: "spatial",
+    defaultSettings: { sample_rate_hz: 100.0 },
+    capabilities: [
+      "has_orientation_quaternion",
+      "has_angular_velocity_3d",
+      "has_linear_acceleration_3d",
+    ],
+  },
+  {
+    model: "sim.encoder",
+    label: "SimEncoder",
+    category: "feedback",
+    defaultSettings: { resolution_cpr: 4096 },
+    capabilities: ["has_encoder_ticks", "has_angular_position", "has_angular_velocity"],
+  },
+  {
+    model: "sim.range_sensor",
+    label: "SimRangeSensor",
+    category: "spatial",
+    defaultSettings: { min_range_m: 0.02, max_range_m: 4.0, fov_deg: 15.0 },
+    capabilities: ["has_range_meters"],
+  },
   {
     model: "mock.motor",
     label: "Simulated / Mock Motor",

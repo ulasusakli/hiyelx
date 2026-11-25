@@ -135,4 +135,37 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
       "uv run hiyelx validate-config robot/robot.yaml",
     );
   });
+
+  it("creates a 4-DOF arm simulation project via the 3-step Project Creation Wizard", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "New Project Wizard" }));
+    expect(screen.getByRole("dialog", { name: "New Project Wizard" })).toBeInTheDocument();
+
+    // Step 1: pick 4-dof-arm and proceed
+    fireEvent.click(screen.getByRole("button", { name: /4-DOF Manipulator Arm/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    // Step 2: set name & select MuJoCo physics
+    const nameInput = screen.getByLabelText("Project Name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "Lab 4DOF Arm" } });
+    fireEvent.click(screen.getByRole("button", { name: /MuJoCo Full Physics/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    // Step 3: review CLI command & create
+    expect(screen.getByText(/hiyelx init "Lab 4DOF Arm" --template 4-dof-arm --physics mujoco/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create Project" }));
+
+    expect(screen.queryByRole("dialog", { name: "New Project Wizard" })).not.toBeInTheDocument();
+    expect(screen.getByText("Lab 4DOF Arm")).toBeInTheDocument();
+    expect(screen.getByText("Lifecycle depends_on DAG valid")).toBeInTheDocument();
+
+    // Verify generated YAML has backend: sim, physics_engine: mujoco, and base_yaw sim.servo
+    fireEvent.click(screen.getByRole("button", { name: "Config & YAML" }));
+    const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
+    expect(editor.value).toContain("backend: sim");
+    expect(editor.value).toContain("physics_engine: mujoco");
+    expect(editor.value).toContain("base_yaw");
+    expect(editor.value).toContain("sim.servo");
+  });
 });

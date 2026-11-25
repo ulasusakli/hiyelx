@@ -40,6 +40,7 @@ import {
 } from "@hiyelx/manifest-engine";
 import {
   createStarterProjectSnapshot,
+  createV1ProjectSnapshot,
   serializeProjectManifestYaml,
   type CanvasLayoutDocument,
   type ProjectManifest,
@@ -67,6 +68,10 @@ import { DiagnosticsView } from "../../../../features/diagnostics/DiagnosticsVie
 import { ComponentExplorerView } from "../../../../features/explorer/ComponentExplorerView.tsx";
 import { MonitorView, type StreamConnectionStatus } from "../../../../features/monitor/MonitorView.tsx";
 import { ProjectSidebar } from "../../../../features/projects/ProjectSidebar.tsx";
+import {
+  ProjectWizardModal,
+  type ProjectWizardSelection,
+} from "../../../../features/projects/ProjectWizardModal.tsx";
 import { RobotBuilderCanvas } from "../../../../features/robot-builder/RobotBuilderCanvas.tsx";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
@@ -97,6 +102,7 @@ function StudioWorkbench() {
     const parsed = validateRobotConfigYaml(initialBundle.robotYaml);
     return createStarterWorkflow(parsed.ok ? parsed.config : null);
   });
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   // P7 bounded telemetry ring buffer + live 127.0.0.1 SSE connection state.
   const telemetryBufferRef = useRef(new TelemetryRingBuffer<TelemetryFrame>(120));
@@ -153,6 +159,20 @@ function StudioWorkbench() {
     setWorkflow(createStarterWorkflow(parsed.ok ? parsed.config : null));
     setSelectedNodeId(null);
     setActiveProfile(next.manifest.workspace.default_profile);
+  }
+
+  function handleCreateFromWizard(selection: ProjectWizardSelection) {
+    const next = createV1ProjectSnapshot(selection);
+    setManifest(next.manifest);
+    setSavedRobotYaml(next.robotYaml);
+    setWorkingRobotYaml(next.robotYaml);
+    setGraph(parseRobotGraphYaml(next.graphYaml));
+    setLayout(next.layout);
+    const parsed = validateRobotConfigYaml(next.robotYaml);
+    setWorkflow(createStarterWorkflow(parsed.ok ? parsed.config : null));
+    setSelectedNodeId(null);
+    setActiveProfile(next.manifest.workspace.default_profile);
+    setActiveView("builder");
   }
 
   function applyConfigUpdate(nextConfig: RobotConfig) {
@@ -546,6 +566,12 @@ function StudioWorkbench() {
       },
     },
     {
+      id: "project-wizard",
+      label: "Open 3-Step Project Creation Wizard",
+      group: "Project",
+      onRun: () => setWizardOpen(true),
+    },
+    {
       id: "template-rover",
       label: "Load Template: canonical-mock-rover",
       group: "Project",
@@ -634,6 +660,7 @@ function StudioWorkbench() {
           activeProfile={activeProfile}
           onSelectProfile={setActiveProfile}
           onCreateFromTemplate={loadTemplate}
+          onOpenWizard={() => setWizardOpen(true)}
         />
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -751,11 +778,20 @@ function StudioWorkbench() {
       <footer className="flex h-7 shrink-0 items-center justify-between border-t border-slate-800 bg-slate-900 px-4 font-mono text-[11px] text-slate-400">
         <span>
           Local-first · No direct hardware access · Profile: {activeProfile}
+          {validation.ok
+            ? ` · Backend: ${validation.config.backend} · Physics: ${validation.config.physics_engine}`
+            : ""}
         </span>
         <span>
           Schema: project v{manifest.schema_version} · robot v{manifest.runtime.robot_schema_version}
         </span>
       </footer>
+
+      <ProjectWizardModal
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onCreateProject={handleCreateFromWizard}
+      />
 
       <CommandPalette
         open={commandPaletteOpen}

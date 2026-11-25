@@ -24,6 +24,13 @@ from hiyelx.config.v2 import RobotConfig, load_robot_config
 from hiyelx.core import ComponentRegistry
 from hiyelx.drivers.dynamixel import register_dynamixel_xl430_motor
 from hiyelx.models import ModelRegistry
+from hiyelx.presets.sim import register_sim_presets
+from hiyelx.project import (
+    SUPPORTED_PHYSICS_ENGINES,
+    V1_INIT_TEMPLATES,
+    ProjectTemplateError,
+    init_robot_project,
+)
 from hiyelx.resources import ResourceIdentity
 from hiyelx.rpc import MotorGrpcServer, RpcTransportState
 from hiyelx.rpc.generated import motor_pb2, motor_pb2_grpc
@@ -93,6 +100,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     arguments = parser.parse_args(argv)
 
+    if arguments.command == "init":
+        return _init_project(
+            arguments.name,
+            template=arguments.template,
+            physics_engine=arguments.physics,
+            output=arguments.output,
+        )
     if arguments.command == "validate-config":
         return _validate_config(arguments.path)
     if arguments.command == "run":
@@ -152,6 +166,30 @@ def _parser() -> argparse.ArgumentParser:
         description="HIYELX local developer workflows",
     )
     commands = parser.add_subparsers(dest="command")
+
+    init_cmd = commands.add_parser(
+        "init",
+        help="create a simulation-first HIYELX v1.0 robot project from a template",
+    )
+    init_cmd.add_argument("name", help="project name (also used as default target folder)")
+    init_cmd.add_argument(
+        "--template",
+        choices=V1_INIT_TEMPLATES,
+        default="4-dof-arm",
+        help="starter robot template (default: 4-dof-arm)",
+    )
+    init_cmd.add_argument(
+        "--physics",
+        choices=SUPPORTED_PHYSICS_ENGINES,
+        default="kinematic",
+        help="simulation physics mode (default: kinematic)",
+    )
+    init_cmd.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="optional destination directory (defaults to ./<name>)",
+    )
 
     validate = commands.add_parser(
         "validate-config",
@@ -673,6 +711,34 @@ def _runtime_failure(code: RuntimeCliExitCode, message: str) -> int:
     return code
 
 
+def _init_project(
+    name: str,
+    *,
+    template: str,
+    physics_engine: str,
+    output: Path | None,
+) -> int:
+    target = Path(name) if output is None else output
+    try:
+        project = init_robot_project(
+            target,
+            project_name=name,
+            template=template,
+            physics_engine=physics_engine,
+        )
+    except (ProjectTemplateError, OSError) as error:
+        print(f"error: project initialization failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    print(f"project={project.project_id}")
+    print(f"template={project.template}")
+    print("backend=sim")
+    print(f"physics={project.physics_engine}")
+    print(f"config={project.config_path}")
+    print(f"files={len(project.created_files)}")
+    return SUCCESS
+
+
 def _validate_config(path: Path) -> int:
     try:
         load_config(path)
@@ -705,6 +771,7 @@ async def _async_run_robot(path: Path, *, duration: float = 0.0) -> int:
         config = load_robot_config(path)
         registry = ComponentRegistry()
         register_mock_components(registry)
+        register_sim_presets(registry)
         is_v2 = True
     except ConfigurationError:
         try:
