@@ -21,6 +21,13 @@ dependencies = [
 [project.scripts]
 hiyelx = "hiyelx.cli:main"
 
+[project.optional-dependencies]
+kinematics = [
+  "pin>=2.7",
+  "pin-pink>=3.0",
+  "scipy>=1.14",
+]
+
 [dependency-groups]
 dev = [
   "grpcio-tools>=1.75,<2",

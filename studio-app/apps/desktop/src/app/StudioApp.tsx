@@ -4,6 +4,7 @@ import {
   Activity,
   Code2,
   Command,
+  Compass,
   GitCompare,
   Network,
   Package,
@@ -66,6 +67,7 @@ import { DataFlowView } from "../../../../features/data-flow/DataFlowView.tsx";
 import { DevEnvView } from "../../../../features/dev-env/DevEnvView.tsx";
 import { DiagnosticsView } from "../../../../features/diagnostics/DiagnosticsView.tsx";
 import { ComponentExplorerView } from "../../../../features/explorer/ComponentExplorerView.tsx";
+import { KinematicsLabView } from "../../../../features/kinematics/KinematicsLabView.tsx";
 import { MonitorView, type StreamConnectionStatus } from "../../../../features/monitor/MonitorView.tsx";
 import { ProjectSidebar } from "../../../../features/projects/ProjectSidebar.tsx";
 import {
@@ -510,6 +512,12 @@ function StudioWorkbench() {
       onRun: () => setActiveView("builder"),
     },
     {
+      id: "view-kinematics",
+      label: "Switch to Kinematics & Motion Lab (v1.0)",
+      group: "Navigation",
+      onRun: () => setActiveView("kinematics"),
+    },
+    {
       id: "view-data-flow",
       label: "Switch to Connection & Data Flow Designer (M06)",
       group: "Navigation",
@@ -587,6 +595,7 @@ function StudioWorkbench() {
 
   const navItems: readonly { id: StudioViewId; label: string; icon: typeof Network }[] = [
     { id: "builder", label: "Robot Builder", icon: Network },
+    { id: "kinematics", label: "Kinematics", icon: Compass },
     { id: "data-flow", label: "Data Flow", icon: Waves },
     { id: "explorer", label: "Components", icon: Package },
     { id: "config", label: "Config & YAML", icon: Code2 },
@@ -679,6 +688,10 @@ function StudioWorkbench() {
                 void handleAutoLayout();
               }}
             />
+          )}
+
+          {activeView === "kinematics" && (
+            <KinematicsLabView initialTemplate={manifest.project.template} />
           )}
 
           {activeView === "data-flow" && (

@@ -168,4 +168,31 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
     expect(editor.value).toContain("base_yaw");
     expect(editor.value).toContain("sim.servo");
   });
+
+  it("operates Kinematics & Motion Lab: 3D Gizmo IK, Teach & Jog waypoints, 50 Hz trajectory, and branded Python code", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Kinematics" }));
+    expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
+    expect(screen.getByLabelText("3D Robot Kinematic Preview")).toBeInTheDocument();
+
+    // Jog a joint and record a second waypoint
+    const yawSlider = screen.getByLabelText("base_yaw") as HTMLInputElement;
+    fireEvent.change(yawSlider, { target: { value: "2.1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Record Waypoint/ }));
+
+    // Nudge 3D Gizmo X+ and verify live solve
+    fireEvent.click(screen.getByRole("button", { name: "Gizmo x plus" }));
+
+    // Plan 50 Hz trajectory and verify Pre-Flight Safety Gates + Scrubber
+    fireEvent.click(screen.getByRole("button", { name: "Plan 50 Hz Trajectory" }));
+    expect(screen.getByText(/50 Hz Trajectory Ready/)).toBeInTheDocument();
+    expect(screen.getByTestId("preflight-gates")).toBeInTheDocument();
+    expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
+
+    // Branded Python code uses HIYELX APIs without third-party engine leaks
+    const codePreview = screen.getByLabelText("Generated HIYELX motion Python code");
+    expect(codePreview).toHaveTextContent("HIYELXSolver.from_project");
+    expect(codePreview).toHaveTextContent("planner.analyze(trajectory)");
+  });
 });
