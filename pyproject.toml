@@ -27,6 +27,12 @@ kinematics = [
   "pin-pink>=3.0",
   "scipy>=1.14",
 ]
+mujoco = [
+  "mujoco>=3.2",
+]
+pybullet = [
+  "pybullet>=3.2",
+]
 
 [dependency-groups]
 dev = [

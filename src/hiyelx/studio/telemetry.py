@@ -8,6 +8,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Final
 
 from hiyelx.simulation import SimulationPreviewSnapshot
@@ -15,6 +16,25 @@ from hiyelx.simulation import SimulationPreviewSnapshot
 TELEMETRY_SCHEMA_VERSION: Final = "1"
 DEFAULT_TELEMETRY_BUFFER_LIMIT: Final = 256
 DEFAULT_TELEMETRY_SAMPLE_HZ: Final = 2.0
+MIN_STUDIO_STREAM_HZ: Final = 1.0
+MAX_STUDIO_STREAM_HZ: Final = 30.0
+DEFAULT_3D_STREAM_HZ: Final = 20.0
+
+
+def validate_stream_rate_hz(rate_hz: float) -> float:
+    """Validate configurable Studio SSE stream frequency within [1.0, 30.0] Hz."""
+    if not isfinite(rate_hz) or not (MIN_STUDIO_STREAM_HZ <= rate_hz <= MAX_STUDIO_STREAM_HZ):
+        msg = (
+            f"stream_rate_hz must be within "
+            f"[{MIN_STUDIO_STREAM_HZ:.1f}, {MAX_STUDIO_STREAM_HZ:.1f}] Hz"
+        )
+        raise ValueError(msg)
+    return float(rate_hz)
+
+
+def interval_seconds_for_hz(rate_hz: float) -> float:
+    """Return the SSE polling interval in seconds for a validated Hz rate."""
+    return 1.0 / validate_stream_rate_hz(rate_hz)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +148,74 @@ class BoundedTelemetryRingBuffer[T]:
 def classify_fault(reason: str) -> FaultDiagnosis:
     """Map sanitized Runtime health/error strings to actionable best-effort diagnostics."""
     normalized = reason.strip().lower()
+    if "obstacle_collision" in normalized or "obstacle collision" in normalized:
+        return FaultDiagnosis(
+            fault_code="OBSTACLE_COLLISION",
+            severity="error",
+            title="Scene obstacle collision clearance violated; safe_stop() enforced",
+            likely_causes=(
+                "End-effector or link entered minimum safety clearance around a scene obstacle.",
+            ),
+            recommended_checks=(
+                "Re-plan path in Kinematics Lab with obstacle clearance enabled.",
+                "Adjust scene obstacle placement or reduce approach speed.",
+            ),
+        )
+    if "torque_saturation" in normalized or "torque saturation" in normalized:
+        return FaultDiagnosis(
+            fault_code="TORQUE_SATURATION",
+            severity="error",
+            title="Actuator torque saturation triggered safe_stop()",
+            likely_causes=(
+                "Payload, contact, or acceleration exceeded actuator max_torque_nm.",
+                "Injected torque saturation fault scenario active in simulation.",
+            ),
+            recommended_checks=(
+                "Inspect peak torque % in Kinematics & Motion Lab Pre-Flight Analysis.",
+                "Reduce max_speed or acceleration scale before resetting safe_stop.",
+            ),
+        )
+    if "sensor_disconnect" in normalized or "sensor disconnect" in normalized:
+        return FaultDiagnosis(
+            fault_code="SENSOR_DISCONNECT",
+            severity="error",
+            title="Sensor feed disconnected; safe_stop() enforced",
+            likely_causes=(
+                "Required feedback or spatial sensor stopped producing frames.",
+                "Injected sensor disconnect fault scenario active in simulation.",
+            ),
+            recommended_checks=(
+                "Verify sensor lifecycle health and dependency order in Robot Builder.",
+                "Clear fault condition and re-run pre-flight checks before restarting.",
+            ),
+        )
+    if "packet_loss" in normalized or "packet loss" in normalized:
+        return FaultDiagnosis(
+            fault_code="PACKET_LOSS_EXCEEDED",
+            severity="error",
+            title="Consecutive command packet loss exceeded threshold",
+            likely_causes=(
+                "Transport link dropped consecutive actuator command frames.",
+                "Injected packet loss fault scenario active in simulation.",
+            ),
+            recommended_checks=(
+                "Check sequence gap counters and bus congestion metrics in Monitor (M10).",
+                "Verify watchdog timeout margin before resuming.",
+            ),
+        )
+    if "latency" in normalized and "exceeded" in normalized:
+        return FaultDiagnosis(
+            fault_code="LATENCY_DEADLINE_EXCEEDED",
+            severity="error",
+            title="Command latency exceeded control-loop deadline",
+            likely_causes=(
+                "Control command arrived later than the configured latency budget.",
+                "Injected artificial latency fault scenario active in simulation.",
+            ),
+            recommended_checks=(
+                "Reduce control-loop jitter or adjust physics/telemetry decimation rates.",
+            ),
+        )
     if "deadline exceeded" in normalized:
         return FaultDiagnosis(
             fault_code="OPERATION_DEADLINE_EXCEEDED",

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Activity,
+  Box,
   Code2,
   Command,
   Compass,
@@ -23,6 +24,7 @@ import {
   patchRobotConfigYamlRoundTrip,
   validateRobotConfigYaml,
   type BuiltInModelSpec,
+  type PhysicsEngine,
   type RobotConfig,
 } from "@hiyelx/config-engine";
 import {
@@ -75,6 +77,7 @@ import {
   type ProjectWizardSelection,
 } from "../../../../features/projects/ProjectWizardModal.tsx";
 import { RobotBuilderCanvas } from "../../../../features/robot-builder/RobotBuilderCanvas.tsx";
+import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
 
@@ -518,6 +521,12 @@ function StudioWorkbench() {
       onRun: () => setActiveView("kinematics"),
     },
     {
+      id: "view-simulation",
+      label: "Switch to Live 3D Simulation & Fault Stage (v1.0)",
+      group: "Navigation",
+      onRun: () => setActiveView("simulation"),
+    },
+    {
       id: "view-data-flow",
       label: "Switch to Connection & Data Flow Designer (M06)",
       group: "Navigation",
@@ -596,6 +605,7 @@ function StudioWorkbench() {
   const navItems: readonly { id: StudioViewId; label: string; icon: typeof Network }[] = [
     { id: "builder", label: "Robot Builder", icon: Network },
     { id: "kinematics", label: "Kinematics", icon: Compass },
+    { id: "simulation", label: "Sim Stage", icon: Box },
     { id: "data-flow", label: "Data Flow", icon: Waves },
     { id: "explorer", label: "Components", icon: Package },
     { id: "config", label: "Config & YAML", icon: Code2 },
@@ -692,6 +702,20 @@ function StudioWorkbench() {
 
           {activeView === "kinematics" && (
             <KinematicsLabView initialTemplate={manifest.project.template} />
+          )}
+
+          {activeView === "simulation" && (
+            <SimulationStageView
+              projectTemplate={manifest.project.template}
+              physicsEngine={validation.ok ? validation.config.physics_engine : "kinematic"}
+              onChangePhysicsEngine={(engine: PhysicsEngine) => {
+                if (!validation.ok) return;
+                applyConfigUpdate({ ...validation.config, physics_engine: engine });
+              }}
+              onEmitFaultLog={(record) => {
+                setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+              }}
+            />
           )}
 
           {activeView === "data-flow" && (

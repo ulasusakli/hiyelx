@@ -203,6 +203,79 @@ export interface FaultDiagnosis {
 
 export function classifyFault(reason: string): FaultDiagnosis {
   const normalized = reason.trim().toLowerCase();
+  if (normalized.includes("obstacle_collision") || normalized.includes("obstacle collision")) {
+    return {
+      faultCode: "OBSTACLE_COLLISION",
+      severity: "error",
+      title: "Scene obstacle collision clearance violated; safe_stop() enforced",
+      likelyCauses: [
+        "End-effector or link entered minimum safety clearance around a scene obstacle.",
+      ],
+      recommendedChecks: [
+        "Re-plan path in Kinematics Lab with obstacle clearance enabled.",
+        "Adjust scene obstacle placement or reduce approach speed.",
+      ],
+    };
+  }
+  if (normalized.includes("torque_saturation") || normalized.includes("torque saturation")) {
+    return {
+      faultCode: "TORQUE_SATURATION",
+      severity: "error",
+      title: "Actuator torque saturation triggered safe_stop()",
+      likelyCauses: [
+        "Payload, contact force, or commanded acceleration exceeded actuator max_torque_nm.",
+        "Injected torque saturation fault scenario active in simulation.",
+      ],
+      recommendedChecks: [
+        "Inspect peak torque % in Kinematics & Motion Lab Pre-Flight Analysis.",
+        "Reduce max_speed or acceleration scale before resetting safe_stop.",
+      ],
+    };
+  }
+  if (normalized.includes("sensor_disconnect") || normalized.includes("sensor disconnect")) {
+    return {
+      faultCode: "SENSOR_DISCONNECT",
+      severity: "error",
+      title: "Sensor feed disconnected; safe_stop() enforced",
+      likelyCauses: [
+        "Required feedback or spatial sensor stopped producing telemetry frames.",
+        "Injected sensor disconnect fault scenario active in simulation.",
+      ],
+      recommendedChecks: [
+        "Verify sensor lifecycle health and dependency order in Robot Builder.",
+        "Clear fault condition before resuming simulation.",
+      ],
+    };
+  }
+  if (normalized.includes("packet_loss") || normalized.includes("packet loss")) {
+    return {
+      faultCode: "PACKET_LOSS_EXCEEDED",
+      severity: "error",
+      title: "Consecutive command packet loss exceeded threshold",
+      likelyCauses: [
+        "Transport link dropped consecutive actuator command frames.",
+        "Injected packet loss fault scenario active in simulation.",
+      ],
+      recommendedChecks: [
+        "Check sequence gap counters in Monitor (M10).",
+        "Verify watchdog timeout margin before resuming.",
+      ],
+    };
+  }
+  if (normalized.includes("latency") && normalized.includes("exceeded")) {
+    return {
+      faultCode: "LATENCY_DEADLINE_EXCEEDED",
+      severity: "error",
+      title: "Command latency exceeded control-loop deadline",
+      likelyCauses: [
+        "Control command arrived later than the configured latency budget.",
+        "Injected artificial latency fault scenario active in simulation.",
+      ],
+      recommendedChecks: [
+        "Reduce control-loop jitter or adjust physics/telemetry decimation rates.",
+      ],
+    };
+  }
   if (normalized.includes("deadline exceeded") || normalized.includes("operation_deadline_exceeded")) {
     return {
       faultCode: "OPERATION_DEADLINE_EXCEEDED",

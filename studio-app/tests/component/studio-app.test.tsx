@@ -195,4 +195,45 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
     expect(codePreview).toHaveTextContent("HIYELXSolver.from_project");
     expect(codePreview).toHaveTextContent("planner.analyze(trajectory)");
   });
+
+  it("runs Live 3D Simulation Stage with minimal spatial inspector, physics toggle, Read-Only lock, Fault Injection -> safe_stop(), and Diagnostics link", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sim Stage" }));
+    expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
+
+    // Add obstacle via floating rail & step 20 ms via transport pill
+    fireEvent.click(screen.getByRole("button", { name: /Add Obstacle \(1\)/ }));
+    expect(screen.getByRole("button", { name: /Add Obstacle \(2\)/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Step 20 ms" }));
+    expect(screen.getByText(/steps = 1/)).toBeInTheDocument();
+
+    // Open collapsible Telemetry drawer
+    fireEvent.click(screen.getByRole("button", { name: /Telemetry/ }));
+    expect(screen.getByLabelText("Live simulation telemetry charts")).toBeInTheDocument();
+
+    // Switch to Physics tab -> select MuJoCo backend and Top (XY) camera
+    fireEvent.click(screen.getByRole("tab", { name: "Physics" }));
+    fireEvent.change(screen.getByLabelText("Simulation physics engine"), {
+      target: { value: "mujoco" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Üst (XY)" }));
+    expect(screen.getByText("HIYELX MuJoCo")).toBeInTheDocument();
+
+    // Switch to Faults tab -> locked by default (Read-Only Lock)
+    fireEvent.click(screen.getByRole("tab", { name: "Faults" }));
+    const torqueBtn = screen.getByRole("button", { name: /Inject Torque Saturation/ });
+    expect(torqueBtn).toBeDisabled();
+
+    // Unlock simulation controls and inject torque saturation -> triggers safe_stop()
+    fireEvent.click(screen.getByRole("button", { name: /Read-Only Locked/ }));
+    expect(torqueBtn).toBeEnabled();
+    fireEvent.click(torqueBtn);
+    expect(screen.getByText("SAFE-STOP ACTIVE")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("TORQUE_SATURATION");
+
+    // Verify fault automatically propagated to Diagnostics (M11)
+    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+  });
 });

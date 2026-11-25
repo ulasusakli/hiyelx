@@ -4,6 +4,7 @@ import type { StudioEdgeKind } from "@hiyelx/graph-engine";
 export type StudioViewId =
   | "builder"
   | "kinematics"
+  | "simulation"
   | "data-flow"
   | "explorer"
   | "config"

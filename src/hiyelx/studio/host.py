@@ -31,6 +31,7 @@ from hiyelx.studio.telemetry import (
     build_telemetry_frame,
     classify_fault,
     format_sse_event,
+    interval_seconds_for_hz,
 )
 
 HOST_VERSION = "1"
@@ -180,6 +181,7 @@ class StudioHost:
         get_preview_fn: PreviewReader | None = None,
         get_runtime_info_fn: RuntimeInfoReader | None = None,
         stream_interval_seconds: float = 0.5,
+        stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
     ) -> None:
         self._asset_root = _validate_asset_root(asset_root)
@@ -188,7 +190,12 @@ class StudioHost:
         self._get_runtime_info = (
             get_runtime_info if get_runtime_info_fn is None else get_runtime_info_fn
         )
-        self._stream_interval_seconds = max(0.01, stream_interval_seconds)
+        effective_interval = (
+            interval_seconds_for_hz(stream_rate_hz)
+            if stream_rate_hz is not None
+            else max(0.01, stream_interval_seconds)
+        )
+        self._stream_interval_seconds = effective_interval
         self._max_stream_events = max_stream_events
         self._server: asyncio.Server | None = None
         self._handlers: set[asyncio.Task[None]] = set()
