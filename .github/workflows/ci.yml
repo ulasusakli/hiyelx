@@ -33,12 +33,21 @@ jobs:
       - name: pytest
         run: uv run pytest
 
+      - name: v1.0 quickstart CLI smoke
+        run: |
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
+          uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
+
       - name: Clean installed wheel smoke
         run: uv run python scripts/verify_clean_install.py
 
   macos-runtime-portability:
     runs-on: macos-15-intel
     timeout-minutes: 20
+    env:
+      TMPDIR: /tmp
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
@@ -52,16 +61,22 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked --dev
 
-      - name: Focused runtime and Studio portability tests
+      - name: Focused v1.0 runtime, kinematics, simulation, and Studio portability tests
         run: >-
           uv run pytest
+          tests/unit/presets/test_sim_presets.py
+          tests/unit/kinematics/test_kinematics_solver.py
+          tests/unit/motion/test_motion_planner.py
           tests/unit/simulation/test_preview.py
+          tests/unit/simulation/test_simulation_backends.py
           tests/unit/runtime/test_history.py
           tests/unit/runtime/test_control.py
           tests/unit/runtime/test_session_discovery.py
           tests/unit/studio/test_application.py
           tests/unit/studio/test_host.py
+          tests/unit/studio/test_replay.py
           tests/unit/studio/test_telemetry_stream.py
+          tests/unit/project/test_init_templates.py
           tests/unit/project/test_project_engine.py
           tests/unit/manifests/test_manifest_engine.py
           tests/unit/test_cli.py
@@ -73,11 +88,22 @@ jobs:
           tests/studio/test_p1_preservation.py
           tests/unit/test_verify_clean_install.py
 
+      - name: v1.0 quickstart CLI smoke
+        run: |
+          tmp_dir="$(mktemp -d /tmp/hiyelx-qs.XXXXXX)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
+          uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
+
       - name: Clean installed wheel RTO-3 journey
         run: uv run python scripts/verify_clean_install.py
 
   studio-app:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: studio-app

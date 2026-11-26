@@ -4,7 +4,17 @@ HIYELX is a hardware-independent robotics software platform for building, runnin
 
 ## Current stage
 
-**PRE-SEED — Runtime Operations Alpha, RTO-1 through RTO-4 complete**
+**v1.0 Simulation-First RDE — Faz 1 through Faz 4 complete on `main`** (package version remains `0.2.0a1` pending explicit `v1.0.0` tag authorization; see [`docs/releases/v1.0.0-release-checklist.md`](docs/releases/v1.0.0-release-checklist.md)).
+
+Start from zero to a simulated 6-DOF robot, 50 Hz trajectory, fault verification, and `history.sqlite3` replay in 10 minutes with the [`HIYELX v1.0 Quickstart`](docs/quickstart.md):
+
+```bash
+uv sync --all-groups
+uv run hiyelx init my-arm --template 6-dof-arm --physics kinematic
+uv run hiyelx validate-config my-arm/hiyelx.yaml
+```
+
+Historical PRE-SEED baseline: **Runtime Operations Alpha (RTO-1 through RTO-4)** and **Simulation/Preview Alpha (SIM-P0 through SIM-P3)** remain verified and intact.
 
 The bounded [`v0.1.0` Software Developer Preview](https://github.com/ulasusakli/hiyelx/releases/tag/v0.1.0)
 was published as a GitHub pre-release from commit

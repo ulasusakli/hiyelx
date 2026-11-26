@@ -209,4 +209,93 @@ describe("@hiyelx/api-client", () => {
     expect(calls).toBe(1);
     expect(errors[0]?.code).toBe("request_rejected");
   });
+
+  it("fetches and validates history.sqlite3 runs and replay timelines", async () => {
+    const runId = "11111111-2222-4333-8444-555555555555";
+    const fetchMock: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/history/runs")) {
+        return makeJsonResponse({
+          schema_version: "1",
+          runs: [
+            {
+              run_id: runId,
+              session_id: "arm-sim",
+              started_at: "2026-11-26T12:00:00.000000Z",
+              ended_at: "2026-11-26T12:00:00.500000Z",
+              result: "completed",
+              stop_reason: "cli_stop",
+              platform: "darwin",
+              package_version: "0.2.0a1",
+              event_count: 1,
+              duration_ms: 500,
+            },
+          ],
+        });
+      }
+      if (url.endsWith(`/api/v1/history/runs/${runId}/replay`)) {
+        return makeJsonResponse({
+          schema_version: "1",
+          total_duration_ms: 500,
+          fault_count: 0,
+          run: {
+            run_id: runId,
+            session_id: "arm-sim",
+            started_at: "2026-11-26T12:00:00.000000Z",
+            ended_at: "2026-11-26T12:00:00.500000Z",
+            result: "completed",
+            stop_reason: "cli_stop",
+            platform: "darwin",
+            package_version: "0.2.0a1",
+            event_count: 1,
+            duration_ms: 500,
+          },
+          frames: [
+            {
+              sequence: 0,
+              offset_ms: 0,
+              recorded_at: "2026-11-26T12:00:00.000000Z",
+              resource_identity: "sim_motor",
+              event_type: "resource_start",
+              outcome: "succeeded",
+              severity: "info",
+              summary: "resource start succeeded",
+              lifecycle_state: "running",
+              health_status: "healthy",
+              fault_code: null,
+              active_resources: [
+                {
+                  identity: "sim_motor",
+                  lifecycle_state: "running",
+                  health_status: "healthy",
+                  last_event_type: "resource_start",
+                  last_outcome: "succeeded",
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return makeJsonResponse(
+        { error: { code: "not_found", message: "Not found" }, schema_version: "1" },
+        404,
+      );
+    };
+
+    const client = new StudioApiClient({
+      origin: VALID_ORIGIN,
+      capability: VALID_CAPABILITY,
+      fetchImpl: fetchMock,
+    });
+
+    const runs = await client.fetchHistoryRuns();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.run_id).toBe(runId);
+
+    const replay = await client.fetchRunReplay(runId);
+    expect(replay.frames).toHaveLength(1);
+    expect(replay.frames[0]?.active_resources[0]?.identity).toBe("sim_motor");
+
+    await expect(client.fetchRunReplay("not-a-uuid")).rejects.toThrow(StudioApiError);
+  });
 });

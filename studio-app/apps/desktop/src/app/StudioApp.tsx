@@ -7,6 +7,7 @@ import {
   Command,
   Compass,
   GitCompare,
+  History,
   Network,
   Package,
   PlaySquare,
@@ -19,6 +20,8 @@ import {
   StudioApiClient,
   StudioApiError,
   parseStudioLaunchUrl,
+  type ReplayRunSummary,
+  type ReplayTimeline,
 } from "@hiyelx/api-client";
 import {
   patchRobotConfigYamlRoundTrip,
@@ -77,6 +80,7 @@ import {
   type ProjectWizardSelection,
 } from "../../../../features/projects/ProjectWizardModal.tsx";
 import { RobotBuilderCanvas } from "../../../../features/robot-builder/RobotBuilderCanvas.tsx";
+import { ReplayTimelineView } from "../../../../features/replay/ReplayTimelineView.tsx";
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
@@ -124,6 +128,8 @@ function StudioWorkbench() {
   const [liveSessions, setLiveSessions] = useState<readonly string[]>([]);
   const [selectedLiveSession, setSelectedLiveSession] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
+  const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
 
   useEffect(() => {
     return () => {
@@ -450,6 +456,15 @@ function StudioWorkbench() {
         setSelectedLiveSession(null);
         setStreamStatus("disconnected");
       }
+      try {
+        const runs = await client.fetchHistoryRuns();
+        setLiveHistoryRuns(runs);
+        if (runs[0] !== undefined) {
+          setLiveReplayTimeline(await client.fetchRunReplay(runs[0].run_id));
+        }
+      } catch {
+        // Optional history read-only fetch; live session stream remains unaffected.
+      }
     } catch (error) {
       setStreamStatus("disconnected");
       setConnectionError(
@@ -466,6 +481,35 @@ function StudioWorkbench() {
     startLiveSessionStream(client, sessionId);
   }
 
+  async function handleRefreshHistoryRuns() {
+    const client = apiClientRef.current;
+    if (client === null) return;
+    try {
+      const runs = await client.fetchHistoryRuns();
+      setLiveHistoryRuns(runs);
+      const firstRun = runs[0];
+      if (firstRun !== undefined) {
+        const timeline = await client.fetchRunReplay(firstRun.run_id);
+        setLiveReplayTimeline(timeline);
+      } else {
+        setLiveReplayTimeline(null);
+      }
+    } catch {
+      // Keep previous read-only snapshot if history is momentarily unavailable.
+    }
+  }
+
+  async function handleSelectHistoryRun(runId: string) {
+    const client = apiClientRef.current;
+    if (client === null) return;
+    try {
+      const timeline = await client.fetchRunReplay(runId);
+      setLiveReplayTimeline(timeline);
+    } catch {
+      // Sanitized failure: keep last valid timeline.
+    }
+  }
+
   function handleDisconnectLiveHost() {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
@@ -473,6 +517,8 @@ function StudioWorkbench() {
     setConnectedOrigin(null);
     setLiveSessions([]);
     setSelectedLiveSession(null);
+    setLiveHistoryRuns([]);
+    setLiveReplayTimeline(null);
     setConnectionError(null);
     setStreamStatus("disconnected");
   }
@@ -525,6 +571,12 @@ function StudioWorkbench() {
       label: "Switch to Live 3D Simulation & Fault Stage (v1.0)",
       group: "Navigation",
       onRun: () => setActiveView("simulation"),
+    },
+    {
+      id: "view-replay",
+      label: "Switch to History Replay Player (v1.0)",
+      group: "Runtime Operations",
+      onRun: () => setActiveView("replay"),
     },
     {
       id: "view-data-flow",
@@ -606,6 +658,7 @@ function StudioWorkbench() {
     { id: "builder", label: "Robot Builder", icon: Network },
     { id: "kinematics", label: "Kinematics", icon: Compass },
     { id: "simulation", label: "Sim Stage", icon: Box },
+    { id: "replay", label: "Replay", icon: History },
     { id: "data-flow", label: "Data Flow", icon: Waves },
     { id: "explorer", label: "Components", icon: Package },
     { id: "config", label: "Config & YAML", icon: Code2 },
@@ -714,6 +767,24 @@ function StudioWorkbench() {
               }}
               onEmitFaultLog={(record) => {
                 setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+              }}
+            />
+          )}
+
+          {activeView === "replay" && (
+            <ReplayTimelineView
+              connectedOrigin={connectedOrigin}
+              liveRuns={liveHistoryRuns}
+              liveTimeline={liveReplayTimeline}
+              onSelectRun={(runId) => {
+                void handleSelectHistoryRun(runId);
+              }}
+              onRefreshRuns={() => {
+                void handleRefreshHistoryRuns();
+              }}
+              onCorrelateFault={(record) => {
+                setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+                setActiveView("diagnostics");
               }}
             />
           )}

@@ -22,9 +22,12 @@ from hiyelx.studio.application import (
     StudioErrorCode,
     StudioRuntimeInfo,
     get_preview,
+    get_run_replay,
     get_runtime_info,
+    list_history_runs,
     list_sessions,
 )
+from hiyelx.studio.replay import ReplayRunSummary, ReplayTimeline
 from hiyelx.studio.telemetry import (
     DEFAULT_TELEMETRY_BUFFER_LIMIT,
     StructuredLogRecord,
@@ -41,6 +44,7 @@ MAX_HEADER_LINE_BYTES = 4_096
 MAX_REQUEST_HEAD_BYTES = 16_384
 MAX_HEADER_FIELDS = 64
 MAX_API_RESPONSE_BYTES = 32_768
+MAX_REPLAY_RESPONSE_BYTES = 131_072
 MAX_STATIC_RESPONSE_BYTES = 65_536
 REQUEST_READ_TIMEOUT_SECONDS = 3.0
 APPLICATION_TIMEOUT_SECONDS = 4.0
@@ -51,6 +55,9 @@ _LOOPBACK_HOST = "127.0.0.1"
 _CAPABILITY_HEADER_KEY = CAPABILITY_HEADER.lower()
 _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _SESSION_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_RUN_ID_PATTERN = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
 _HEADER_NAME_PATTERN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _STATIC_ROUTES: Mapping[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -88,6 +95,8 @@ _ERRORS = {
     "application_error": (500, "Studio could not read this snapshot."),
     "sessions_unavailable": (503, "Studio could not list local sessions."),
     "preview_unavailable": (503, "Studio preview is temporarily unavailable."),
+    "history_unavailable": (503, "Studio could not read local run history."),
+    "run_not_found": (404, "The selected runtime run was not found."),
 }
 _APPLICATION_ERROR_CODES = {
     StudioErrorCode.INVALID_REQUEST: "invalid_request",
@@ -95,6 +104,8 @@ _APPLICATION_ERROR_CODES = {
     StudioErrorCode.SESSION_NOT_RUNNING: "session_not_running",
     StudioErrorCode.PREVIEW_UNAVAILABLE: "preview_unavailable",
     StudioErrorCode.PREVIEW_UNSUPPORTED: "preview_unsupported",
+    StudioErrorCode.HISTORY_UNAVAILABLE: "history_unavailable",
+    StudioErrorCode.RUN_NOT_FOUND: "run_not_found",
     StudioErrorCode.APPLICATION_ERROR: "application_error",
 }
 _SECURITY_HEADERS = (
@@ -119,6 +130,8 @@ _SECURITY_HEADERS = (
 SessionLister = Callable[[], Awaitable[tuple[str, ...]]]
 PreviewReader = Callable[[str], Awaitable[SimulationPreviewSnapshot]]
 RuntimeInfoReader = Callable[[], Awaitable[StudioRuntimeInfo]]
+HistoryRunsLister = Callable[[], Awaitable[tuple[ReplayRunSummary, ...]]]
+RunReplayReader = Callable[[str], Awaitable[ReplayTimeline]]
 
 
 class StudioHostError(Exception):
@@ -180,6 +193,8 @@ class StudioHost:
         list_sessions_fn: SessionLister | None = None,
         get_preview_fn: PreviewReader | None = None,
         get_runtime_info_fn: RuntimeInfoReader | None = None,
+        list_history_runs_fn: HistoryRunsLister | None = None,
+        get_run_replay_fn: RunReplayReader | None = None,
         stream_interval_seconds: float = 0.5,
         stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
@@ -189,6 +204,12 @@ class StudioHost:
         self._get_preview = get_preview if get_preview_fn is None else get_preview_fn
         self._get_runtime_info = (
             get_runtime_info if get_runtime_info_fn is None else get_runtime_info_fn
+        )
+        self._list_history_runs = (
+            list_history_runs if list_history_runs_fn is None else list_history_runs_fn
+        )
+        self._get_run_replay = (
+            get_run_replay if get_run_replay_fn is None else get_run_replay_fn
         )
         effective_interval = (
             interval_seconds_for_hz(stream_rate_hz)
@@ -414,12 +435,16 @@ class StudioHost:
             "/api/v1/meta",
             "/api/v1/runtime/info",
             "/api/v1/sessions",
+            "/api/v1/history/runs",
         }
         prefix = "/api/v1/sessions/"
         suffix = "/preview"
         stream_suffix = "/stream"
+        history_prefix = "/api/v1/history/runs/"
+        replay_suffix = "/replay"
         preview_session: str | None = None
         stream_session: str | None = None
+        replay_run_id: str | None = None
         if request.target.startswith(prefix) and request.target.endswith(suffix):
             candidate = request.target[len(prefix) : -len(suffix)]
             if candidate and "/" not in candidate:
@@ -430,6 +455,11 @@ class StudioHost:
             if candidate and "/" not in candidate:
                 api_route = True
                 stream_session = candidate
+        elif request.target.startswith(history_prefix) and request.target.endswith(replay_suffix):
+            candidate = request.target[len(history_prefix) : -len(replay_suffix)]
+            if candidate and "/" not in candidate:
+                api_route = True
+                replay_run_id = candidate
         if not api_route:
             return _error_response("not_found")
         if not self._valid_capability(request.headers):
@@ -447,6 +477,12 @@ class StudioHost:
             return await self._runtime_info_response()
         if request.target == "/api/v1/sessions":
             return await self._sessions_response()
+        if request.target == "/api/v1/history/runs":
+            return await self._history_runs_response()
+        if replay_run_id is not None:
+            if _RUN_ID_PATTERN.fullmatch(replay_run_id) is None:
+                return _error_response("invalid_request")
+            return await self._run_replay_response(replay_run_id)
         if stream_session is not None:
             if _SESSION_PATTERN.fullmatch(stream_session) is None:
                 return _error_response("invalid_request")
@@ -703,6 +739,43 @@ class StudioHost:
         except Exception:
             return _error_response("application_error")
 
+    async def _history_runs_response(self) -> _Response:
+        try:
+            runs = await self._list_history_runs()
+            if (
+                type(runs) is not tuple
+                or len(runs) > 100
+                or any(not isinstance(cast(object, item), ReplayRunSummary) for item in runs)
+            ):
+                raise ValueError
+            return _json_response(
+                {
+                    "runs": [item.to_document() for item in runs],
+                    "schema_version": STUDIO_SCHEMA_VERSION,
+                }
+            )
+        except StudioApplicationError as error:
+            return _application_error_response(error)
+        except Exception:
+            return _error_response("history_unavailable")
+
+    async def _run_replay_response(self, run_id: str) -> _Response:
+        try:
+            timeline = await self._get_run_replay(run_id)
+            if (
+                not isinstance(cast(object, timeline), ReplayTimeline)
+                or timeline.schema_version != STUDIO_SCHEMA_VERSION
+            ):
+                raise ValueError
+            return _json_response(
+                timeline.to_document(),
+                max_bytes=MAX_REPLAY_RESPONSE_BYTES,
+            )
+        except StudioApplicationError as error:
+            return _application_error_response(error)
+        except Exception:
+            return _error_response("history_unavailable")
+
 
 async def _read_request(reader: asyncio.StreamReader) -> _Request:
     total = 0
@@ -790,7 +863,11 @@ async def _write_response(
     await writer.drain()
 
 
-def _json_response(document: Mapping[str, object]) -> _Response:
+def _json_response(
+    document: Mapping[str, object],
+    *,
+    max_bytes: int = MAX_API_RESPONSE_BYTES,
+) -> _Response:
     encoded = json.dumps(
         document,
         allow_nan=False,
@@ -798,7 +875,7 @@ def _json_response(document: Mapping[str, object]) -> _Response:
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
-    if len(encoded) > MAX_API_RESPONSE_BYTES:
+    if len(encoded) > max_bytes:
         return _error_response("application_error")
     return _Response(200, "application/json; charset=utf-8", encoded)
 

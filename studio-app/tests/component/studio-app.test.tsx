@@ -236,4 +236,23 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
   });
+
+  it("replays persisted history.sqlite3 runs, jumps to fault frames, and correlates to Diagnostics", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
+    expect(screen.getByText("arm-6dof-sim")).toBeInTheDocument();
+
+    // Jump directly to the fault frame and verify reconstructed degraded resource state
+    fireEvent.click(screen.getByRole("button", { name: /Jump to Fault/ }));
+    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+    expect(screen.getByText("shoulder_servo")).toBeInTheDocument();
+    expect(screen.getByText("failed")).toBeInTheDocument();
+
+    // Correlate directly into Diagnostics view
+    fireEvent.click(screen.getByRole("button", { name: "Inspect in Diagnostics" }));
+    expect(screen.getByLabelText("Diagnostics and Debugging")).toBeInTheDocument();
+    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+  });
 });

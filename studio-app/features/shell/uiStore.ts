@@ -5,6 +5,7 @@ export type StudioViewId =
   | "builder"
   | "kinematics"
   | "simulation"
+  | "replay"
   | "data-flow"
   | "explorer"
   | "config"

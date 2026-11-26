@@ -20,7 +20,20 @@ from hiyelx.runtime.control import (
     request_preview,
     validate_session_id,
 )
+from hiyelx.runtime.history import (
+    HistoryError,
+    InvalidRunIdError,
+    RunNotFoundError,
+)
 from hiyelx.simulation import SimulationPreviewSnapshot
+from hiyelx.studio.replay import (
+    DEFAULT_REPLAY_EVENT_LIMIT,
+    DEFAULT_REPLAY_RUN_LIMIT,
+    ReplayRunSummary,
+    ReplayTimeline,
+    list_replay_runs,
+    load_replay_timeline,
+)
 
 STUDIO_RUNTIME_INFO_SCHEMA_VERSION = "1"
 SUPPORTED_CONFIG_SCHEMA_VERSIONS: tuple[str, ...] = ("1", "2")
@@ -53,6 +66,8 @@ class StudioErrorCode(StrEnum):
     SESSION_NOT_RUNNING = "session_not_running"
     PREVIEW_UNAVAILABLE = "preview_unavailable"
     PREVIEW_UNSUPPORTED = "preview_unsupported"
+    HISTORY_UNAVAILABLE = "history_unavailable"
+    RUN_NOT_FOUND = "run_not_found"
     APPLICATION_ERROR = "application_error"
 
 
@@ -64,6 +79,8 @@ _STUDIO_ERROR_MESSAGES = {
     StudioErrorCode.PREVIEW_UNSUPPORTED: (
         "This Studio version cannot read this preview schema."
     ),
+    StudioErrorCode.HISTORY_UNAVAILABLE: "Studio could not read local run history.",
+    StudioErrorCode.RUN_NOT_FOUND: "The selected runtime run was not found.",
     StudioErrorCode.APPLICATION_ERROR: "Studio could not read this snapshot.",
 }
 
@@ -142,3 +159,47 @@ async def get_runtime_info() -> StudioRuntimeInfo:
         supported_config_schemas=SUPPORTED_CONFIG_SCHEMA_VERSIONS,
         registered_models=models,
     )
+
+
+async def list_history_runs(
+    *,
+    history_root: Path | None = None,
+    limit: int = DEFAULT_REPLAY_RUN_LIMIT,
+) -> tuple[ReplayRunSummary, ...]:
+    """List persisted history.sqlite3 runs through the sanitized read-only boundary."""
+    failed = False
+    try:
+        return await asyncio.to_thread(
+            list_replay_runs,
+            root=history_root,
+            limit=limit,
+        )
+    except (HistoryError, OSError):
+        failed = True
+    if failed:
+        raise StudioApplicationError(StudioErrorCode.HISTORY_UNAVAILABLE)
+    raise AssertionError("unreachable")
+
+
+async def get_run_replay(
+    run_id: str,
+    *,
+    history_root: Path | None = None,
+    limit: int = DEFAULT_REPLAY_EVENT_LIMIT,
+) -> ReplayTimeline:
+    """Load one persisted history.sqlite3 run replay timeline or a sanitized failure."""
+    failure: StudioErrorCode | None = None
+    try:
+        return await asyncio.to_thread(
+            load_replay_timeline,
+            run_id,
+            root=history_root,
+            limit=limit,
+        )
+    except InvalidRunIdError:
+        failure = StudioErrorCode.INVALID_REQUEST
+    except RunNotFoundError:
+        failure = StudioErrorCode.RUN_NOT_FOUND
+    except (HistoryError, OSError):
+        failure = StudioErrorCode.HISTORY_UNAVAILABLE
+    raise StudioApplicationError(failure)

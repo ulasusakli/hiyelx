@@ -12,6 +12,8 @@ export const CAPABILITY_HEADER = "X-HIYELX-Studio-Capability" as const;
 const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:([0-9]{1,5})$/;
 const CAPABILITY_RE = /^[A-Za-z0-9_-]{43}$/;
 const SESSION_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const RUN_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export class StudioApiError extends Error {
   readonly status: number;
@@ -58,6 +60,13 @@ export function assertSessionId(session: string): string {
     throw new StudioApiError(0, "invalid_request", `Invalid session id "${session}".`);
   }
   return session;
+}
+
+export function assertRunId(runId: string): string {
+  if (!RUN_ID_RE.test(runId)) {
+    throw new StudioApiError(0, "invalid_request", `Invalid run id "${runId}".`);
+  }
+  return runId;
 }
 
 export function parseStudioLaunchUrl(launchUrl: string): {
@@ -116,6 +125,65 @@ export const sessionsResponseSchema = z
   })
   .strict();
 
+export const replayResourceStateSchema = z
+  .object({
+    identity: z.string().min(1),
+    lifecycle_state: z.string().nullable(),
+    health_status: z.string().nullable(),
+    last_event_type: z.string().min(1),
+    last_outcome: z.string().min(1),
+  })
+  .strict();
+
+export const replayRunSummarySchema = z
+  .object({
+    run_id: z.string().regex(RUN_ID_RE),
+    session_id: z.string().min(1),
+    started_at: z.string().min(1),
+    ended_at: z.string().nullable(),
+    result: z.string().nullable(),
+    stop_reason: z.string().nullable(),
+    platform: z.string().min(1),
+    package_version: z.string().min(1),
+    event_count: z.number().int().nonnegative(),
+    duration_ms: z.number().nonnegative(),
+  })
+  .strict();
+
+export const historyRunsResponseSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    runs: z.array(replayRunSummarySchema),
+  })
+  .strict();
+
+export const replayTimelineFrameSchema = z
+  .object({
+    sequence: z.number().int().nonnegative(),
+    offset_ms: z.number().nonnegative(),
+    recorded_at: z.string().min(1),
+    resource_identity: z.string().nullable(),
+    event_type: z.string().min(1),
+    outcome: z.string().min(1),
+    severity: z.enum(["info", "warning", "error"]),
+    summary: z.string().min(1),
+    lifecycle_state: z.string().nullable(),
+    health_status: z.string().nullable(),
+    fault_code: z.string().nullable(),
+    active_resources: z.array(replayResourceStateSchema),
+  })
+  .strict();
+
+export const replayTimelineSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    run: replayRunSummarySchema,
+    total_duration_ms: z.number().nonnegative(),
+    fault_count: z.number().int().nonnegative(),
+    frames: z.array(replayTimelineFrameSchema),
+  })
+  .strict();
+
 const hostErrorEnvelopeSchema = z
   .object({
     error: z
@@ -131,6 +199,10 @@ const hostErrorEnvelopeSchema = z
 export type HostMeta = z.infer<typeof hostMetaSchema>;
 export type StudioRuntimeInfo = z.infer<typeof runtimeInfoSchema>;
 export type SessionsResponse = z.infer<typeof sessionsResponseSchema>;
+export type ReplayResourceState = z.infer<typeof replayResourceStateSchema>;
+export type ReplayRunSummary = z.infer<typeof replayRunSummarySchema>;
+export type ReplayTimelineFrame = z.infer<typeof replayTimelineFrameSchema>;
+export type ReplayTimeline = z.infer<typeof replayTimelineSchema>;
 
 export interface StudioApiClientOptions {
   readonly origin: string;
@@ -250,6 +322,16 @@ export class StudioApiClient {
   async fetchSessions(signal?: AbortSignal): Promise<readonly string[]> {
     const doc = await this.getJson("/api/v1/sessions", sessionsResponseSchema, signal);
     return doc.sessions;
+  }
+
+  async fetchHistoryRuns(signal?: AbortSignal): Promise<readonly ReplayRunSummary[]> {
+    const doc = await this.getJson("/api/v1/history/runs", historyRunsResponseSchema, signal);
+    return doc.runs;
+  }
+
+  async fetchRunReplay(runId: string, signal?: AbortSignal): Promise<ReplayTimeline> {
+    const validId = assertRunId(runId);
+    return this.getJson(`/api/v1/history/runs/${validId}/replay`, replayTimelineSchema, signal);
   }
 
   /**
