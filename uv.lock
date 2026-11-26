@@ -351,7 +351,7 @@ wheels = [
 
 [[package]]
 name = "hiyelx"
-version = "0.2.0a1"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "dynamixel-sdk" },

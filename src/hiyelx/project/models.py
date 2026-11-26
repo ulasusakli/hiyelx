@@ -126,7 +126,7 @@ class ProjectRuntimeContract(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    min_version: str = "0.2.0a1"
+    min_version: str = "1.0.0"
     robot_schema_version: Literal["2"] = "2"
 
     @field_validator("min_version")

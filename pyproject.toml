@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hiyelx"
-version = "0.2.0a1"
+version = "1.0.0"
 description = "Hardware-independent robotics runtime"
 readme = "README.md"
 license = "Apache-2.0"

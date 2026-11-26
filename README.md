@@ -4,7 +4,7 @@ HIYELX is a hardware-independent robotics software platform for building, runnin
 
 ## Current stage
 
-**v1.0 Simulation-First RDE — Faz 1 through Faz 4 complete on `main`** (package version remains `0.2.0a1` pending explicit `v1.0.0` tag authorization; see [`docs/releases/v1.0.0-release-checklist.md`](docs/releases/v1.0.0-release-checklist.md)).
+**v1.0.0 Simulation-First RDE — Faz 1 through Faz 4 complete on `main`** (package identity `1.0.0`, release-verified; see [`docs/releases/v1.0.0-release-checklist.md`](docs/releases/v1.0.0-release-checklist.md)).
 
 Start from zero to a simulated 6-DOF robot, 50 Hz trajectory, fault verification, and `history.sqlite3` replay in 10 minutes with the [`HIYELX v1.0 Quickstart`](docs/quickstart.md):
 

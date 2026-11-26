@@ -85,7 +85,7 @@ async def test_authorized_get_and_head_routes_are_exact_and_canonical(
 
         meta = await _api(host, "/api/v1/meta", token)
         assert json.loads(meta.body) == {
-            "app_version": "0.2.0a1",
+            "app_version": "1.0.0",
             "host_version": "1",
             "ready": True,
             "schema_version": "1",
@@ -99,7 +99,7 @@ async def test_authorized_get_and_head_routes_are_exact_and_canonical(
             "supported_config_schemas",
         }
         assert runtime_info_doc["schema_version"] == "1"
-        assert runtime_info_doc["package_version"] == "0.2.0a1"
+        assert runtime_info_doc["package_version"] == "1.0.0"
         assert runtime_info_doc["supported_config_schemas"] == ["1", "2"]
         assert any(
             item["model"] == "mock.motor" for item in runtime_info_doc["registered_models"]

@@ -58,7 +58,7 @@ def _seed_history_store(root: Path) -> str:
         run = store.create_run(
             session_id="arm-sim",
             config_fingerprint="a" * 64,
-            package_version="0.2.0a1",
+            package_version="1.0.0",
         )
         events = (
             RuntimeEvent(

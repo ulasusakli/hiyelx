@@ -9,10 +9,10 @@ import {
 } from "@hiyelx/manifest-engine";
 
 describe("P5.2 TypeScript manifest-engine", () => {
-  it("validates every built-in manifest as compatible with runtime 0.2.0a1", () => {
+  it("validates every built-in manifest as compatible with runtime 1.0.0", () => {
     expect(BUILTIN_MANIFEST_CATALOG.length).toBeGreaterThanOrEqual(6);
     for (const manifest of BUILTIN_MANIFEST_CATALOG) {
-      const report = evaluateManifestCompatibility(manifest, "0.2.0a1", BUILTIN_MANIFEST_CATALOG);
+      const report = evaluateManifestCompatibility(manifest, "1.0.0", BUILTIN_MANIFEST_CATALOG);
       expect(report.compatible).toBe(true);
       expect(report.status).toBe("compatible");
     }
@@ -71,7 +71,7 @@ configuration:
     const filtered = filterManifests(BUILTIN_MANIFEST_CATALOG, {
       capability: "can_stream_frames",
       compatibleOnly: true,
-      runtimeVersion: "0.2.0a1",
+      runtimeVersion: "1.0.0",
     });
     expect(filtered.map((item) => item.model)).toEqual(["mock.camera"]);
   });

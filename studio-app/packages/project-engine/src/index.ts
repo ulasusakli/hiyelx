@@ -144,7 +144,7 @@ export const profileDefinitionSchema = z
 
 export const projectRuntimeContractSchema = z
   .object({
-    min_version: nonBlankStringSchema.default("0.2.0a1"),
+    min_version: nonBlankStringSchema.default("1.0.0"),
     robot_schema_version: z.literal("2").default("2"),
   })
   .strict();
@@ -161,7 +161,7 @@ export const projectManifestSchema = z
     }),
     profiles: z.record(z.string(), profileDefinitionSchema).default({}),
     runtime: projectRuntimeContractSchema.default({
-      min_version: "0.2.0a1",
+      min_version: "1.0.0",
       robot_schema_version: "2",
     }),
   })
@@ -251,7 +251,7 @@ export function createStarterProjectSnapshot(
       },
     },
     runtime: {
-      min_version: "0.2.0a1",
+      min_version: "1.0.0",
       robot_schema_version: "2",
     },
   });
@@ -468,7 +468,7 @@ export function createV1ProjectSnapshot(options: {
       },
     },
     runtime: {
-      min_version: "0.2.0a1",
+      min_version: "1.0.0",
       robot_schema_version: "2",
     },
   });

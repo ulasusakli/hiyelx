@@ -199,7 +199,7 @@ async def test_get_runtime_info_returns_sorted_sanitized_builtin_models() -> Non
     info = await get_runtime_info()
     assert isinstance(info, StudioRuntimeInfo)
     assert info.schema_version == "1"
-    assert info.package_version == "0.2.0a1"
+    assert info.package_version == "1.0.0"
     assert info.supported_config_schemas == ("1", "2")
     model_names = tuple(item.model for item in info.registered_models)
     assert model_names == tuple(sorted(model_names))
