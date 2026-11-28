@@ -1,6 +1,51 @@
-"""HIYELX Motion Planner — branded 50 Hz S-Curve, Cartesian SLERP, and Pre-Flight Analyzer."""
+"""HIYELX Motion Planning — 6-Stage Hybrid Runtime Motion Service, TOPP-RA, and Pre-Flight."""
 
+from hiyelx.motion.collision import CollisionChecker
+from hiyelx.motion.contracts import (
+    AttachedGeometry,
+    CollisionViolation,
+    FrameTransform,
+    MotionActionKind,
+    MotionConstraints,
+    MotionPlanSnapshot,
+    MotionStepSpec,
+    ObstacleGeometry,
+    ObstacleShape,
+    PhasePlaneSample,
+    PipelineStageName,
+    PlanningDiagnostics,
+    StageDiagnostic,
+    WorldState,
+)
+from hiyelx.motion.executor import RuntimeMotionExecutor
+from hiyelx.motion.frames import FrameTree, FrameTreeError
+from hiyelx.motion.navigation import (
+    MapPlanSnapshot,
+    MapTrajectoryPoint,
+    OccupancyGrid2D,
+    Pose2D,
+    plan_hybrid_astar_2d,
+)
 from hiyelx.motion.planner import DEFAULT_CONTROL_DT_S, HIYELXMotionPlanner, plan_path
+from hiyelx.motion.planners import (
+    BiRRTConnectPlanner,
+    CartesianLinearPlanner,
+    GeometricPlanResult,
+    PathSmoother,
+    PlannerStrategy,
+    SmoothedPathResult,
+)
+from hiyelx.motion.service import HiyelxMotionService, MotionExecutionReport, ServiceProfile
+from hiyelx.motion.store import (
+    MOTION_PLAN_DIR_ENV,
+    MotionPlanStoreError,
+    default_plan_directory,
+    list_saved_plans,
+    load_plan_snapshot,
+    save_plan_snapshot,
+    validate_plan_id,
+)
+from hiyelx.motion.trajectory import ToppraParameterizer, ToppraResult
 from hiyelx.motion.types import (
     GateStatus,
     JointUsageSummary,
@@ -12,20 +57,63 @@ from hiyelx.motion.types import (
     PreFlightGate,
     Trajectory,
     TrajectoryPoint,
+    WorkspaceObstacle,
 )
 
 __all__ = [
     "DEFAULT_CONTROL_DT_S",
+    "MOTION_PLAN_DIR_ENV",
+    "AttachedGeometry",
+    "BiRRTConnectPlanner",
+    "CartesianLinearPlanner",
+    "CollisionChecker",
+    "CollisionViolation",
+    "FrameTransform",
+    "FrameTree",
+    "FrameTreeError",
     "GateStatus",
+    "GeometricPlanResult",
     "HIYELXMotionPlanner",
+    "HiyelxMotionService",
     "JointUsageSummary",
+    "MapPlanSnapshot",
+    "MapTrajectoryPoint",
+    "MotionActionKind",
     "MotionAnalysisReport",
     "MotionCollisionError",
+    "MotionConstraints",
+    "MotionExecutionReport",
     "MotionLimitViolationError",
+    "MotionPlanSnapshot",
+    "MotionPlanStoreError",
     "MotionPlanningError",
     "MotionProfile",
+    "MotionStepSpec",
+    "ObstacleGeometry",
+    "ObstacleShape",
+    "OccupancyGrid2D",
+    "PathSmoother",
+    "PhasePlaneSample",
+    "PipelineStageName",
+    "PlannerStrategy",
+    "PlanningDiagnostics",
+    "Pose2D",
     "PreFlightGate",
+    "RuntimeMotionExecutor",
+    "ServiceProfile",
+    "SmoothedPathResult",
+    "StageDiagnostic",
+    "ToppraParameterizer",
+    "ToppraResult",
     "Trajectory",
     "TrajectoryPoint",
+    "WorkspaceObstacle",
+    "WorldState",
+    "default_plan_directory",
+    "list_saved_plans",
+    "load_plan_snapshot",
+    "plan_hybrid_astar_2d",
     "plan_path",
+    "save_plan_snapshot",
+    "validate_plan_id",
 ]

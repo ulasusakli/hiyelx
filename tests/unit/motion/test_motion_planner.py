@@ -12,6 +12,7 @@ from hiyelx.motion import (
     MotionLimitViolationError,
     MotionPlanningError,
     MotionProfile,
+    WorkspaceObstacle,
     plan_path,
 )
 from hiyelx.project import init_robot_project
@@ -216,3 +217,75 @@ def test_motion_planner_blocks_limit_violations_unreachable_and_collisions(tmp_p
             ],
             avoid_collision=True,
         )
+
+
+def test_rrt_connect_plans_collision_free_path_around_workspace_obstacle(tmp_path: Path) -> None:
+    project = init_robot_project(
+        tmp_path / "arm4_rrt",
+        project_name="Arm4RRT",
+        template="4-dof-arm",
+    )
+    solver = HIYELXSolver.from_project(project.config_path)
+    planner = HIYELXMotionPlanner(solver)
+
+    start_q = JointTarget(
+        {"base_yaw": 0.35, "shoulder_pitch": 1.1, "elbow_pitch": 1.0, "wrist_pitch": 1.0}
+    )
+    goal_q = JointTarget(
+        {"base_yaw": 2.65, "shoulder_pitch": 1.1, "elbow_pitch": 1.0, "wrist_pitch": 1.0}
+    )
+    # Place an obstacle directly at the straight-line midpoint EE pose to force RRT-Connect detour.
+    mid_q = {"base_yaw": 1.5, "shoulder_pitch": 1.1, "elbow_pitch": 1.0, "wrist_pitch": 1.0}
+    mid_pose = solver.solve_fk(mid_q)
+    blocking_obstacle = WorkspaceObstacle(
+        name="mid_pillar",
+        position=(mid_pose.x, mid_pose.y, mid_pose.z),
+        radius_m=0.07,
+    )
+
+    traj_a = planner.plan_collision_free_path(
+        start_q,
+        goal_q,
+        obstacles=[blocking_obstacle],
+        profile="s_curve",
+        max_speed=0.7,
+        seed=42,
+    )
+    traj_b = planner.plan_collision_free_path(
+        start_q,
+        goal_q,
+        obstacles=[blocking_obstacle],
+        profile="s_curve",
+        max_speed=0.7,
+        seed=42,
+    )
+
+    # Deterministic seeded RRT-Connect produces identical trajectories.
+    assert traj_a.duration_s == pytest.approx(traj_b.duration_s)
+    assert len(traj_a.points) == len(traj_b.points)
+    assert planner.analyze(traj_a).passed is True
+
+    # Every single 50 Hz frame keeps all arm links outside the obstacle sphere.
+    for pt in traj_a.points:
+        q_map = dict(zip(traj_a.joint_names, pt.positions, strict=True))
+        pts = solver.link_positions(q_map)
+        for p in pts[1:]:
+            dx = p[0] - blocking_obstacle.position[0]
+            dy = p[1] - blocking_obstacle.position[1]
+            dz = p[2] - blocking_obstacle.position[2]
+            assert (dx * dx + dy * dy + dz * dz) ** 0.5 >= blocking_obstacle.radius_m - 1e-3
+
+    # Failure path: obstacle engulfing the goal state fails closed with MotionCollisionError.
+    goal_pose = solver.solve_fk(goal_q)
+    goal_blocker = WorkspaceObstacle(
+        name="goal_blocker",
+        position=(goal_pose.x, goal_pose.y, goal_pose.z),
+        radius_m=0.09,
+    )
+    with pytest.raises(MotionCollisionError):
+        planner.plan_collision_free_path(start_q, goal_q, obstacles=[goal_blocker])
+
+    with pytest.raises(MotionLimitViolationError):
+        WorkspaceObstacle(name="", position=(0.0, 0.0, 0.1), radius_m=0.05)
+    with pytest.raises(MotionLimitViolationError):
+        WorkspaceObstacle(name="bad_r", position=(0.0, 0.0, 0.1), radius_m=-0.01)

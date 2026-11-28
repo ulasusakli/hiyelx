@@ -262,6 +262,10 @@ class _PurePythonKinematicsBackend:
             t_rot = _rotation_axis_angle(joint.axis_xyz, angle)
             current = _mat4_mul(_mat4_mul(current, t_origin), t_rot)
             transforms.append(current)
+        tx, ty, tz = chain.tool_offset_xyz
+        if tx * tx + ty * ty + tz * tz > 1e-12:
+            current = _mat4_mul(current, _transform_xyz_rpy(chain.tool_offset_xyz, (0.0, 0.0, 0.0)))
+            transforms.append(current)
         return transforms
 
 
@@ -361,6 +365,7 @@ class HIYELXSolver:
             base_link=base_chain.base_link,
             end_effector_link=base_chain.end_effector_link,
             joints=tuple(merged_joints),
+            tool_offset_xyz=base_chain.tool_offset_xyz,
         )
         return cls(
             merged_chain,
@@ -497,7 +502,13 @@ class HIYELXSolver:
         """Compute minimum separation between non-adjacent link segments and closest link pair."""
         threshold = self._clearance_m if clearance_m is None else clearance_m
         points = self.link_positions(joints, enforce_limits=False)
-        link_names = (self._chain.base_link,) + tuple(j.child_link for j in self._chain.joints)
+        tx, ty, tz = self._chain.tool_offset_xyz
+        has_tool = (tx * tx + ty * ty + tz * tz) > 1e-12
+        link_names = (
+            (self._chain.base_link,)
+            + tuple(j.child_link for j in self._chain.joints)
+            + ((self._chain.end_effector_link,) if has_tool else ())
+        )
 
         segments: list[tuple[str, tuple[float, float, float], tuple[float, float, float]]] = []
         for i in range(len(points) - 1):

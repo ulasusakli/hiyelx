@@ -21,9 +21,26 @@ from hiyelx.acceptance import (
 from hiyelx.components.mock import register_mock_components
 from hiyelx.config import ConfigurationError, RuntimeConfig, load_config
 from hiyelx.config.v2 import RobotConfig, load_robot_config
+from hiyelx.config.v3 import (
+    ZeroTouchProvisioningSpec,
+    load_machine_config_v3,
+)
 from hiyelx.core import ComponentRegistry
 from hiyelx.drivers.dynamixel import register_dynamixel_xl430_motor
+from hiyelx.kinematics import HIYELXSolver, JointTarget
 from hiyelx.models import ModelRegistry
+from hiyelx.motion import (
+    HiyelxMotionService,
+    MotionConstraints,
+    MotionPlanningError,
+    MotionPlanStoreError,
+    ObstacleGeometry,
+    RuntimeMotionExecutor,
+    ServiceProfile,
+    WorldState,
+    load_plan_snapshot,
+    save_plan_snapshot,
+)
 from hiyelx.presets.sim import register_sim_presets
 from hiyelx.project import (
     SUPPORTED_PHYSICS_ENGINES,
@@ -84,7 +101,7 @@ from hiyelx.simulation import (
     register_simulated_motor,
     render_simulation_preview_json,
 )
-from hiyelx.studio.launcher import StudioLauncherError, launch_studio
+from hiyelx.studio.launcher import StudioLauncherError, launch_studio, resolve_web_app_root
 
 SUCCESS = 0
 FAILURE = 1
@@ -132,7 +149,45 @@ def main(argv: Sequence[str] | None = None) -> int:
             physical_operation_consent=arguments.physical_consent,
         )
     if arguments.command == "studio":
-        return _studio()
+        return _studio(web=bool(arguments.web), app_dir=arguments.app_dir)
+    if arguments.command == "motion":
+        if arguments.motion == "plan":
+            return _motion_plan(
+                arguments.path,
+                start_spec=arguments.start,
+                goal_spec=arguments.goal,
+                profile=arguments.profile,
+                max_speed=arguments.max_speed,
+                seed=arguments.seed,
+                obstacle_specs=arguments.obstacle or (),
+                out_path=arguments.out,
+                as_json=arguments.json,
+            )
+        if arguments.motion == "verify":
+            return _motion_verify(arguments.plan_path, as_json=arguments.json)
+        if arguments.motion == "execute":
+            return _motion_execute(
+                arguments.path,
+                plan_path=arguments.plan,
+                as_json=arguments.json,
+            )
+        if arguments.motion == "benchmark":
+            return _motion_benchmark(
+                arguments.path,
+                seed=arguments.seed,
+                as_json=arguments.json,
+            )
+    if arguments.command == "deploy":
+        if arguments.deploy == "plan":
+            return _deploy_plan(arguments.path, as_json=arguments.json)
+        if arguments.deploy == "provision-defaults":
+            return _deploy_provision_defaults(
+                workspace=arguments.workspace,
+                location_path=arguments.location,
+                rollout_tag=arguments.rollout_tag,
+                default_fragment_ref=arguments.fragment,
+                out_path=arguments.out,
+            )
     if arguments.command == "runtime":
         if arguments.runtime == "start":
             return _runtime_start(arguments.path, session=arguments.session)
@@ -238,9 +293,20 @@ def _parser() -> argparse.ArgumentParser:
     preflight.add_argument("path", type=Path)
     preflight.add_argument("--physical-consent")
 
-    commands.add_parser(
+    studio_parser = commands.add_parser(
         "studio",
         help="open the local read-only Studio in a browser",
+    )
+    studio_parser.add_argument(
+        "--web",
+        action="store_true",
+        help="launch the full HIYELX Studio web console (Projects Hub, 3D Sim, Replay)",
+    )
+    studio_parser.add_argument(
+        "--app-dir",
+        type=Path,
+        default=None,
+        help="explicit directory containing a built HIYELX Studio web bundle",
     )
 
     runtime = commands.add_parser(
@@ -297,11 +363,98 @@ def _parser() -> argparse.ArgumentParser:
         help="delete older finalized runtime runs",
     )
     runs_prune.add_argument("--keep", required=True, type=_retention_keep)
+
+    motion_parser = commands.add_parser(
+        "motion",
+        help="plan, verify, benchmark, and execute signed 50 Hz HIYELX motion trajectories",
+    )
+    motion_sub = motion_parser.add_subparsers(dest="motion")
+
+    m_plan = motion_sub.add_parser("plan", help="plan a signed 50 Hz MotionPlanSnapshot")
+    m_plan.add_argument("path", type=Path, help="path to hiyelx.yaml robot configuration")
+    m_plan.add_argument(
+        "--start",
+        default=None,
+        help="optional comma-separated joint targets (e.g. base_yaw=0.4,shoulder_pitch=0.8)",
+    )
+    m_plan.add_argument(
+        "--goal",
+        default=None,
+        help="optional comma-separated joint targets (e.g. base_yaw=2.2,shoulder_pitch=1.8)",
+    )
+    m_plan.add_argument(
+        "--profile",
+        choices=("toppra", "s_curve", "smooth", "trapezoidal"),
+        default="toppra",
+    )
+    m_plan.add_argument("--max-speed", type=float, default=0.75)
+    m_plan.add_argument("--seed", type=int, default=42)
+    m_plan.add_argument(
+        "--obstacle",
+        action="append",
+        help="optional spherical obstacle spec name:x,y,z,radius_m",
+    )
+    m_plan.add_argument("--out", type=Path, default=None, help="optional output JSON file path")
+    m_plan.add_argument("--json", action="store_true")
+
+    m_verify = motion_sub.add_parser("verify", help="verify a saved MotionPlanSnapshot JSON")
+    m_verify.add_argument("plan_path", type=Path)
+    m_verify.add_argument("--json", action="store_true")
+
+    m_exec = motion_sub.add_parser(
+        "execute", help="execute a verified MotionPlanSnapshot on the local simulation runtime"
+    )
+    m_exec.add_argument("path", type=Path, help="path to hiyelx.yaml robot configuration")
+    m_exec.add_argument("--plan", type=Path, required=True, help="path to signed plan JSON")
+    m_exec.add_argument("--json", action="store_true")
+
+    m_bench = motion_sub.add_parser(
+        "benchmark", help="benchmark TOPP-RA vs S-Curve vs Minimum-Jerk vs Trapezoidal"
+    )
+    m_bench.add_argument("path", type=Path, help="path to hiyelx.yaml robot configuration")
+    m_bench.add_argument("--seed", type=int, default=42)
+    m_bench.add_argument("--json", action="store_true")
+
+    deploy_parser = commands.add_parser(
+        "deploy",
+        help="validate staged rollout plans and generate Zero-Touch provisioning manifests",
+    )
+    deploy_sub = deploy_parser.add_subparsers(dest="deploy")
+
+    d_plan = deploy_sub.add_parser(
+        "plan",
+        help="validate a v2 or v3 hiyelx.yaml and print a deterministic local rollout plan",
+    )
+    d_plan.add_argument("path", type=Path, help="path to hiyelx.yaml configuration")
+    d_plan.add_argument("--json", action="store_true")
+
+    d_prov = deploy_sub.add_parser(
+        "provision-defaults",
+        help="generate a Zero-Touch hiyelx-defaults.json factory provisioning manifest",
+    )
+    d_prov.add_argument("--workspace", required=True, help="workspace slug (e.g. hiyelx-robotics)")
+    d_prov.add_argument(
+        "--location",
+        required=True,
+        help="slash-separated location path up to 3 levels (e.g. production/bursa-factory/cell-a)",
+    )
+    d_prov.add_argument("--rollout-tag", default="stable", help="default rollout tag")
+    d_prov.add_argument("--fragment", default=None, help="optional default fragment reference")
+    d_prov.add_argument("--out", type=Path, default=None, help="optional output JSON file path")
     return parser
 
 
-def _studio() -> int:
+def _studio(*, web: bool = False, app_dir: Path | None = None) -> int:
     running = False
+    web_app_root: Path | None = None
+    if web or app_dir is not None:
+        web_app_root = resolve_web_app_root(app_dir)
+        if web_app_root is None:
+            print(
+                "error: HIYELX Studio web bundle not found (build studio-app with pnpm build)",
+                file=sys.stderr,
+            )
+            return FAILURE
 
     def ready() -> None:
         nonlocal running
@@ -309,7 +462,10 @@ def _studio() -> int:
         running = True
 
     try:
-        asyncio.run(launch_studio(ready_callback=ready))
+        if web_app_root is not None:
+            asyncio.run(launch_studio(ready_callback=ready, web_app_root=web_app_root))
+        else:
+            asyncio.run(launch_studio(ready_callback=ready))
     except (KeyboardInterrupt, asyncio.CancelledError):
         if not running:
             print("error: Studio could not start", file=sys.stderr)
@@ -740,16 +896,16 @@ def _init_project(
 
 
 def _validate_config(path: Path) -> int:
-    try:
-        load_config(path)
-    except ConfigurationError:
+    for loader in (load_config, load_robot_config, load_machine_config_v3):
         try:
-            load_robot_config(path)
+            loader(path)
         except ConfigurationError:
-            print("error: configuration is invalid", file=sys.stderr)
-            return FAILURE
-    print("configuration=valid")
-    return SUCCESS
+            continue
+        else:
+            print("configuration=valid")
+            return SUCCESS
+    print("error: configuration is invalid", file=sys.stderr)
+    return FAILURE
 
 
 def _run_robot(path: Path, *, duration: float = 0.0) -> int:
@@ -959,6 +1115,314 @@ def _load_demo_config() -> RuntimeConfig:
     packaged_config = files("hiyelx").joinpath("examples/configs/sim-motor.yaml")
     with as_file(packaged_config) as config_path:
         return load_config(config_path)
+
+
+def _parse_joint_csv(
+    raw: str | None,
+    defaults: dict[str, float],
+    *,
+    offset_rad: float = 0.0,
+    bounds: dict[str, tuple[float, float]] | None = None,
+) -> JointTarget:
+    result = dict(defaults)
+    if raw is None:
+        if offset_rad != 0.0:
+            for name, val in list(result.items()):
+                lo, hi = bounds[name] if bounds and name in bounds else (-3.14, 3.14)
+                result[name] = max(lo + 0.05, min(hi - 0.05, val + offset_rad))
+        return JointTarget(result)
+    for token in raw.split(","):
+        item = token.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise ValueError(f"invalid joint assignment {item!r}; expected name=rad")
+        key, val_s = item.split("=", 1)
+        result[key.strip()] = float(val_s.strip())
+    return JointTarget(result)
+
+
+def _parse_obstacle_spec(spec: str) -> ObstacleGeometry:
+    if ":" not in spec:
+        raise ValueError(f"invalid obstacle spec {spec!r}; expected name:x,y,z,radius_m")
+    name, coords_s = spec.split(":", 1)
+    parts = [float(p.strip()) for p in coords_s.split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"invalid obstacle spec {spec!r}; expected 4 numbers x,y,z,radius_m")
+    return ObstacleGeometry(
+        name=name.strip(),
+        shape="sphere",
+        position=(parts[0], parts[1], parts[2]),
+        radius_m=parts[3],
+    )
+
+
+def _motion_plan(
+    config_path: Path,
+    *,
+    start_spec: str | None,
+    goal_spec: str | None,
+    profile: ServiceProfile,
+    max_speed: float,
+    seed: int,
+    obstacle_specs: Sequence[str],
+    out_path: Path | None,
+    as_json: bool,
+) -> int:
+    try:
+        solver = HIYELXSolver.from_project(config_path)
+        chain = solver.chain
+        defaults = chain.default_joint_positions()
+        bounds = {j.name: (j.limit.lower_rad, j.limit.upper_rad) for j in chain.joints}
+        start_q = _parse_joint_csv(start_spec, defaults, offset_rad=-0.25, bounds=bounds)
+        goal_q = _parse_joint_csv(goal_spec, defaults, offset_rad=0.35, bounds=bounds)
+        obstacles = tuple(_parse_obstacle_spec(s) for s in obstacle_specs)
+        ws = WorldState(obstacles=obstacles)
+        constraints = MotionConstraints(max_speed_scale=max_speed, seed=seed)
+        service = HiyelxMotionService(solver)
+        snapshot = service.plan_move(
+            start_q,
+            goal_q,
+            world_state=ws,
+            constraints=constraints,
+            profile=profile,
+        )
+        saved_path = save_plan_snapshot(snapshot, out_path)
+    except (ConfigurationError, MotionPlanningError, ValueError, OSError) as error:
+        print(f"error: motion plan failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        out_doc = snapshot.to_dict()
+        out_doc["saved_path"] = str(saved_path)
+        print(json.dumps(out_doc, indent=2, sort_keys=True))
+    else:
+        print(f"plan_id={snapshot.plan_id}")
+        print(f"profile={snapshot.trajectory.profile}")
+        print(f"duration_s={snapshot.trajectory.duration_s:.3f}")
+        print(f"frames={len(snapshot.trajectory.points)}")
+        print(f"passed={str(snapshot.report.passed).lower()}")
+        print(f"signature={snapshot.signature_sha256[:16]}")
+        print(f"saved_path={saved_path}")
+    return SUCCESS
+
+
+def _motion_verify(plan_path: Path, *, as_json: bool) -> int:
+    try:
+        snapshot = load_plan_snapshot(plan_path, verify=True)
+    except MotionPlanStoreError as error:
+        print(f"error: motion verify failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    ok = snapshot.verify_signature() and snapshot.report.passed
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "plan_id": snapshot.plan_id,
+                    "signature_valid": snapshot.verify_signature(),
+                    "passed": snapshot.report.passed,
+                    "status": snapshot.report.status,
+                    "frame_count": len(snapshot.trajectory.points),
+                    "duration_s": snapshot.trajectory.duration_s,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(f"plan_id={snapshot.plan_id}")
+        print(f"signature_valid={str(snapshot.verify_signature()).lower()}")
+        print(f"passed={str(snapshot.report.passed).lower()}")
+        print(f"status={snapshot.report.status}")
+    return SUCCESS if ok else FAILURE
+
+
+def _motion_execute(config_path: Path, *, plan_path: Path, as_json: bool) -> int:
+    try:
+        snapshot = load_plan_snapshot(plan_path, verify=True)
+        config = load_robot_config(config_path)
+    except (ConfigurationError, MotionPlanStoreError, OSError) as error:
+        print(f"error: motion execute failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    async def _run_exec() -> dict[str, object]:
+        registry = ComponentRegistry()
+        register_sim_presets(registry)
+        register_mock_components(registry)
+        manager = RuntimeManager(config, registry)
+        await manager.start()
+        try:
+            executor = RuntimeMotionExecutor(manager)
+            report = await executor.execute_snapshot(snapshot)
+            return {
+                "plan_id": report.plan_id,
+                "completed": report.completed,
+                "executed_frames": report.executed_frames,
+                "total_frames": report.total_frames,
+                "safe_stop_triggered": report.safe_stop_triggered,
+                "fault_reason": report.fault_reason,
+                "max_tracking_error_rad": report.max_tracking_error_rad,
+                "max_torque_ratio": report.max_torque_ratio,
+            }
+        finally:
+            if manager.state is RuntimeManagerState.RUNNING:
+                await manager.shutdown()
+
+    try:
+        outcome = asyncio.run(_run_exec())
+    except Exception as error:
+        print(f"error: motion execute runtime failure: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(json.dumps(outcome, indent=2, sort_keys=True))
+    else:
+        print(f"plan_id={outcome['plan_id']}")
+        print(f"completed={str(outcome['completed']).lower()}")
+        print(f"executed_frames={outcome['executed_frames']}/{outcome['total_frames']}")
+        print(f"safe_stop={str(outcome['safe_stop_triggered']).lower()}")
+    return SUCCESS if outcome["completed"] else FAILURE
+
+
+def _motion_benchmark(config_path: Path, *, seed: int, as_json: bool) -> int:
+    try:
+        solver = HIYELXSolver.from_project(config_path)
+        chain = solver.chain
+        defaults = chain.default_joint_positions()
+        bounds = {j.name: (j.limit.lower_rad, j.limit.upper_rad) for j in chain.joints}
+        start_q = _parse_joint_csv(None, defaults, offset_rad=-0.35, bounds=bounds)
+        goal_q = _parse_joint_csv(None, defaults, offset_rad=0.45, bounds=bounds)
+        service = HiyelxMotionService(solver)
+        bench = service.benchmark_profiles(
+            start_q,
+            goal_q,
+            constraints=MotionConstraints(seed=seed, max_speed_scale=0.8),
+        )
+    except (ConfigurationError, MotionPlanningError, ValueError, OSError) as error:
+        print(f"error: motion benchmark failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(json.dumps(bench, indent=2, sort_keys=True))
+    else:
+        for prof, stats in bench.items():
+            print(
+                f"profile={prof} duration_s={stats['duration_s']:.3f} "
+                f"frames={int(stats['frame_count'])} planning_ms={stats['planning_ms']:.2f} "
+                f"peak_torque={stats['peak_torque_ratio'] * 100.0:.1f}%"
+            )
+    return SUCCESS
+
+
+def _deploy_plan(path: Path, *, as_json: bool) -> int:
+    """Inspect a v2 or v3 hiyelx.yaml and output a deterministic local rollout plan."""
+    try:
+        machine_v3 = load_machine_config_v3(path)
+    except ConfigurationError:
+        try:
+            robot_v2 = load_robot_config(path)
+        except ConfigurationError:
+            print("error: deploy plan failed: configuration is invalid", file=sys.stderr)
+            return FAILURE
+        plan_doc: dict[str, object] = {
+            "schema_version": "2",
+            "mode": "local_first",
+            "machine_id": robot_v2.robot.id,
+            "machine_name": robot_v2.robot.name,
+            "backend": robot_v2.backend,
+            "physics_engine": robot_v2.physics_engine,
+            "rollout_tag": "local",
+            "require_preflight_pass": True,
+            "parts": [
+                {
+                    "id": "main",
+                    "role": "main",
+                    "components": len(robot_v2.components),
+                    "fragments": 0,
+                }
+            ],
+            "status": "ready",
+        }
+        part_count = 1
+    else:
+        plan_doc = {
+            "schema_version": "3",
+            "mode": "local_first",
+            "workspace": machine_v3.topology.workspace,
+            "location_path": list(machine_v3.topology.location_path),
+            "machine_id": machine_v3.topology.machine_id,
+            "machine_name": machine_v3.topology.machine_name,
+            "backend": machine_v3.backend,
+            "physics_engine": machine_v3.physics_engine,
+            "rollout_tag": machine_v3.deployment.rollout_tag,
+            "require_preflight_pass": machine_v3.deployment.require_preflight_pass,
+            "auto_rollback_on_safe_stop": machine_v3.deployment.auto_rollback_on_safe_stop,
+            "maintenance_window": {
+                "timezone": machine_v3.deployment.maintenance_window.timezone,
+                "weekdays": list(machine_v3.deployment.maintenance_window.weekdays),
+                "start_time": machine_v3.deployment.maintenance_window.start_time,
+                "duration_minutes": machine_v3.deployment.maintenance_window.duration_minutes,
+            },
+            "parts": [
+                {
+                    "id": part.id,
+                    "role": part.role,
+                    "parent_part": part.parent_part,
+                    "host": part.host,
+                    "remote_machine": part.remote_machine,
+                    "components": len(part.components),
+                    "services": len(part.services),
+                    "modules": len(part.modules),
+                    "fragments": len(part.fragments),
+                    "triggers": len(part.triggers),
+                    "jobs": len(part.jobs),
+                }
+                for part in machine_v3.parts
+            ],
+            "status": "ready",
+        }
+        part_count = len(machine_v3.parts)
+
+    if as_json:
+        print(json.dumps(plan_doc, indent=2, sort_keys=True))
+    else:
+        print(f"schema_version={plan_doc['schema_version']}")
+        print(f"machine_id={plan_doc['machine_id']}")
+        print(f"rollout_tag={plan_doc['rollout_tag']}")
+        print(f"parts={part_count}")
+        print(f"status={plan_doc['status']}")
+    return SUCCESS
+
+
+def _deploy_provision_defaults(
+    *,
+    workspace: str,
+    location_path: str,
+    rollout_tag: str,
+    default_fragment_ref: str | None,
+    out_path: Path | None,
+) -> int:
+    segments = tuple(seg.strip() for seg in location_path.split("/") if seg.strip())
+    try:
+        spec = ZeroTouchProvisioningSpec(
+            workspace=workspace,
+            location_path=segments,
+            rollout_tag=rollout_tag,
+            default_fragment_ref=default_fragment_ref,
+        )
+    except Exception as error:
+        print(f"error: invalid provisioning defaults: {error}", file=sys.stderr)
+        return FAILURE
+
+    rendered = json.dumps(spec.model_dump(mode="json"), indent=2, sort_keys=True)
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + "\n", encoding="utf-8")
+        print(f"written={out_path}")
+    else:
+        print(rendered)
+    return SUCCESS
 
 
 def _state_line(label: str, state: motor_pb2.MotorState) -> str:

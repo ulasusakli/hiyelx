@@ -175,3 +175,52 @@ def test_self_collision_clearance_reports_closest_link_pair() -> None:
             avoid_collision=True,
             raise_on_failure=True,
         )
+
+
+def test_industrial_templates_parse_tool0_flange_and_have_valid_wrist_jacobian(
+    tmp_path: Path,
+) -> None:
+    # 4-DOF arm parses terminal fixed flange_to_tool0 so wrist_pitch has real TCP leverage.
+    proj4 = init_robot_project(
+        tmp_path / "arm4_tool0", project_name="Arm4 Tool0", template="4-dof-arm"
+    )
+    solver4 = HIYELXSolver.from_project(proj4.config_path)
+    assert solver4.chain.end_effector_link == "tool0"
+    assert solver4.chain.tool_offset_xyz == (0.0, 0.0, 0.068)
+    ready4 = {"base_yaw": 0.35, "shoulder_pitch": 0.62, "elbow_pitch": 1.08, "wrist_pitch": 0.92}
+    p4_a = solver4.solve_fk(ready4)
+    p4_b = solver4.solve_fk({**ready4, "wrist_pitch": 1.62})
+    assert p4_a.distance_to(p4_b) > 0.03
+    jac4 = solver4.compute_jacobian(ready4)
+    wrist_lin_norm4 = (jac4[0][3] ** 2 + jac4[1][3] ** 2 + jac4[2][3] ** 2) ** 0.5
+    assert wrist_lin_norm4 > 0.04
+
+    # 6-DOF arm uses industrial Z-Y-Y-Z-Y-Z axes (joint_4 inline forearm roll) + tool0 flange.
+    proj6 = init_robot_project(
+        tmp_path / "arm6_tool0", project_name="Arm6 Tool0", template="6-dof-arm"
+    )
+    solver6 = HIYELXSolver.from_project(proj6.config_path)
+    assert solver6.chain.end_effector_link == "tool0"
+    assert solver6.chain.tool_offset_xyz == (0.0, 0.0, 0.075)
+    assert [j.axis_xyz for j in solver6.chain.joints] == [
+        (0.0, 0.0, 1.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 0.0, 1.0),
+    ]
+    ready6 = {
+        "joint_1": 0.0,
+        "joint_2": 0.42,
+        "joint_3": 1.05,
+        "joint_4": 0.0,
+        "joint_5": 0.78,
+        "joint_6": 0.0,
+    }
+    p6_a = solver6.solve_fk(ready6)
+    p6_b = solver6.solve_fk({**ready6, "joint_5": 1.48})
+    assert p6_a.distance_to(p6_b) > 0.04
+    jac6 = solver6.compute_jacobian(ready6)
+    wrist_lin_norm6 = (jac6[0][4] ** 2 + jac6[1][4] ** 2 + jac6[2][4] ** 2) ** 0.5
+    assert wrist_lin_norm6 > 0.05

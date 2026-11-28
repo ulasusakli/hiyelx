@@ -39,6 +39,7 @@ class KinematicChain:
     base_link: str
     end_effector_link: str
     joints: tuple[JointSpec, ...]
+    tool_offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
         if not self.robot_name.strip():
@@ -60,10 +61,12 @@ class KinematicChain:
     @property
     def max_reach_m(self) -> float:
         """Upper bound on reachable radius from the base origin in meters."""
-        return sum(
+        joint_sum = sum(
             sqrt(j.origin_xyz[0] ** 2 + j.origin_xyz[1] ** 2 + j.origin_xyz[2] ** 2)
             for j in self.joints
         )
+        tx, ty, tz = self.tool_offset_xyz
+        return joint_sum + sqrt(tx * tx + ty * ty + tz * tz)
 
     def default_joint_positions(self) -> dict[str, float]:
         """Return safe midpoint joint positions inside every configured limit."""
@@ -106,9 +109,25 @@ class KinematicChain:
             raise URDFParseError("URDF contains no <link> definitions")
 
         parsed_joints: list[JointSpec] = []
+        fixed_joints: list[tuple[str, str, tuple[float, float, float]]] = []
         child_links: set[str] = set()
         for joint_elem in root.findall("joint"):
             j_type = (joint_elem.attrib.get("type") or "").strip()
+            if j_type == "fixed":
+                parent_elem = joint_elem.find("parent")
+                child_elem = joint_elem.find("child")
+                if parent_elem is not None and child_elem is not None:
+                    p_link = (parent_elem.attrib.get("link") or "").strip()
+                    c_link = (child_elem.attrib.get("link") or "").strip()
+                    origin_elem = joint_elem.find("origin")
+                    f_xyz = _parse_vec3(
+                        origin_elem.attrib.get("xyz") if origin_elem is not None else None,
+                        default=(0.0, 0.0, 0.0),
+                    )
+                    if p_link in links and c_link in links:
+                        child_links.add(c_link)
+                        fixed_joints.append((p_link, c_link, f_xyz))
+                continue
             if j_type not in {"revolute", "continuous"}:
                 continue
             j_name = (joint_elem.attrib.get("name") or "").strip()
@@ -192,9 +211,17 @@ class KinematicChain:
                 break
 
         end_effector = ordered[-1].child_link if ordered else base_link
+        tool_offset_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        for p_link, c_link, f_xyz in fixed_joints:
+            if p_link == end_effector:
+                end_effector = c_link
+                tool_offset_xyz = f_xyz
+                break
+
         return cls(
             robot_name=robot_name,
             base_link=base_link,
             end_effector_link=end_effector,
             joints=tuple(ordered),
+            tool_offset_xyz=tool_offset_xyz,
         )

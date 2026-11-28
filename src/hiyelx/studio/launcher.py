@@ -70,16 +70,45 @@ class StudioHostHandle(Protocol):
 StudioHostFactory = Callable[[Path], StudioHostHandle]
 
 
+def resolve_web_app_root(app_dir: Path | None = None) -> Path | None:
+    """Resolve a built HIYELX Studio web console directory when present."""
+    candidates: list[Path] = []
+    if app_dir is not None:
+        candidates.append(app_dir.expanduser().resolve())
+    else:
+        repo_dist = Path(__file__).resolve().parents[3] / "studio-app" / "apps" / "desktop" / "dist"
+        candidates.append(repo_dist)
+        cwd_dist = Path.cwd() / "studio-app" / "apps" / "desktop" / "dist"
+        candidates.append(cwd_dist)
+    for candidate in candidates:
+        if candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
 async def launch_studio(
     *,
     browser_opener: BrowserOpener | None = None,
     host_factory: StudioHostFactory | None = None,
     ready_callback: ReadyCallback | None = None,
     shutdown_waiter: ShutdownWaiter | None = None,
+    web_app_root: Path | None = None,
 ) -> None:
     """Run one foreground Studio Host from private installed-asset copies."""
     opener = _open_default_browser if browser_opener is None else browser_opener
-    factory = StudioHost if host_factory is None else host_factory
+    factory: StudioHostFactory
+    if host_factory is not None:
+        factory = host_factory
+    elif web_app_root is None:
+        factory = StudioHost
+    else:
+        resolved_web_root = web_app_root
+
+        def _web_factory(asset_root: Path) -> StudioHostHandle:
+            return StudioHost(asset_root, web_app_root=resolved_web_root)
+
+        factory = _web_factory
+
     waiter = _wait_forever if shutdown_waiter is None else shutdown_waiter
 
     with _materialized_asset_root() as asset_root:
@@ -97,7 +126,11 @@ async def launch_studio(
                 raise StudioLauncherLifecycleError from None
 
             try:
-                launch_url = host.launch_url
+                launch_url = (
+                    host.web_launch_url
+                    if web_app_root is not None and isinstance(host, StudioHost)
+                    else host.launch_url
+                )
             except Exception:
                 raise StudioLauncherLifecycleError from None
             try:
@@ -132,7 +165,13 @@ async def _wait_forever() -> None:
 
 def _installed_asset_root() -> Traversable:
     try:
-        return files("hiyelx.studio").joinpath("assets")
+        installed = files("hiyelx.studio").joinpath("assets")
+        if installed.is_dir():
+            return installed
+        checkout_studio = Path(__file__).resolve().parents[3] / "studio"
+        if checkout_studio.is_dir():
+            return checkout_studio
+        return installed
     except Exception:
         raise StudioAssetError from None
 

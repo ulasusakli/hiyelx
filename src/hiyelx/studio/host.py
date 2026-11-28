@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import cast
 
 from hiyelx import __version__
+from hiyelx.motion.store import (
+    MotionPlanStoreError,
+    default_plan_directory,
+    list_saved_plans,
+    load_plan_snapshot,
+    validate_plan_id,
+)
 from hiyelx.simulation import SimulationPreviewSnapshot, render_simulation_preview_json
 from hiyelx.studio.application import (
     RuntimeModelSummary,
@@ -46,6 +53,7 @@ MAX_HEADER_FIELDS = 64
 MAX_API_RESPONSE_BYTES = 32_768
 MAX_REPLAY_RESPONSE_BYTES = 131_072
 MAX_STATIC_RESPONSE_BYTES = 65_536
+MAX_WEB_APP_ASSET_BYTES = 8_388_608
 REQUEST_READ_TIMEOUT_SECONDS = 3.0
 APPLICATION_TIMEOUT_SECONDS = 4.0
 LIFECYCLE_TIMEOUT_SECONDS = 3.0
@@ -57,6 +65,20 @@ _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
 _SESSION_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _RUN_ID_PATTERN = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
+_MOTION_PLAN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+_WEB_APP_ASSET_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_WEB_APP_CONTENT_TYPES: Mapping[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+}
+_WEB_APP_CSP = (
+    "default-src 'self'; base-uri 'none'; connect-src 'self'; "
+    "form-action 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; "
+    "object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
 )
 _HEADER_NAME_PATTERN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _STATIC_ROUTES: Mapping[str, tuple[str, str]] = {
@@ -165,6 +187,7 @@ class _Response:
     content_type: str
     body: bytes
     extra_headers: tuple[tuple[str, str], ...] = ()
+    csp_override: str | None = None
 
 
 class _RequestInvalid(Exception):
@@ -190,16 +213,20 @@ class StudioHost:
         self,
         asset_root: Path,
         *,
+        web_app_root: Path | None = None,
         list_sessions_fn: SessionLister | None = None,
         get_preview_fn: PreviewReader | None = None,
         get_runtime_info_fn: RuntimeInfoReader | None = None,
         list_history_runs_fn: HistoryRunsLister | None = None,
         get_run_replay_fn: RunReplayReader | None = None,
+        motion_plan_dir: Path | None = None,
         stream_interval_seconds: float = 0.5,
         stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
     ) -> None:
         self._asset_root = _validate_asset_root(asset_root)
+        self._web_app_root = None if web_app_root is None else _validate_asset_root(web_app_root)
+        self._motion_plan_dir = motion_plan_dir
         self._list_sessions = list_sessions if list_sessions_fn is None else list_sessions_fn
         self._get_preview = get_preview if get_preview_fn is None else get_preview_fn
         self._get_runtime_info = (
@@ -245,6 +272,14 @@ class StudioHost:
         if capability is None:
             raise StudioHostLifecycleError
         return f"{self.origin}/live#capability={capability}"
+
+    @property
+    def web_launch_url(self) -> str:
+        """Return the full HIYELX Studio Web Console URL with bootstrap fragment."""
+        capability = self._capability
+        if capability is None or self._web_app_root is None:
+            raise StudioHostLifecycleError
+        return f"{self.origin}/app/#capability={capability}"
 
     async def start(self) -> None:
         """Bind one OS-assigned IPv4 loopback port within the lifecycle bound."""
@@ -431,20 +466,30 @@ class StudioHost:
                 return _error_response("application_error")
             return _Response(200, static_asset[1], body)
 
+        if self._web_app_root is not None and (
+            request.target == "/app"
+            or request.target == "/app/"
+            or request.target.startswith("/app/assets/")
+        ):
+            return self._web_app_response(request.target)
+
         api_route = request.target in {
             "/api/v1/meta",
             "/api/v1/runtime/info",
             "/api/v1/sessions",
             "/api/v1/history/runs",
+            "/api/v1/motion/plans",
         }
         prefix = "/api/v1/sessions/"
         suffix = "/preview"
         stream_suffix = "/stream"
         history_prefix = "/api/v1/history/runs/"
         replay_suffix = "/replay"
+        motion_plans_prefix = "/api/v1/motion/plans/"
         preview_session: str | None = None
         stream_session: str | None = None
         replay_run_id: str | None = None
+        motion_plan_id: str | None = None
         if request.target.startswith(prefix) and request.target.endswith(suffix):
             candidate = request.target[len(prefix) : -len(suffix)]
             if candidate and "/" not in candidate:
@@ -460,6 +505,11 @@ class StudioHost:
             if candidate and "/" not in candidate:
                 api_route = True
                 replay_run_id = candidate
+        elif request.target.startswith(motion_plans_prefix):
+            candidate = request.target[len(motion_plans_prefix) :]
+            if candidate and "/" not in candidate:
+                api_route = True
+                motion_plan_id = candidate
         if not api_route:
             return _error_response("not_found")
         if not self._valid_capability(request.headers):
@@ -479,6 +529,12 @@ class StudioHost:
             return await self._sessions_response()
         if request.target == "/api/v1/history/runs":
             return await self._history_runs_response()
+        if request.target == "/api/v1/motion/plans":
+            return self._motion_plans_list_response()
+        if motion_plan_id is not None:
+            if _MOTION_PLAN_ID_PATTERN.fullmatch(motion_plan_id) is None:
+                return _error_response("invalid_request")
+            return self._motion_plan_detail_response(motion_plan_id)
         if replay_run_id is not None:
             if _RUN_ID_PATTERN.fullmatch(replay_run_id) is None:
                 return _error_response("invalid_request")
@@ -492,6 +548,40 @@ class StudioHost:
         if _SESSION_PATTERN.fullmatch(preview_session) is None:
             return _error_response("invalid_request")
         return await self._preview_response(preview_session)
+
+    def _motion_plans_list_response(self) -> _Response:
+        try:
+            plan_dir = self._motion_plan_dir or default_plan_directory()
+            plans = list_saved_plans(plan_dir=plan_dir, limit=25)
+            return _json_response(
+                {
+                    "plans": list(plans),
+                    "schema_version": STUDIO_SCHEMA_VERSION,
+                },
+                max_bytes=MAX_REPLAY_RESPONSE_BYTES,
+            )
+        except Exception:
+            return _error_response("application_error")
+
+    def _motion_plan_detail_response(self, plan_id: str) -> _Response:
+        try:
+            safe_id = validate_plan_id(plan_id)
+            plan_dir = (self._motion_plan_dir or default_plan_directory()).resolve()
+            candidate = (plan_dir / f"{safe_id}.json").resolve()
+            if candidate.parent != plan_dir or not candidate.is_file():
+                return _error_response("not_found")
+            snapshot = load_plan_snapshot(candidate, verify=True)
+            return _json_response(
+                {
+                    "plan": snapshot.to_dict(),
+                    "schema_version": STUDIO_SCHEMA_VERSION,
+                },
+                max_bytes=MAX_REPLAY_RESPONSE_BYTES,
+            )
+        except MotionPlanStoreError:
+            return _error_response("not_found")
+        except Exception:
+            return _error_response("application_error")
 
     def _match_stream_route(self, request: _Request) -> str | None:
         prefix = "/api/v1/sessions/"
@@ -759,6 +849,34 @@ class StudioHost:
         except Exception:
             return _error_response("history_unavailable")
 
+    def _web_app_response(self, target: str) -> _Response:
+        web_root = self._web_app_root
+        if web_root is None:
+            return _error_response("not_found")
+        if target in {"/app", "/app/"}:
+            asset_dir = web_root
+            filename = "index.html"
+        else:
+            filename = target[len("/app/assets/") :]
+            if not filename or "/" in filename or _WEB_APP_ASSET_NAME.fullmatch(filename) is None:
+                return _error_response("not_found")
+            asset_dir = web_root / "assets"
+        suffix = Path(filename).suffix.lower()
+        content_type = _WEB_APP_CONTENT_TYPES.get(suffix)
+        if content_type is None:
+            return _error_response("not_found")
+        try:
+            body = _read_static_asset(
+                asset_dir,
+                filename,
+                max_bytes=MAX_WEB_APP_ASSET_BYTES,
+            )
+        except _StaticNotFound:
+            return _error_response("not_found")
+        except _ResponseTooLarge:
+            return _error_response("application_error")
+        return _Response(200, content_type, body, csp_override=_WEB_APP_CSP)
+
     async def _run_replay_response(self, run_id: str) -> _Response:
         try:
             timeline = await self._get_run_replay(run_id)
@@ -856,7 +974,13 @@ async def _write_response(
         f"Content-Length: {len(response.body)}",
         "Connection: close",
     ]
-    lines.extend(f"{name}: {value}" for name, value in _SECURITY_HEADERS)
+    for name, value in _SECURITY_HEADERS:
+        effective = (
+            response.csp_override
+            if name == "Content-Security-Policy" and response.csp_override is not None
+            else value
+        )
+        lines.append(f"{name}: {effective}")
     lines.extend(f"{name}: {value}" for name, value in response.extra_headers)
     head = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
     writer.write(head if suppress_body else head + response.body)
@@ -919,7 +1043,12 @@ def _validate_asset_root(root: Path) -> Path:
     return root
 
 
-def _read_static_asset(root: Path, name: str) -> bytes:
+def _read_static_asset(
+    root: Path,
+    name: str,
+    *,
+    max_bytes: int = MAX_STATIC_RESPONSE_BYTES,
+) -> bytes:
     root_before = _safe_static_status(root, expected_directory=True)
     path = root / name
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -931,15 +1060,15 @@ def _read_static_asset(root: Path, name: str) -> bytes:
         before = os.fstat(descriptor)
         if not _safe_static_file(before):
             raise _StaticNotFound
-        if before.st_size > MAX_STATIC_RESPONSE_BYTES:
+        if before.st_size > max_bytes:
             raise _ResponseTooLarge
-        body = os.read(descriptor, MAX_STATIC_RESPONSE_BYTES + 1)
+        body = os.read(descriptor, max_bytes + 1)
         after = os.fstat(descriptor)
     finally:
         os.close(descriptor)
     root_after = _safe_static_status(root, expected_directory=True)
     if (
-        len(body) > MAX_STATIC_RESPONSE_BYTES
+        len(body) > max_bytes
         or _status_signature(before) != _status_signature(after)
         or _status_signature(root_before) != _status_signature(root_after)
         or len(body) != before.st_size

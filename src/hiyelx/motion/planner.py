@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import acos, asin, atan2, ceil, cos, isfinite, sin, sqrt
+from random import Random
 from typing import Final
 
 from hiyelx.kinematics.solver import HIYELXSolver
@@ -19,6 +20,7 @@ from hiyelx.motion.types import (
     PreFlightGate,
     Trajectory,
     TrajectoryPoint,
+    WorkspaceObstacle,
 )
 
 DEFAULT_CONTROL_DT_S: Final = 0.02  # 50 Hz (20 ms deterministic control period)
@@ -189,6 +191,45 @@ def _slerp(
         s0 * q0[2] + s1 * q1[2],
         s0 * q0[3] + s1 * q1[3],
     )
+
+
+def _point_to_segment_distance(
+    p: tuple[float, float, float],
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+) -> float:
+    abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    len_sq = abx * abx + aby * aby + abz * abz
+    if len_sq <= 1e-12:
+        return sqrt((p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2 + (p[2] - a[2]) ** 2)
+    t = max(
+        0.0,
+        min(
+            1.0,
+            ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / len_sq,
+        ),
+    )
+    return sqrt(
+        (p[0] - (a[0] + t * abx)) ** 2
+        + (p[1] - (a[1] + t * aby)) ** 2
+        + (p[2] - (a[2] + t * abz)) ** 2
+    )
+
+
+def _q_distance(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    return sqrt(sum((x - y) ** 2 for x, y in zip(a, b, strict=True)))
+
+
+def _steer_q(
+    q_from: tuple[float, ...],
+    q_to: tuple[float, ...],
+    step_rad: float,
+) -> tuple[float, ...]:
+    dist = _q_distance(q_from, q_to)
+    if dist <= step_rad or dist <= 1e-12:
+        return q_to
+    ratio = step_rad / dist
+    return tuple(a + (b - a) * ratio for a, b in zip(q_from, q_to, strict=True))
 
 
 class HIYELXMotionPlanner:
@@ -805,6 +846,212 @@ class HIYELXMotionPlanner:
             previous = dict(zip(chain.joint_names, ordered_q, strict=True))
 
         return resolved
+
+    def _is_state_collision_free(
+        self,
+        q: tuple[float, ...],
+        obstacles: Sequence[WorkspaceObstacle],
+        *,
+        obstacle_margin_m: float,
+    ) -> bool:
+        chain = self._solver.chain
+        for val, spec in zip(q, chain.joints, strict=True):
+            if not spec.limit.contains(val, tolerance=1e-6):
+                return False
+        q_map = dict(zip(chain.joint_names, q, strict=True))
+        if self._solver.check_self_collision(q_map):
+            return False
+        if not obstacles:
+            return True
+        pts = self._solver.link_positions(q_map)
+        for obs in obstacles:
+            for i in range(len(pts) - 1):
+                dist = _point_to_segment_distance(obs.position, pts[i], pts[i + 1]) - obs.radius_m
+                if dist < obstacle_margin_m:
+                    return False
+        return True
+
+    def _is_edge_collision_free(
+        self,
+        q0: tuple[float, ...],
+        q1: tuple[float, ...],
+        obstacles: Sequence[WorkspaceObstacle],
+        *,
+        check_resolution_rad: float,
+        obstacle_margin_m: float,
+    ) -> bool:
+        dist = _q_distance(q0, q1)
+        steps = max(1, ceil(dist / max(1e-3, check_resolution_rad)))
+        for idx in range(1, steps + 1):
+            u = idx / steps
+            q = tuple(a + (b - a) * u for a, b in zip(q0, q1, strict=True))
+            if not self._is_state_collision_free(q, obstacles, obstacle_margin_m=obstacle_margin_m):
+                return False
+        return True
+
+    def _shortcut_path(
+        self,
+        path: list[tuple[float, ...]],
+        obstacles: Sequence[WorkspaceObstacle],
+        *,
+        check_resolution_rad: float,
+        obstacle_margin_m: float,
+    ) -> list[tuple[float, ...]]:
+        if len(path) <= 2:
+            return path
+        cleaned = [path[0]]
+        cursor = 0
+        while cursor < len(path) - 1:
+            farthest = cursor + 1
+            for candidate in range(len(path) - 1, cursor + 1, -1):
+                if self._is_edge_collision_free(
+                    path[cursor],
+                    path[candidate],
+                    obstacles,
+                    check_resolution_rad=check_resolution_rad,
+                    obstacle_margin_m=obstacle_margin_m,
+                ):
+                    farthest = candidate
+                    break
+            cleaned.append(path[farthest])
+            cursor = farthest
+        return cleaned
+
+    def plan_collision_free_path(
+        self,
+        start: JointTarget | Pose,
+        goal: JointTarget | Pose,
+        *,
+        obstacles: Sequence[WorkspaceObstacle] = (),
+        profile: MotionProfile = "s_curve",
+        max_speed: float = 0.7,
+        max_acceleration: float = 0.85,
+        max_jerk_scale: float = 0.85,
+        step_size_rad: float = 0.28,
+        obstacle_margin_m: float = 0.015,
+        max_iterations: int = 400,
+        seed: int = 42,
+    ) -> Trajectory:
+        """Plan a deterministic collision-free 50 Hz trajectory using Bidirectional RRT-Connect
+        with greedy path shortcutting and jerk-limited time parameterization.
+        """
+        chain = self._solver.chain
+        resolved = self._resolve_waypoints([start, goal], avoid_collision=True)
+        q_start, q_goal = resolved[0], resolved[1]
+        check_res = min(0.12, step_size_rad * 0.5)
+
+        if not self._is_state_collision_free(
+            q_start, obstacles, obstacle_margin_m=obstacle_margin_m
+        ):
+            raise MotionCollisionError("start state violates obstacle or self-collision clearance")
+        if not self._is_state_collision_free(
+            q_goal, obstacles, obstacle_margin_m=obstacle_margin_m
+        ):
+            raise MotionCollisionError("goal state violates obstacle or self-collision clearance")
+
+        if self._is_edge_collision_free(
+            q_start,
+            q_goal,
+            obstacles,
+            check_resolution_rad=check_res,
+            obstacle_margin_m=obstacle_margin_m,
+        ):
+            waypoints_q = [q_start, q_goal]
+        else:
+            rng = Random(seed)
+            tree_a: list[tuple[tuple[float, ...], int]] = [(q_start, -1)]
+            tree_b: list[tuple[tuple[float, ...], int]] = [(q_goal, -1)]
+            swapped = False
+            found_path: list[tuple[float, ...]] | None = None
+
+            def extract(
+                tree: list[tuple[tuple[float, ...], int]],
+                idx: int,
+            ) -> list[tuple[float, ...]]:
+                seq: list[tuple[float, ...]] = []
+                cur = idx
+                while cur != -1:
+                    q_node, parent = tree[cur]
+                    seq.append(q_node)
+                    cur = parent
+                seq.reverse()
+                return seq
+
+            for iteration in range(max_iterations):
+                if iteration % 6 == 0:
+                    q_rand = tree_b[0][0]
+                else:
+                    q_rand = tuple(
+                        rng.uniform(spec.limit.lower_rad, spec.limit.upper_rad)
+                        for spec in chain.joints
+                    )
+
+                nearest_a = min(range(len(tree_a)), key=lambda i: _q_distance(tree_a[i][0], q_rand))
+                q_new = _steer_q(tree_a[nearest_a][0], q_rand, step_size_rad)
+                if self._is_edge_collision_free(
+                    tree_a[nearest_a][0],
+                    q_new,
+                    obstacles,
+                    check_resolution_rad=check_res,
+                    obstacle_margin_m=obstacle_margin_m,
+                ):
+                    new_a_idx = len(tree_a)
+                    tree_a.append((q_new, nearest_a))
+
+                    # Greedily connect tree_b toward q_new
+                    nearest_b = min(
+                        range(len(tree_b)), key=lambda i: _q_distance(tree_b[i][0], q_new)
+                    )
+                    parent_b_idx = nearest_b
+                    while True:
+                        q_b = tree_b[parent_b_idx][0]
+                        q_step = _steer_q(q_b, q_new, step_size_rad)
+                        if not self._is_edge_collision_free(
+                            q_b,
+                            q_step,
+                            obstacles,
+                            check_resolution_rad=check_res,
+                            obstacle_margin_m=obstacle_margin_m,
+                        ):
+                            break
+                        new_b_idx = len(tree_b)
+                        tree_b.append((q_step, parent_b_idx))
+                        parent_b_idx = new_b_idx
+                        if _q_distance(q_step, q_new) <= 1e-6:
+                            path_a = extract(tree_a, new_a_idx)
+                            path_b = extract(tree_b, parent_b_idx)
+                            path_b.reverse()
+                            full = path_a + path_b[1:]
+                            found_path = list(reversed(full)) if swapped else full
+                            break
+                    if found_path is not None:
+                        break
+
+                tree_a, tree_b = tree_b, tree_a
+                swapped = not swapped
+
+            if found_path is None:
+                raise MotionCollisionError(
+                    "RRT-Connect could not find a collision-free path within iteration budget"
+                )
+            waypoints_q = self._shortcut_path(
+                found_path,
+                obstacles,
+                check_resolution_rad=check_res,
+                obstacle_margin_m=obstacle_margin_m,
+            )
+
+        targets = [
+            JointTarget(dict(zip(chain.joint_names, q, strict=True))) for q in waypoints_q
+        ]
+        return self.plan_path(
+            targets,
+            profile=profile,
+            max_speed=max_speed,
+            max_acceleration=max_acceleration,
+            max_jerk_scale=max_jerk_scale,
+            avoid_collision=True,
+        )
 
 
 def plan_path(

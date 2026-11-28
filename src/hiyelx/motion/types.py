@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Literal
 
-MotionProfile = Literal["smooth", "trapezoidal", "s_curve"]
+MotionProfile = Literal["smooth", "trapezoidal", "s_curve", "toppra"]
 GateStatus = Literal["pass", "warn", "fail"]
 
 
@@ -20,6 +20,23 @@ class MotionLimitViolationError(MotionPlanningError, ValueError):
 
 class MotionCollisionError(MotionPlanningError):
     """Raised when a planned trajectory would enter a self-collision state."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceObstacle:
+    """Spherical collision volume inside the robot workspace for RRT-Connect avoidance."""
+
+    name: str
+    position: tuple[float, float, float]
+    radius_m: float
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise MotionLimitViolationError("obstacle name must not be blank")
+        if len(self.position) != 3 or not all(isfinite(v) for v in self.position):
+            raise MotionLimitViolationError("obstacle position must be 3 finite coordinates")
+        if not isfinite(self.radius_m) or self.radius_m <= 0.0:
+            raise MotionLimitViolationError("obstacle radius_m must be finite and positive")
 
 
 @dataclass(frozen=True, slots=True)

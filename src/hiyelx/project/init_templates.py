@@ -223,10 +223,17 @@ def _build_robot_config(
             ),
         ]
     elif template == "6-dof-arm":
-        joint_ids = ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6")
+        joint_specs = (
+            ("joint_1", -170.0, 170.0),
+            ("joint_2", -100.0, 100.0),
+            ("joint_3", -135.0, 135.0),
+            ("joint_4", -170.0, 170.0),
+            ("joint_5", -125.0, 125.0),
+            ("joint_6", -180.0, 180.0),
+        )
         components: list[ComponentDefinition] = []
         prev: ResourceIdentity | None = None
-        for jid in joint_ids:
+        for jid, min_deg, max_deg in joint_specs:
             identity = ResourceIdentity(jid)
             components.append(
                 ComponentDefinition(
@@ -236,8 +243,8 @@ def _build_robot_config(
                     depends_on=() if prev is None else (prev,),
                     settings={
                         "profile": "XL430",
-                        "min_angle_deg": -170.0,
-                        "max_angle_deg": 170.0,
+                        "min_angle_deg": min_deg,
+                        "max_angle_deg": max_deg,
                         "max_speed_deg_per_s": 240.0,
                         "max_torque_nm": 1.4,
                     },
@@ -360,23 +367,23 @@ def _build_robot_config(
 def _build_urdf(*, template: str, robot_id: str) -> str:
     if template == "4-dof-arm":
         joints = (
-            ("base_yaw", "base_link", "link_1", "0 0 0.08", "0 0 1", 0.0, 3.1416),
-            ("shoulder_pitch", "link_1", "link_2", "0 0 0.12", "0 1 0", 0.2618, 2.8798),
-            ("elbow_pitch", "link_2", "link_3", "0 0 0.18", "0 1 0", 0.0, 3.1416),
-            ("wrist_pitch", "link_3", "ee_link", "0 0 0.14", "0 1 0", 0.0, 3.1416),
+            ("base_yaw", "base_link", "link_1", "0 0 0.095", "0 0 1", 0.0, 3.1416),
+            ("shoulder_pitch", "link_1", "link_2", "0 0.032 0.055", "0 1 0", 0.2618, 2.8798),
+            ("elbow_pitch", "link_2", "link_3", "0 -0.026 0.195", "0 1 0", 0.0, 3.1416),
+            ("wrist_pitch", "link_3", "ee_link", "0 0 0.155", "0 1 0", 0.0, 3.1416),
         )
-        return _render_chain_urdf(robot_id, joints)
+        return _render_chain_urdf(robot_id, joints, tool_offset_xyz="0 0 0.068")
 
     if template == "6-dof-arm":
         joints = (
-            ("joint_1", "base_link", "link_1", "0 0 0.10", "0 0 1", -2.967, 2.967),
-            ("joint_2", "link_1", "link_2", "0 0 0.14", "0 1 0", -2.967, 2.967),
-            ("joint_3", "link_2", "link_3", "0 0 0.24", "0 1 0", -2.967, 2.967),
-            ("joint_4", "link_3", "link_4", "0 0 0.18", "1 0 0", -2.967, 2.967),
-            ("joint_5", "link_4", "link_5", "0 0 0.10", "0 1 0", -2.967, 2.967),
-            ("joint_6", "link_5", "ee_link", "0 0 0.08", "0 0 1", -2.967, 2.967),
+            ("joint_1", "base_link", "link_1", "0 0 0.135", "0 0 1", -2.967, 2.967),
+            ("joint_2", "link_1", "link_2", "0 0.052 0.065", "0 1 0", -1.75, 1.75),
+            ("joint_3", "link_2", "link_3", "0 -0.044 0.275", "0 1 0", -2.35, 2.35),
+            ("joint_4", "link_3", "link_4", "0 0 0.145", "0 0 1", -2.967, 2.967),
+            ("joint_5", "link_4", "link_5", "0 0 0.115", "0 1 0", -2.18, 2.18),
+            ("joint_6", "link_5", "ee_link", "0 0 0.065", "0 0 1", -3.1416, 3.1416),
         )
-        return _render_chain_urdf(robot_id, joints)
+        return _render_chain_urdf(robot_id, joints, tool_offset_xyz="0 0 0.075")
 
     if template == "diff-drive":
         return f"""<?xml version="1.0"?>
@@ -432,11 +439,15 @@ def _build_urdf(*, template: str, robot_id: str) -> str:
 def _render_chain_urdf(
     robot_id: str,
     joints: tuple[tuple[str, str, str, str, str, float, float], ...],
+    *,
+    tool_offset_xyz: str | None = None,
 ) -> str:
     links: list[str] = ['  <link name="base_link"/>']
     joint_blocks: list[str] = []
+    last_link = "base_link"
     for name, parent, child, xyz, axis, lower, upper in joints:
         links.append(f'  <link name="{child}"/>')
+        last_link = child
         joint_blocks.append(
             f"""  <joint name="{name}" type="revolute">
     <parent link="{parent}"/>
@@ -444,6 +455,15 @@ def _render_chain_urdf(
     <origin xyz="{xyz}" rpy="0 0 0"/>
     <axis xyz="{axis}"/>
     <limit lower="{lower:.4f}" upper="{upper:.4f}" effort="2.0" velocity="3.1416"/>
+  </joint>"""
+        )
+    if tool_offset_xyz is not None:
+        links.append('  <link name="tool0"/>')
+        joint_blocks.append(
+            f"""  <joint name="flange_to_tool0" type="fixed">
+    <parent link="{last_link}"/>
+    <child link="tool0"/>
+    <origin xyz="{tool_offset_xyz}" rpy="0 0 0"/>
   </joint>"""
         )
     body = "\n".join(links + joint_blocks)
@@ -464,10 +484,12 @@ from hiyelx.presets.sim import register_sim_presets
 from hiyelx.runtime import RuntimeManager
 
 
+CONFIG_PATH = Path(__file__).resolve().parents[1] / "hiyelx.yaml"
+
+
 async def main() -> None:
     """Validate, start, inspect, and safely shut down the simulated robot."""
-    config_path = Path(__file__).resolve().parents[1] / "hiyelx.yaml"
-    config = load_robot_config(config_path)
+    config = load_robot_config(CONFIG_PATH)
 
     registry = ComponentRegistry()
     register_sim_presets(registry)
