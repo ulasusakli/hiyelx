@@ -37,13 +37,18 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("Canonical AMR Rover #01")).toBeInTheDocument();
     expect(screen.getByText("Optical Gimbal Rig #01")).toBeInTheDocument();
 
-    // Filter to Mobile robots only
+    // Filter to Active machines only (Standby Optical Gimbal hidden), then Mobile robots only
+    fireEvent.click(screen.getByRole("button", { name: /^Active \(3\)/ }));
+    expect(screen.getByText("Apex 6-DOF Assembly Cell #04")).toBeInTheDocument();
+    expect(screen.queryByText("Optical Gimbal Rig #01")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /All Machines/ }));
     fireEvent.click(screen.getByRole("button", { name: "Mobile" }));
     expect(screen.getByText("Canonical AMR Rover #01")).toBeInTheDocument();
     expect(screen.queryByText("Apex 6-DOF Assembly Cell #04")).not.toBeInTheDocument();
 
-    // Back to All, Rename & Duplicate a machine
-    fireEvent.click(screen.getByRole("button", { name: /All Machines/ }));
+    // Back to All Types, Rename & Duplicate a machine
+    fireEvent.click(screen.getByRole("button", { name: "All Types" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Duplicate Apex 6-DOF Assembly Cell #04" }),
     );
@@ -60,8 +65,9 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete machine Assembly Arm 6-DOF Copy" }));
     expect(screen.queryByText("Assembly Arm 6-DOF Copy")).not.toBeInTheDocument();
 
-    // Open Replay directly from the bottom history.sqlite3 strip
-    fireEvent.click(screen.getByRole("button", { name: /Open Replay/ }));
+    // Open Replay from clean sidebar Workspace Modules (bottom history.sqlite3 strip removed)
+    expect(screen.queryByRole("button", { name: /Open Replay/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Replay History/ }));
     expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
   });
 

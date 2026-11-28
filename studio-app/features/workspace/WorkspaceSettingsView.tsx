@@ -7,6 +7,7 @@ import {
   FolderTree,
   Globe,
   Lock,
+  Pencil,
   Plus,
   Receipt,
   Settings,
@@ -15,6 +16,7 @@ import {
   Trash2,
   Users,
   WifiOff,
+  X,
 } from "lucide-react";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
 import {
@@ -28,7 +30,12 @@ import {
   type WorkspaceBillingProfile,
 } from "@hiyelx/workspace-engine";
 
-export type WorkspaceSettingsTab = "general" | "billing" | "members" | "workspaces";
+export type WorkspaceSettingsTab = "general" | "locations" | "billing" | "members" | "workspaces";
+
+function isMachineOnlineOrSim(machine: MachineFleetRecord): boolean {
+  const main = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
+  return main ? main.status === "online" || main.status === "simulated" : false;
+}
 
 export function WorkspaceSettingsView({
   initialTab = "general",
@@ -42,6 +49,9 @@ export function WorkspaceSettingsView({
   onDeleteWorkspace,
   onSelectWorkspace,
   onOpenCreateWorkspace,
+  onAddLocation,
+  onUpdateLocation,
+  onDeleteLocation,
   onBackToFleet,
 }: {
   readonly initialTab?: WorkspaceSettingsTab;
@@ -55,6 +65,12 @@ export function WorkspaceSettingsView({
   readonly onDeleteWorkspace: (workspaceId: string) => void;
   readonly onSelectWorkspace: (workspaceId: string) => void;
   readonly onOpenCreateWorkspace: () => void;
+  readonly onAddLocation: (input: { readonly name: string; readonly description?: string }) => void;
+  readonly onUpdateLocation: (
+    locationId: string,
+    patch: { readonly name: string; readonly description?: string },
+  ) => void;
+  readonly onDeleteLocation: (locationId: string) => void;
   readonly onBackToFleet: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<WorkspaceSettingsTab>(initialTab);
@@ -81,6 +97,18 @@ export function WorkspaceSettingsView({
   // Post-seed invite preview input (locked)
   const [inviteEmailPreview, setInviteEmailPreview] = useState("");
 
+  // Locations (Teams) management state
+  const [newLocName, setNewLocName] = useState("");
+  const [newLocDesc, setNewLocDesc] = useState("");
+  const [editingLocId, setEditingLocId] = useState<string | null>(null);
+  const [editLocName, setEditLocName] = useState("");
+  const [editLocDesc, setEditLocDesc] = useState("");
+  const [locStatusMsg, setLocStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
   useEffect(() => {
     setName(activeWorkspace.name);
     setSlug(activeWorkspace.slug);
@@ -94,15 +122,44 @@ export function WorkspaceSettingsView({
     setCountry(activeWorkspace.billing.country);
     setGeneralSaved(false);
     setBillingSaved(false);
+    setEditingLocId(null);
+    setLocStatusMsg(null);
     // Only reset local form draft & saved confirmation when switching to another workspace
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspace.id]);
 
-  const wsLocations = locations.filter((l) => l.workspaceId === activeWorkspace.id);
+  const wsLocations = locations.filter(
+    (l) => l.workspaceId === activeWorkspace.id && l.parentId === null,
+  );
   const wsMachines = Object.values(machines).filter((m) => m.workspaceId === activeWorkspace.id);
-  const wsProjectCount = wsMachines.reduce((sum, m) => sum + m.projectIds.length, 0);
+  const wsActiveMachineCount = wsMachines.filter(isMachineOnlineOrSim).length;
   const wsPartCount = wsMachines.reduce((sum, m) => sum + m.parts.length, 0);
-  const wsFragments = fragments.filter((f) => f.workspaceId === activeWorkspace.id);
+  void fragments;
+
+  function handleCreateLocationSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    const trimmed = newLocName.trim();
+    if (!trimmed) return;
+    onAddLocation({
+      name: trimmed,
+      ...(newLocDesc.trim() ? { description: newLocDesc.trim() } : {}),
+    });
+    setNewLocName("");
+    setNewLocDesc("");
+    setLocStatusMsg(`Created location "${trimmed}"`);
+  }
+
+  function handleSaveLocationEdit(event: React.FormEvent, locationId: string) {
+    event.preventDefault();
+    const trimmed = editLocName.trim();
+    if (!trimmed) return;
+    onUpdateLocation(locationId, {
+      name: trimmed,
+      ...(editLocDesc.trim() ? { description: editLocDesc.trim() } : {}),
+    });
+    setEditingLocId(null);
+    setLocStatusMsg(`Updated location "${trimmed}"`);
+  }
 
   function handleSaveGeneral(event: React.FormEvent) {
     event.preventDefault();
@@ -147,6 +204,12 @@ export function WorkspaceSettingsView({
       label: "General Settings",
       hint: "Identity, URL slug & runtime defaults",
       icon: Settings,
+    },
+    {
+      id: "locations",
+      label: "Locations (Teams)",
+      hint: `${wsLocations.length} team${wsLocations.length === 1 ? "" : "s"} · access boundaries`,
+      icon: FolderTree,
     },
     {
       id: "billing",
@@ -233,8 +296,7 @@ export function WorkspaceSettingsView({
             Single-User Pre-Seed Mode
           </div>
           <p className="mt-1 text-[10.5px] leading-relaxed text-emerald-700/90">
-            1 local Owner per Workspace · Identical Location › Machine › Project blueprint across
-            all Workspaces.
+            1 local Owner per Workspace · Clean Workspace → Location (Team) → Machine hierarchy.
           </p>
         </div>
       </aside>
@@ -445,7 +507,231 @@ export function WorkspaceSettingsView({
             </>
           )}
 
-          {/* TAB 2: PAYMENTS & BILLING */}
+          {/* TAB 2: LOCATIONS (TEAMS) MANAGEMENT */}
+          {activeTab === "locations" && (
+            <>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <p className="font-mono text-[10.5px] font-semibold tracking-wider text-blue-600 uppercase">
+                    Team Access Boundaries
+                  </p>
+                  <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-950">
+                    Locations / Teams ({wsLocations.length})
+                  </h1>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Locations represent flat Teams inside <strong>{activeWorkspace.name}</strong>.
+                    Create, rename, or delete Locations here — deleted Locations safely reassign
+                    their Machines to another Team.
+                  </p>
+                </div>
+                {locStatusMsg && (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-mono text-[11px] font-semibold text-emerald-700"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    {locStatusMsg}
+                  </span>
+                )}
+              </div>
+
+              {/* Add Location Form */}
+              <form
+                onSubmit={handleCreateLocationSubmit}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
+              >
+                <h2 className="text-xs font-semibold text-slate-900">Create Location (Team)</h2>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="settings-loc-name"
+                      className="block text-[11px] font-medium text-slate-600"
+                    >
+                      Location name
+                    </label>
+                    <input
+                      id="settings-loc-name"
+                      aria-label="Location name"
+                      type="text"
+                      required
+                      value={newLocName}
+                      onChange={(event) => setNewLocName(event.target.value)}
+                      placeholder="e.g. Welding Team B"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-blue-500 focus:bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="settings-loc-desc"
+                      className="block text-[11px] font-medium text-slate-600"
+                    >
+                      Team Scope / Description
+                    </label>
+                    <input
+                      id="settings-loc-desc"
+                      aria-label="Location description"
+                      type="text"
+                      value={newLocDesc}
+                      onChange={(event) => setNewLocDesc(event.target.value)}
+                      placeholder="Optional access scope note"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 outline-none focus:border-blue-500 focus:bg-white"
+                    />
+                  </div>
+                  <div className="flex items-end sm:col-span-2">
+                    <button
+                      type="submit"
+                      className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-slate-950 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-600"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Create
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Location Cards List */}
+              <div className="space-y-3">
+                {wsLocations.map((loc) => {
+                  const locMachines = wsMachines.filter((m) => m.locationId === loc.id);
+                  const activeCount = locMachines.filter(isMachineOnlineOrSim).length;
+                  const isEditing = editingLocId === loc.id;
+
+                  return (
+                    <div
+                      key={loc.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
+                    >
+                      {isEditing ? (
+                        <form
+                          onSubmit={(event) => handleSaveLocationEdit(event, loc.id)}
+                          className="space-y-3"
+                        >
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                Location Name
+                              </label>
+                              <input
+                                type="text"
+                                aria-label={`Edit name for ${loc.name}`}
+                                required
+                                value={editLocName}
+                                onChange={(event) => setEditLocName(event.target.value)}
+                                className="mt-1 w-full rounded-xl border border-blue-400 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600">
+                                Description
+                              </label>
+                              <input
+                                type="text"
+                                aria-label={`Edit description for ${loc.name}`}
+                                value={editLocDesc}
+                                onChange={(event) => setEditLocDesc(event.target.value)}
+                                placeholder="Team access scope..."
+                                className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-blue-500 focus:bg-white"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              aria-label="Cancel location edit"
+                              onClick={() => setEditingLocId(null)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              aria-label="Save location changes"
+                              className="inline-flex items-center gap-1 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                            >
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              Save Changes
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`h-2 w-2 rounded-full ${
+                                  activeCount > 0 ? "bg-emerald-500" : "bg-slate-300"
+                                }`}
+                              />
+                              <h3 className="text-sm font-semibold text-slate-950">{loc.name}</h3>
+                              <span className="font-mono text-[10.5px] text-slate-400">
+                                /{loc.slug}
+                              </span>
+                              <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                                {activeCount} active / {locMachines.length} machine
+                                {locMachines.length === 1 ? "" : "s"}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-500">
+                              {loc.description || "Flat Team boundary · Controls Machine access."}
+                            </p>
+                            {locMachines.length > 0 && (
+                              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                                {locMachines.map((m) => (
+                                  <span
+                                    key={m.id}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-[10.5px] text-slate-700"
+                                  >
+                                    <span
+                                      className={`h-1.5 w-1.5 rounded-full ${
+                                        isMachineOnlineOrSim(m) ? "bg-emerald-500" : "bg-slate-400"
+                                      }`}
+                                    />
+                                    {m.name}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-label={`Edit location ${loc.name}`}
+                              onClick={() => {
+                                setEditingLocId(loc.id);
+                                setEditLocName(loc.name);
+                                setEditLocDesc(loc.description ?? "");
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={wsLocations.length <= 1}
+                              aria-label={`Delete location ${loc.name}`}
+                              onClick={() => {
+                                onDeleteLocation(loc.id);
+                                setLocStatusMsg(`Deleted location "${loc.name}"`);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-600 hover:text-white disabled:border-slate-200 disabled:text-slate-400 disabled:hover:bg-white"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* TAB 3: PAYMENTS & BILLING */}
           {activeTab === "billing" && (
             <>
               <div>
@@ -488,10 +774,10 @@ export function WorkspaceSettingsView({
               {/* Live Resource Usage Grid */}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
-                  { label: "Locations (3-Level)", value: `${wsLocations.length} / ∞` },
-                  { label: "Machines", value: `${wsMachines.length} / ∞` },
-                  { label: "Machine Projects", value: `${wsProjectCount} / ∞` },
-                  { label: "Compute Parts", value: `${wsPartCount} · ${wsFragments.length} frag` },
+                  { label: "Locations (Teams)", value: `${wsLocations.length} / ∞` },
+                  { label: "Total Machines", value: `${wsMachines.length} / ∞` },
+                  { label: "Active Machines", value: `${wsActiveMachineCount} / ${wsMachines.length}` },
+                  { label: "Compute Parts", value: `${wsPartCount}` },
                 ].map((metric) => (
                   <div
                     key={metric.label}
@@ -831,10 +1117,10 @@ export function WorkspaceSettingsView({
                   <p className="mt-1 text-xs text-slate-500">
                     All Workspaces linked to{" "}
                     <span className="font-mono text-slate-700">
-                      {currentUser?.email ?? "founder@hiyelx.com"}
+                      {currentUser?.email ?? "engineer@local.hiyelx"}
                     </span>
-                    . Every Workspace follows the identical HIYELX{" "}
-                    <strong>Location › Machine › Projects</strong> architecture.
+                    . Every Workspace follows the clean HIYELX{" "}
+                    <strong>Workspace → Location (Team) → Machine</strong> architecture.
                   </p>
                 </div>
                 <button
@@ -850,10 +1136,11 @@ export function WorkspaceSettingsView({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {workspaces.map((ws) => {
                   const isCurrent = ws.id === activeWorkspace.id;
-                  const locCount = locations.filter((l) => l.workspaceId === ws.id).length;
+                  const locCount = locations.filter(
+                    (l) => l.workspaceId === ws.id && l.parentId === null,
+                  ).length;
                   const machList = Object.values(machines).filter((m) => m.workspaceId === ws.id);
-                  const projCount = machList.reduce((sum, m) => sum + m.projectIds.length, 0);
-                  const fragCount = fragments.filter((f) => f.workspaceId === ws.id).length;
+                  const activeMachCount = machList.filter(isMachineOnlineOrSim).length;
 
                   return (
                     <article
@@ -896,11 +1183,9 @@ export function WorkspaceSettingsView({
                           <span className="rounded-lg bg-slate-50 px-2 py-1">
                             {machList.length} Machines
                           </span>
-                          <span className="rounded-lg bg-slate-50 px-2 py-1">
-                            {projCount} Projects
-                          </span>
-                          <span className="rounded-lg bg-slate-50 px-2 py-1">
-                            {fragCount} Fragments
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-emerald-700">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            {activeMachCount} Active
                           </span>
                           <span className="inline-flex items-center gap-1 rounded-lg bg-slate-50 px-2 py-1 uppercase">
                             <Globe className="h-3 w-3 text-slate-400" aria-hidden="true" />

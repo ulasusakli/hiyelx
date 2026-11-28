@@ -484,18 +484,25 @@ export function buildAuthLoginUrl(options: {
   return `${authOrigin}/authorize?${params.toString()}`;
 }
 
-export function createLocalDeveloperSession(): AuthSession {
+export function createLocalDeveloperSession(options?: {
+  readonly fullName?: string;
+  readonly email?: string;
+  readonly roleTitle?: string;
+}): AuthSession {
   const now = new Date().toISOString();
+  const cleanName = options?.fullName?.trim() || "Local Engineer";
+  const cleanEmail = options?.email?.trim() || "engineer@local.hiyelx";
+  const cleanRole = options?.roleTitle?.trim() || "Local Workspace Owner";
   return {
     authenticated: true,
     issuedAt: now,
     sessionOrigin: "http://127.0.0.1",
     profile: {
       userId: "usr-local-owner",
-      fullName: "Ulas Usakli",
-      email: "founder@hiyelx.com",
-      avatarInitials: "UU",
-      roleTitle: "Founder & Robotics Systems Architect",
+      fullName: cleanName,
+      email: cleanEmail,
+      avatarInitials: computeInitials(cleanName),
+      roleTitle: cleanRole,
       authMode: "local_developer",
       authProvider: "local",
       emailVerified: true,
@@ -525,8 +532,8 @@ export function createGoogleAuthSession(options?: {
   readonly authOrigin?: string;
 }): AuthSession {
   const now = new Date().toISOString();
-  const cleanName = options?.fullName?.trim() || "Ulas Usakli";
-  const cleanEmail = options?.email?.trim() || "founder@hiyelx.com";
+  const cleanName = options?.fullName?.trim() || "HIYELX User";
+  const cleanEmail = options?.email?.trim() || "user@hiyelx.com";
   return {
     authenticated: true,
     issuedAt: now,
@@ -1209,7 +1216,7 @@ export function createDefaultWorkspacePlatformState(
     billing: {
       planName: "Pre-Seed Local Developer",
       billingEmail: ownerProfile.email,
-      companyName: "HIYELX Robotics Inc.",
+      companyName: runtimeEnv.mode === "local" ? "HIYELX Local Workspace" : "HIYELX Robotics",
       taxId: "",
       country: "TR",
       monthlyUsd: 0,
@@ -1480,7 +1487,7 @@ export function createDefaultWorkspacePlatformState(
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
-          status: "simulated",
+          status: "offline",
           tickRateHz: 100,
           heartbeatTimeoutMs: 250,
           fragmentAttachments: [],

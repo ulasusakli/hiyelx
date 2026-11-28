@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check,
   Copy,
@@ -46,9 +46,10 @@ export function ProfileDrawer({
   readonly onPreviewAuthGate: () => void;
   readonly onPreviewOnboarding?: () => void;
 }) {
-  const [fullName, setFullName] = useState(profile?.fullName ?? "Ulas Usakli");
-  const [email, setEmail] = useState(profile?.email ?? "founder@hiyelx.com");
-  const [roleTitle, setRoleTitle] = useState(profile?.roleTitle ?? "Principal Robotics Engineer");
+  const [fullName, setFullName] = useState(profile?.fullName ?? "Local Engineer");
+  const [email, setEmail] = useState(profile?.email ?? "engineer@local.hiyelx");
+  const [roleTitle, setRoleTitle] = useState(profile?.roleTitle ?? "Local Workspace Owner");
+  const [profileSaved, setProfileSaved] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
   const [selectedScopes, setSelectedScopes] = useState<readonly ApiKeyScope[]>([
     "read:fleet",
@@ -56,6 +57,16 @@ export function ProfileDrawer({
   ]);
   const [revealedSecret, setRevealedSecret] = useState<string | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
+
+  useEffect(() => {
+    if (!profile) return;
+    setFullName(profile.fullName);
+    setEmail(profile.email);
+    setRoleTitle(profile.roleTitle);
+    setProfileSaved(false);
+    // Reset local draft only when opening the drawer or switching accounts
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, profile?.userId]);
 
   if (!open || !profile) return null;
 
@@ -70,6 +81,7 @@ export function ProfileDrawer({
       roleTitle: roleTitle.trim() || profile.roleTitle,
       avatarInitials: computeInitials(cleanName),
     });
+    setProfileSaved(true);
   }
 
   function handleToggleScope(scope: ApiKeyScope) {
@@ -148,12 +160,20 @@ export function ProfileDrawer({
             <div className="flex items-center justify-between">
               <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                 <User className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                Engineer Identity
+                {profile.authProvider === "local" ? "Local Account Identity" : "Engineer Identity"}
               </h3>
               <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700">
                 {workspaceName}
               </span>
             </div>
+
+            {profile.authProvider === "local" && (
+              <p className="rounded-xl border border-blue-100 bg-blue-50/70 px-3 py-2 text-[11px] leading-relaxed text-blue-900">
+                Saved locally in this browser for <span className="font-mono">hiyelx studio --web</span>.
+                Customize your name, email, and role freely; once cloud mode activates, identity will sync from{" "}
+                <span className="font-mono font-semibold">auth.hiyelx.com</span>.
+              </p>
+            )}
 
             <div>
               <label htmlFor="profile-name" className="block text-[11px] font-medium text-slate-600">
@@ -163,7 +183,10 @@ export function ProfileDrawer({
                 id="profile-name"
                 type="text"
                 value={fullName}
-                onChange={(event) => setFullName(event.target.value)}
+                onChange={(event) => {
+                  setFullName(event.target.value);
+                  setProfileSaved(false);
+                }}
                 className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 focus:bg-white"
               />
             </div>
@@ -180,7 +203,10 @@ export function ProfileDrawer({
                   id="profile-email"
                   type="email"
                   value={email}
-                  onChange={(event) => setEmail(event.target.value)}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setProfileSaved(false);
+                  }}
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 focus:bg-white"
                 />
               </div>
@@ -195,18 +221,32 @@ export function ProfileDrawer({
                   id="profile-title"
                   type="text"
                   value={roleTitle}
-                  onChange={(event) => setRoleTitle(event.target.value)}
+                  onChange={(event) => {
+                    setRoleTitle(event.target.value);
+                    setProfileSaved(false);
+                  }}
                   className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500 focus:bg-white"
                 />
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
-            >
-              Save Profile
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+              >
+                Save Profile
+              </button>
+              {profileSaved && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-emerald-700"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  Profile saved locally
+                </span>
+              )}
+            </div>
           </form>
 
           {/* Preferences */}

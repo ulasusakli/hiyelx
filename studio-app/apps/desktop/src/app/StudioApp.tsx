@@ -9,7 +9,6 @@ import {
   History,
   PlaySquare,
   Save,
-  Settings,
   Sliders,
   Stethoscope,
   Terminal,
@@ -451,22 +450,29 @@ function StudioWorkbench() {
   }
 
   function handleUpdateProfile(nextProfile: UserProfile) {
-    setWorkspaceState((prev) => ({
-      ...prev,
-      session: {
-        ...prev.session,
-        profile: nextProfile,
-      },
-      // Keep single-user Owner metadata synced across owned workspaces
-      workspaces: prev.workspaces.map((ws) => ({
-        ...ws,
-        members: ws.members.map((m) =>
-          m.userId === nextProfile.userId
-            ? { ...m, fullName: nextProfile.fullName, email: nextProfile.email }
-            : m,
-        ),
-      })),
-    }));
+    setWorkspaceState((prev) => {
+      const prevEmail = prev.session.profile?.email;
+      return {
+        ...prev,
+        session: {
+          ...prev.session,
+          profile: nextProfile,
+        },
+        // Keep single-user Owner metadata & default local billing email synced across owned workspaces
+        workspaces: prev.workspaces.map((ws) => ({
+          ...ws,
+          billing:
+            ws.billing.billingEmail === prevEmail || ws.billing.billingEmail === "engineer@local.hiyelx"
+              ? { ...ws.billing, billingEmail: nextProfile.email }
+              : ws.billing,
+          members: ws.members.map((m) =>
+            m.userId === nextProfile.userId
+              ? { ...m, fullName: nextProfile.fullName, email: nextProfile.email }
+              : m,
+          ),
+        })),
+      };
+    });
   }
 
   function applyAuthenticatedOwner(nextSession: WorkspacePlatformState["session"]) {
@@ -2050,20 +2056,14 @@ function StudioWorkbench() {
       onRun: () => setActiveView("projects"),
     },
     {
-      id: "view-fragments",
-      label: "Open Fleet Fragments Library",
-      group: "Workspace",
-      onRun: () => setActiveView("fragments"),
-    },
-    {
       id: "view-deploy",
-      label: "Open Canary Deployments & Zero-Touch Provisioning",
+      label: "Open Deployments & Zero-Touch Provisioning",
       group: "Workspace",
       onRun: () => setActiveView("deploy"),
     },
     {
       id: "view-workspace-settings",
-      label: "Open Workspace Settings (General · Billing · Members · Workspaces)",
+      label: "Open Workspace Settings (General · Locations · Billing · Members · Workspaces)",
       group: "Workspace",
       onRun: () => handleOpenWorkspaceSettings("general"),
     },
@@ -2304,25 +2304,10 @@ function StudioWorkbench() {
               </button>
             </>
           ) : (
-            <>
-              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1 font-mono text-[10.5px] font-medium text-emerald-700 md:inline-flex">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                Engine Ready · 50 Hz
-              </span>
-              <button
-                type="button"
-                aria-label="Open Workspace Settings"
-                onClick={() => handleOpenWorkspaceSettings("general")}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shadow-2xs transition ${
-                  activeView === "workspace-settings"
-                    ? "border-blue-300 bg-blue-50 text-blue-700"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
-                }`}
-              >
-                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Settings</span>
-              </button>
-            </>
+            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1 font-mono text-[10.5px] font-medium text-emerald-700 md:inline-flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              Engine Ready · 50 Hz
+            </span>
           )}
 
           <button
@@ -2394,25 +2379,20 @@ function StudioWorkbench() {
           <ProjectsHubView
             projects={projects}
             activeProjectId={activeProjectId}
-            liveHistoryRuns={liveHistoryRuns}
             deployMode={runtimeEnv.mode}
+            liveSessions={liveSessions}
             workspaces={workspaceState.workspaces}
             activeWorkspace={activeWorkspace}
             locations={workspaceState.locations}
             machines={workspaceState.machines}
-            fragments={workspaceState.fragments}
             onSelectWorkspace={(workspaceId) =>
               setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }))
             }
-            onOpenCreateWorkspace={() => setCreateWorkspaceOpen(true)}
             onOpenWorkspaceSettings={handleOpenWorkspaceSettings}
             onOpenNewMachineModal={(locId) => {
               setNewMachineDefaultLocationId(locId ?? "");
               setNewMachineModalOpen(true);
             }}
-            onAddLocation={handleAddLocation}
-            onUpdateLocation={handleUpdateLocation}
-            onDeleteLocation={handleDeleteLocation}
             onMoveMachineLocation={handleMoveMachineLocation}
             onRenameMachine={handleRenameMachine}
             onDeleteMachine={handleDeleteMachine}
@@ -2422,7 +2402,6 @@ function StudioWorkbench() {
             onImportYaml={handleImportYaml}
             onExportYaml={handleExportYaml}
             onOpenReplay={() => setActiveView("replay")}
-            onOpenFragments={() => setActiveView("fragments")}
             onOpenDeployments={() => setActiveView("deploy")}
           />
         )}
@@ -2442,6 +2421,9 @@ function StudioWorkbench() {
               setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }))
             }
             onOpenCreateWorkspace={() => setCreateWorkspaceOpen(true)}
+            onAddLocation={handleAddLocation}
+            onUpdateLocation={handleUpdateLocation}
+            onDeleteLocation={handleDeleteLocation}
             onBackToFleet={() => setActiveView("projects")}
           />
         )}

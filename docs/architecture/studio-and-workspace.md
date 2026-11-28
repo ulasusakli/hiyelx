@@ -20,9 +20,9 @@ Workspace (Organization)
            └── Observe (15–30 Hz SSE Monitor · Diagnostics · history.sqlite3 Replay)
 ```
 
-- **Workspace (Organization):** General Settings, Billing & Plan, Members (`1/1` Founder/Owner in Pre-Seed; multi-user team RBAC unlocks in `v2.0`), and Workspace switcher.
-- **Flat Locations = Teams:** Full CRUD (Create, Rename/Describe, Delete with safe machine reassignment) defining which engineers access which machines.
-- **Bespoke Machines:** Created with 3 fields (`Workspace`, `Location`, `Machine Name`). Templates are applied inside Configure — never forced as a rigid creation wall.
+- **Workspace (Organization):** General Settings, **Locations (Teams)** CRUD, Billing & Plan, Members (`1/1` Local Owner in Pre-Seed; multi-user team RBAC unlocks in `v2.0`), and My Workspaces (create/switch). In Local Mode (`127.0.0.1`), every user starts with an editable local account (`Local Engineer`) persisted on their device; in Cloud Mode (`app.hiyelx.com`), identity comes from `auth.hiyelx.com`.
+- **Flat Locations = Teams:** Managed cleanly inside **Workspace Settings → Locations (Teams)** (Create, Rename/Describe, Delete with safe machine reassignment). The Fleet sidebar stays uncluttered and displays each Location's live active/total machine counts alongside the pinned `Local-First Runtime Active` indicator.
+- **Bespoke Machines:** Created with 3 fields (`Workspace`, `Location`, `Machine Name`). Fleet cards open the machine directly on click and support All / Active / Standby status filtering. Templates are applied inside Configure — never forced as a rigid creation wall.
 
 ---
 

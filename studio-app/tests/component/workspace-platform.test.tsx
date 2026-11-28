@@ -20,13 +20,23 @@ afterEach(() => {
 });
 
 describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations (Teams), Bespoke Machines & 3-Mode Machine Configuration Studio", () => {
-  it("supports Profile & API Keys, Google Sign-In, and Email Account Registration on auth.hiyelx.com", () => {
+  it("supports editable neutral Local Account, API Keys, Google Sign-In, and Email Account Registration on auth.hiyelx.com", () => {
     render(<StudioApp />);
+
+    // Local mode opens with a neutral user-editable account (no hardcoded founder identity)
+    expect(screen.getByText("Local Engineer")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
     expect(
       screen.getByRole("dialog", { name: "HIYELX User Profile and Security" }),
     ).toBeInTheDocument();
+
+    // Every local user can customize their own Name & Email locally
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Deniz Kaya" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "deniz@lab.local" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Profile" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Profile saved locally");
+    expect(screen.getAllByText("Deniz Kaya").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.change(screen.getByLabelText("New API key name"), {
       target: { value: "Bursa CI Deploy Key" },
@@ -57,10 +67,17 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
   });
 
-  it("operates Workspace Settings: General Settings, Payments & Billing, Members & Invites (1/1 Pre-Seed), and My Workspaces", () => {
+  it("operates Workspace Settings: General, Locations (Teams), Billing, Members (1/1 Pre-Seed), and My Workspaces", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Workspace Settings" }));
+    // Decluttered UI: no top navbar Settings, no sidebar +New workspace, no Fragments Library, no Open Machine/Simulate card buttons
+    expect(screen.queryByRole("button", { name: "Open Workspace Settings" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Fragments Library/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open Machine" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Simulate" })).not.toBeInTheDocument();
+    expect(screen.getByText("Local-First Runtime Active")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Workspace Settings/ }));
     expect(screen.getByLabelText("HIYELX Workspace Settings")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Workspace Name"), {
@@ -96,11 +113,29 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     ).toBeInTheDocument();
   });
 
-  it("supports flat Locations (Teams) Add/Edit/Delete with zero sub-locations and 3-field bespoke NewMachineModal opening Connection mode first", () => {
+  it("manages flat Locations (Teams) inside Workspace Settings, shows active/total counts in sidebar, and opens clickable machine cards", () => {
     render(<StudioApp />);
 
-    // 1. Add a flat Location (Team) — zero parent location dropdown
-    fireEvent.click(screen.getByRole("button", { name: "Add Location" }));
+    // Sidebar Locations are clean read-only navigation (no inline Add/Edit/Delete buttons in sidebar)
+    expect(screen.queryByRole("button", { name: "Add Location" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit location/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete location/ })).not.toBeInTheDocument();
+
+    // Sidebar shows active/total counts per Location
+    expect(
+      screen.getByRole("button", {
+        name: "Assembly Robotics Team — 1 active of 1 machines",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "R&D Lab Team — 1 active of 2 machines",
+      }),
+    ).toBeInTheDocument();
+
+    // 1. Manage Locations (Teams) inside Workspace Settings -> Locations (Teams)
+    fireEvent.click(screen.getByRole("button", { name: /Workspace Settings/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Locations \(Teams\)/ }));
     expect(screen.queryByLabelText("Parent location")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Location name"), {
       target: { value: "Welding Team B" },
@@ -120,8 +155,13 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Delete location Precision Welding Team" }));
     expect(screen.queryByText("Precision Welding Team")).not.toBeInTheDocument();
 
-    // 4. Filter by Assembly Robotics Team -> only Apex 6-DOF Assembly Cell #04 appears
-    fireEvent.click(screen.getByRole("button", { name: /^Assembly Robotics Team/ }));
+    // Return to Fleet Console -> filter by Assembly Robotics Team
+    fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Assembly Robotics Team — 1 active of 1 machines",
+      }),
+    );
     expect(screen.getByText("Apex 6-DOF Assembly Cell #04")).toBeInTheDocument();
     expect(screen.queryByText("Canonical AMR Rover #01")).not.toBeInTheDocument();
 
@@ -358,15 +398,10 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getAllByText("Bespoke Welder 01").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("manages Fragments attachment and enforces fail-closed Pre-Flight + 3D Sim gate on Canary Rollouts & Zero-Touch defaults", () => {
+  it("enforces fail-closed Pre-Flight + 3D Sim gate on Deployments & Zero-Touch defaults directly from sidebar", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Fragments Library/ }));
-    expect(screen.getByLabelText("HIYELX Fleet Fragments Library")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Attach Fragment to Part/ }));
-    expect(screen.getAllByText(/hiyelx-robotics\/apex-6dof-arm/).length).toBeGreaterThanOrEqual(2);
-
-    fireEvent.click(screen.getByRole("button", { name: /Promote Tags/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Deployments/ }));
     expect(
       screen.getByLabelText("HIYELX Canary Deployments and Zero-Touch Provisioning"),
     ).toBeInTheDocument();
