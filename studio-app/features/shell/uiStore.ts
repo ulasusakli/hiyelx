@@ -2,6 +2,11 @@ import { create } from "zustand";
 import type { StudioEdgeKind } from "@hiyelx/graph-engine";
 
 export type StudioViewId =
+  | "projects"
+  | "fragments"
+  | "deploy"
+  | "workspace-settings"
+  | "configurator"
   | "builder"
   | "kinematics"
   | "simulation"
@@ -33,7 +38,7 @@ interface StudioUiState {
 }
 
 export const useStudioUiStore = create<StudioUiState>((set) => ({
-  activeView: "builder",
+  activeView: "projects",
   activeProfile: "sim",
   selectedNodeId: null,
   activeEdgeKind: "dependency",

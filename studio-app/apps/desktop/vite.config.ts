@@ -7,6 +7,7 @@ const rootDir = path.resolve(__dirname, "../..");
 
 export default defineConfig({
   root: __dirname,
+  base: "./",
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
@@ -18,6 +19,7 @@ export default defineConfig({
       "@hiyelx/kinematics-engine": path.resolve(rootDir, "packages/kinematics-engine/src/index.ts"),
       "@hiyelx/api-client": path.resolve(rootDir, "packages/api-client/src/index.ts"),
       "@hiyelx/workflow-engine": path.resolve(rootDir, "packages/workflow-engine/src/index.ts"),
+      "@hiyelx/workspace-engine": path.resolve(rootDir, "packages/workspace-engine/src/index.ts"),
       "@hiyelx/code-editor": path.resolve(rootDir, "packages/code-editor/src/index.ts"),
       "@hiyelx/ui": path.resolve(rootDir, "packages/ui/src/index.ts"),
     },

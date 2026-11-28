@@ -10,6 +10,7 @@ import {
 } from "@hiyelx/graph-engine";
 
 export const SUPPORTED_ROBOT_SCHEMA_VERSION = "2" as const;
+export const SUPPORTED_MACHINE_SCHEMA_VERSION = "3" as const;
 
 export const BACKEND_MODES = ["sim", "hardware"] as const;
 export type BackendMode = (typeof BACKEND_MODES)[number];
@@ -322,15 +323,19 @@ export function validateRobotConfigYaml(source: string): RobotConfigValidationRe
     };
   }
 
-  const version = (raw as Record<string, unknown>)["schema_version"];
-  if (version !== SUPPORTED_ROBOT_SCHEMA_VERSION) {
+  const rawRecord = raw as Record<string, unknown>;
+  const version = rawRecord["schema_version"];
+  if (
+    version !== SUPPORTED_ROBOT_SCHEMA_VERSION &&
+    version !== SUPPORTED_MACHINE_SCHEMA_VERSION
+  ) {
     return {
       ok: false,
       config: null,
       diagnostics: [
         {
           path: "schema_version",
-          message: `Unsupported schema_version "${String(version ?? "missing")}"; expected "${SUPPORTED_ROBOT_SCHEMA_VERSION}"`,
+          message: `Unsupported schema_version "${String(version ?? "missing")}"; expected "${SUPPORTED_ROBOT_SCHEMA_VERSION}" or "${SUPPORTED_MACHINE_SCHEMA_VERSION}"`,
           line: 1,
           column: 1,
         },
@@ -338,7 +343,81 @@ export function validateRobotConfigYaml(source: string): RobotConfigValidationRe
     };
   }
 
-  const parsed = robotConfigSchema.safeParse(raw);
+  let candidateV2: unknown = rawRecord;
+  if (version === SUPPORTED_MACHINE_SCHEMA_VERSION) {
+    const rawParts = rawRecord["parts"];
+    if (!Array.isArray(rawParts) || rawParts.length === 0) {
+      return {
+        ok: false,
+        config: null,
+        diagnostics: [
+          {
+            path: "parts",
+            message: 'Schema v3 requires a non-empty "parts" list with a "main" part',
+            line: null,
+            column: null,
+          },
+        ],
+      };
+    }
+
+    const mainPart = rawParts.find(
+      (item): item is Record<string, unknown> =>
+        item !== null && typeof item === "object" && (item as Record<string, unknown>)["role"] === "main",
+    );
+    if (!mainPart) {
+      return {
+        ok: false,
+        config: null,
+        diagnostics: [
+          {
+            path: "parts",
+            message: 'Schema v3 requires at least one part with role: "main"',
+            line: null,
+            column: null,
+          },
+        ],
+      };
+    }
+
+    const topology =
+      rawRecord["topology"] !== null && typeof rawRecord["topology"] === "object"
+        ? (rawRecord["topology"] as Record<string, unknown>)
+        : {};
+    const mainRuntime =
+      mainPart["runtime"] !== null && typeof mainPart["runtime"] === "object"
+        ? (mainPart["runtime"] as Record<string, unknown>)
+        : {};
+    const machineId =
+      typeof topology["machine_id"] === "string" && topology["machine_id"].trim().length > 0
+        ? topology["machine_id"]
+        : typeof mainPart["id"] === "string" && mainPart["id"].trim().length > 0
+          ? mainPart["id"]
+          : "hiyelx-machine";
+    const machineName =
+      typeof topology["machine_name"] === "string" && topology["machine_name"].trim().length > 0
+        ? topology["machine_name"]
+        : machineId;
+
+    candidateV2 = {
+      schema_version: SUPPORTED_ROBOT_SCHEMA_VERSION,
+      backend: rawRecord["backend"] ?? "sim",
+      physics_engine: rawRecord["physics_engine"] ?? "kinematic",
+      robot: {
+        id: machineId,
+        name: machineName,
+        version: "0.1.0",
+      },
+      runtime: {
+        tick_rate_hz: mainRuntime["tick_rate_hz"] ?? 50.0,
+        log_level: mainRuntime["log_level"] ?? "INFO",
+        history_retention_days: mainRuntime["history_retention_days"] ?? 7,
+      },
+      components: Array.isArray(mainPart["components"]) ? mainPart["components"] : [],
+    };
+  }
+
+  const parsed = robotConfigSchema.safeParse(candidateV2);
   if (!parsed.success) {
     return {
       ok: false,
@@ -356,8 +435,8 @@ export function validateRobotConfigYaml(source: string): RobotConfigValidationRe
 }
 
 /**
- * Updates `robot.yaml` while preserving existing YAML comments and formatting
- * via the `yaml` Document CST whenever `baseYaml` parses cleanly.
+ * Updates `robot.yaml` (v2) or `hiyelx.yaml` (v3) while preserving existing YAML comments
+ * and formatting via the `yaml` Document CST whenever `baseYaml` parses cleanly.
  */
 export function patchRobotConfigYamlRoundTrip(
   baseYaml: string,
@@ -367,6 +446,41 @@ export function patchRobotConfigYamlRoundTrip(
   const doc = parseDocument(baseYaml);
   if (doc.errors.length > 0 || !doc.contents) {
     return stringifyYaml(validated);
+  }
+
+  const normalizedComponents = validated.components.map((comp) => {
+    const out: Record<string, unknown> = {
+      id: comp.id,
+      category: comp.category,
+      model: comp.model,
+    };
+    if (comp.driver !== undefined && comp.driver !== null) out["driver"] = comp.driver;
+    if (comp.depends_on.length > 0) out["depends_on"] = [...comp.depends_on];
+    out["settings"] = { ...comp.settings };
+    return out;
+  });
+
+  if (doc.get("schema_version") === SUPPORTED_MACHINE_SCHEMA_VERSION) {
+    doc.setIn(["backend"], validated.backend);
+    doc.setIn(["physics_engine"], validated.physics_engine);
+    if (doc.hasIn(["topology", "machine_name"])) {
+      doc.setIn(["topology", "machine_name"], validated.robot.name);
+    }
+    const rawJs = doc.toJS() as Record<string, unknown>;
+    const rawParts = Array.isArray(rawJs["parts"]) ? rawJs["parts"] : [];
+    const mainIdx = rawParts.findIndex(
+      (part) => part !== null && typeof part === "object" && (part as Record<string, unknown>)["role"] === "main",
+    );
+    if (mainIdx >= 0) {
+      doc.setIn(["parts", mainIdx, "runtime", "tick_rate_hz"], validated.runtime.tick_rate_hz);
+      doc.setIn(["parts", mainIdx, "runtime", "log_level"], validated.runtime.log_level);
+      doc.setIn(
+        ["parts", mainIdx, "runtime", "history_retention_days"],
+        validated.runtime.history_retention_days,
+      );
+      doc.setIn(["parts", mainIdx, "components"], normalizedComponents);
+    }
+    return doc.toString();
   }
 
   doc.setIn(["schema_version"], validated.schema_version);
@@ -381,18 +495,6 @@ export function patchRobotConfigYamlRoundTrip(
   doc.setIn(["runtime", "tick_rate_hz"], validated.runtime.tick_rate_hz);
   doc.setIn(["runtime", "log_level"], validated.runtime.log_level);
   doc.setIn(["runtime", "history_retention_days"], validated.runtime.history_retention_days);
-
-  const normalizedComponents = validated.components.map((comp) => {
-    const out: Record<string, unknown> = {
-      id: comp.id,
-      category: comp.category,
-      model: comp.model,
-    };
-    if (comp.driver !== undefined && comp.driver !== null) out["driver"] = comp.driver;
-    if (comp.depends_on.length > 0) out["depends_on"] = [...comp.depends_on];
-    out["settings"] = { ...comp.settings };
-    return out;
-  });
   doc.setIn(["components"], normalizedComponents);
   return doc.toString();
 }

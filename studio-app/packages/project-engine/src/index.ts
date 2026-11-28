@@ -440,15 +440,21 @@ export function createV1ProjectSnapshot(options: {
   readonly projectId: string;
   readonly projectName: string;
   readonly physicsEngine: V1PhysicsEngine;
+  readonly tickRateHz?: number;
+  readonly description?: string;
 }): ProjectWorkspaceSnapshot {
   const { template, projectId, projectName, physicsEngine } = options;
+  const tickRateHz = options.tickRateHz ?? 50.0;
+  const projectDescription =
+    options.description?.trim() ||
+    `HIYELX v1.0 simulation-first project (${template} · ${physicsEngine})`;
   const manifest = projectManifestSchema.parse({
     schema_version: "1",
     project: {
       id: projectId,
       name: projectName,
       version: "0.1.0",
-      description: `HIYELX v1.0 simulation-first project (${template} · ${physicsEngine})`,
+      description: projectDescription,
       template,
     },
     workspace: {
@@ -660,10 +666,10 @@ export function createV1ProjectSnapshot(options: {
       id: projectId,
       name: projectName,
       version: "0.1.0",
-      description: `HIYELX v1.0 simulation-first project (${template})`,
+      description: projectDescription,
     },
     runtime: {
-      tick_rate_hz: 50.0,
+      tick_rate_hz: tickRateHz,
       log_level: "INFO",
       history_retention_days: 7,
     },
@@ -676,7 +682,14 @@ export function createV1ProjectSnapshot(options: {
     })),
   };
 
-  const edges: { id: string; source: string; target: string; kind: "dependency" }[] = [];
+  type GraphEdgeRow = {
+    readonly id: string;
+    readonly source: string;
+    readonly target: string;
+    readonly kind: "dependency" | "data" | "command" | "feedback" | "physical_connection";
+    readonly topic?: string;
+  };
+  const edges: GraphEdgeRow[] = [];
   for (const row of rows) {
     for (const dep of row.depends_on) {
       edges.push({
@@ -688,9 +701,35 @@ export function createV1ProjectSnapshot(options: {
     }
   }
 
+  // Add realistic out-of-the-box signal channels so Data Flow and Builder immediately
+  // illustrate closed-loop physical robotics routing.
+  if (template === "6-dof-arm") {
+    edges.push(
+      { id: "fb-wrist-imu-j6", source: "wrist_imu", target: "joint_6", kind: "feedback", topic: "wrist_imu/orientation" },
+      { id: "cmd-j6-gripper", source: "joint_6", target: "tool_gripper", kind: "command", topic: "tool_gripper/aperture_cmd" },
+    );
+  } else if (template === "4-dof-arm") {
+    edges.push(
+      { id: "cmd-wrist-gripper", source: "wrist_pitch", target: "end_gripper", kind: "command", topic: "end_gripper/aperture_cmd" },
+      { id: "fb-gripper-wrist", source: "end_gripper", target: "wrist_pitch", kind: "feedback", topic: "end_gripper/force_state" },
+    );
+  } else if (template === "diff-drive") {
+    edges.push(
+      { id: "fb-lenc-lwheel", source: "left_encoder", target: "left_wheel", kind: "feedback", topic: "left_encoder/ticks" },
+      { id: "fb-renc-rwheel", source: "right_encoder", target: "right_wheel", kind: "feedback", topic: "right_encoder/ticks" },
+      { id: "data-range-imu", source: "front_range", target: "base_imu", kind: "data", topic: "perception/front_range_m" },
+    );
+  } else if (template === "gimbal") {
+    edges.push(
+      { id: "data-imu-pan", source: "base_imu", target: "pan_servo", kind: "data", topic: "stabilizer/imu_quat" },
+      { id: "data-imu-tilt", source: "base_imu", target: "tilt_servo", kind: "data", topic: "stabilizer/imu_quat" },
+      { id: "fb-tilt-imu", source: "tilt_servo", target: "base_imu", kind: "feedback", topic: "gimbal/tilt_state" },
+    );
+  }
+
   const positions: Record<string, NodePosition> = {};
   for (const [idx, row] of rows.entries()) {
-    positions[row.id] = { x: 80 + (idx % 4) * 240, y: 120 + Math.floor(idx / 4) * 160 };
+    positions[row.id] = { x: 60 + (idx % 3) * 300, y: 80 + Math.floor(idx / 3) * 190 };
   }
 
   return {

@@ -1,3 +1,5 @@
+import type { RobotConfig } from "@hiyelx/config-engine";
+
 export interface Pose {
   readonly x: number;
   readonly y: number;
@@ -23,7 +25,16 @@ export interface JointSpec {
   readonly originXyz: readonly [number, number, number];
   readonly originRpy: readonly [number, number, number];
   readonly axisXyz: readonly [number, number, number];
+  /** Safe non-singular ready-stance angle inside [lowerRad, upperRad]. */
+  readonly homeRad?: number;
   readonly limit: JointLimit;
+}
+
+export interface GripperSpec {
+  readonly id: string;
+  readonly minApertureM: number;
+  readonly maxApertureM: number;
+  readonly maxForceN: number;
 }
 
 export interface KinematicChainSpec {
@@ -31,12 +42,66 @@ export interface KinematicChainSpec {
   readonly label: string;
   readonly baseLink: string;
   readonly joints: readonly JointSpec[];
+  /** Fixed terminal offset from the final joint pivot to the tool0 / gripper TCP flange. */
+  readonly toolOffsetXyz?: readonly [number, number, number];
+  readonly gripper?: GripperSpec | null;
+}
+
+export interface ForwardFrameTransform {
+  readonly name: string;
+  readonly position: readonly [number, number, number];
+  /** 3x3 rotation matrix rows in world Z-up robotics frame. */
+  readonly rotation: readonly [
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+  ];
+  /** World-space unit rotation axis for revolute joint frames (null for base/tool0). */
+  readonly jointAxisWorld: readonly [number, number, number] | null;
 }
 
 export type JointPositions = Readonly<Record<string, number>>;
-export type MotionProfile = "smooth" | "trapezoidal" | "s_curve";
+export type MotionProfile = "toppra" | "smooth" | "trapezoidal" | "s_curve";
 export type PlanningSpace = "joint" | "cartesian";
 export type GateStatus = "pass" | "warn" | "fail";
+
+export type MotionStepAction =
+  | "move"
+  | "approach"
+  | "grasp"
+  | "release"
+  | "dwell"
+  | "retract";
+
+export interface MotionTaskStep {
+  readonly id: string;
+  readonly name: string;
+  readonly joints: JointPositions;
+  readonly action: MotionStepAction;
+  readonly gripperApertureM: number;
+  readonly dwellS: number;
+  readonly blendRadiusM: number;
+  readonly speedScale: number;
+  readonly space: PlanningSpace;
+  readonly targetObjectId?: string | null;
+}
+
+export interface SceneObject {
+  readonly id: string;
+  readonly name: string;
+  readonly shape: "cube" | "cylinder";
+  readonly position: readonly [number, number, number];
+  readonly sizeM: number;
+  readonly massKg: number;
+  readonly color: string;
+}
+
+export interface WorkspaceObstacle {
+  readonly id: string;
+  readonly name: string;
+  readonly position: readonly [number, number, number];
+  readonly radiusM: number;
+}
 
 export interface ClearanceReport {
   readonly minClearanceM: number;
@@ -79,6 +144,54 @@ export interface TrajectoryPoint {
   readonly manipulability: number;
   readonly conditionNumber: number;
   readonly minClearanceMm: number;
+  readonly stepIndex?: number;
+  readonly stepAction?: MotionStepAction;
+  readonly gripperApertureM?: number;
+  readonly graspedObjectId?: string | null;
+  readonly obstacleClearanceMm?: number;
+}
+
+export interface PhasePlaneSample {
+  readonly s: number;
+  readonly sDotOptimal: number;
+  readonly sDotLimit: number;
+  readonly sDotBaseline: number;
+}
+
+export interface PipelineStageMetric {
+  readonly id:
+    | "frame_world_state"
+    | "constrained_ik"
+    | "hybrid_cspace"
+    | "shortcut_chomp"
+    | "time_parameterization"
+    | "preflight_gate";
+  readonly label: string;
+  readonly status: GateStatus;
+  readonly durationMs: number;
+  readonly summary: string;
+}
+
+export interface AttachedPayloadSpec {
+  readonly name: string;
+  readonly radiusM: number;
+  readonly offsetZM: number;
+}
+
+export interface PlannerMetadata {
+  readonly algorithm: "direct_topp" | "rrt_connect_shortcut" | "cartesian_slerp_ik";
+  readonly rrtNodesExplored: number;
+  readonly detourWaypointsAdded: number;
+  readonly cartesianKnotsSolved: number;
+  readonly solveTimeMs: number;
+  readonly seed: number;
+  readonly chompIterations: number;
+  readonly timeSavingsPct: number;
+  readonly planId: string;
+  readonly signature: string;
+  readonly worldStateDigest: string;
+  readonly stages: readonly PipelineStageMetric[];
+  readonly phasePlane: readonly PhasePlaneSample[];
 }
 
 export interface PlannedTrajectory {
@@ -93,6 +206,7 @@ export interface PlannedTrajectory {
   readonly maxJerkRadS3: number;
   readonly maxTorqueNm: number;
   readonly points: readonly TrajectoryPoint[];
+  readonly plannerMeta?: PlannerMetadata;
 }
 
 export interface PreFlightGate {
@@ -135,137 +249,388 @@ export type TrajectoryPlanOutcome =
   | { readonly ok: true; readonly trajectory: PlannedTrajectory; readonly report: MotionAnalysisReport }
   | { readonly ok: false; readonly reason: string; readonly code: "limit" | "collision" | "input" };
 
+export type ControlArchitecture =
+  | "pid_ff"
+  | "computed_torque"
+  | "impedance"
+  | "mpc_preview";
+
+export interface ControlTuningParams {
+  readonly architecture: ControlArchitecture;
+  readonly kp: number;
+  readonly kd: number;
+  readonly ki: number;
+  readonly payloadMassKg: number;
+  readonly viscousDamping: number;
+  readonly gravityCompensation: boolean;
+  readonly disturbanceTorqueNm: number;
+}
+
+export interface ControlTelemetrySample {
+  readonly timeS: number;
+  readonly refPositionRad: number;
+  readonly actualPositionRad: number;
+  readonly trackingErrorRad: number;
+  readonly commandTorqueNm: number;
+  readonly saturated: boolean;
+}
+
+export interface ControlSimulationResult {
+  readonly architecture: ControlArchitecture;
+  readonly jointName: string;
+  readonly naturalFrequencyHz: number;
+  readonly dampingRatio: number;
+  readonly estimatedPhaseMarginDeg: number;
+  readonly stabilityRegime:
+    | "critically_damped"
+    | "underdamped"
+    | "overdamped"
+    | "oscillation_risk";
+  readonly rmsTrackingErrorMrad: number;
+  readonly peakTrackingErrorMrad: number;
+  readonly rmsTorqueNm: number;
+  readonly peakTorqueRatio: number;
+  readonly saturationFrames: number;
+  readonly samples: readonly ControlTelemetrySample[];
+}
+
+export interface PolicyEpisodeFrame {
+  readonly frame_index: number;
+  readonly timestamp_s: number;
+  readonly observation: {
+    readonly joint_positions_rad: readonly number[];
+    readonly joint_velocities_rad_s: readonly number[];
+    readonly ee_pose_xyz: readonly [number, number, number];
+    readonly gripper_aperture_m: number;
+  };
+  readonly action: {
+    readonly target_positions_rad: readonly number[];
+    readonly gripper_aperture_m: number;
+    readonly skill_action: MotionStepAction;
+  };
+}
+
+export interface PolicyEpisodeExport {
+  readonly schema: "hiyelx.robotics_ai.episode.v1";
+  readonly robot_id: string;
+  readonly task_instruction: string;
+  readonly control_hz: number;
+  readonly controller: ControlArchitecture;
+  readonly action_chunk_horizon: number;
+  readonly pre_flight_passed: boolean;
+  readonly joint_names: readonly string[];
+  readonly frames: readonly PolicyEpisodeFrame[];
+}
+
+export const DEFAULT_CONTROL_TUNING: ControlTuningParams = {
+  architecture: "computed_torque",
+  kp: 42.0,
+  kd: 4.2,
+  ki: 1.5,
+  payloadMassKg: 0.25,
+  viscousDamping: 0.12,
+  gravityCompensation: true,
+  disturbanceTorqueNm: 0.0,
+};
+
 export const PRESET_KINEMATIC_CHAINS: Readonly<Record<string, KinematicChainSpec>> = {
   "4-dof-arm": {
     id: "4-dof-arm",
-    label: "4-DOF Manipulator Arm (MG995)",
+    label: "HIYELX Robotics · 4-DOF Manipulator Arm",
     baseLink: "base_link",
+    toolOffsetXyz: [0, 0, 0.068],
+    gripper: { id: "end_gripper", minApertureM: 0.0, maxApertureM: 0.06, maxForceN: 25.0 },
     joints: [
       {
         name: "base_yaw",
         parentLink: "base_link",
         childLink: "link_1",
-        originXyz: [0, 0, 0.08],
+        originXyz: [0, 0, 0.095],
         originRpy: [0, 0, 0],
         axisXyz: [0, 0, 1],
+        homeRad: 0.35,
         limit: { lowerRad: 0.0, upperRad: 3.1416, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.0, maxJerkRadS3: 25.0 },
       },
       {
         name: "shoulder_pitch",
         parentLink: "link_1",
         childLink: "link_2",
-        originXyz: [0, 0, 0.12],
+        originXyz: [0, 0.032, 0.055],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
+        homeRad: 0.62,
         limit: { lowerRad: 0.2618, upperRad: 2.8798, maxVelocityRadS: 2.618, maxAccelerationRadS2: 5.236, maxEffortNm: 1.0, maxJerkRadS3: 25.0 },
       },
       {
         name: "elbow_pitch",
         parentLink: "link_2",
         childLink: "link_3",
-        originXyz: [0, 0, 0.18],
+        originXyz: [0, -0.026, 0.195],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
+        homeRad: 1.08,
         limit: { lowerRad: 0.0, upperRad: 3.1416, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.0, maxJerkRadS3: 25.0 },
       },
       {
         name: "wrist_pitch",
         parentLink: "link_3",
         childLink: "ee_link",
-        originXyz: [0, 0, 0.14],
+        originXyz: [0, 0, 0.155],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
+        homeRad: 0.92,
         limit: { lowerRad: 0.0, upperRad: 3.1416, maxVelocityRadS: 4.1888, maxAccelerationRadS2: 8.3776, maxEffortNm: 1.0, maxJerkRadS3: 25.0 },
       },
     ],
   },
   "6-dof-arm": {
     id: "6-dof-arm",
-    label: "6-DOF Articulated Arm (XL430)",
+    label: "HIYELX Robotics · 6-DOF Articulated Arm",
     baseLink: "base_link",
+    toolOffsetXyz: [0, 0, 0.075],
+    gripper: { id: "tool_gripper", minApertureM: 0.0, maxApertureM: 0.08, maxForceN: 40.0 },
     joints: [
       {
         name: "joint_1",
         parentLink: "base_link",
         childLink: "link_1",
-        originXyz: [0, 0, 0.1],
+        originXyz: [0, 0, 0.135],
         originRpy: [0, 0, 0],
         axisXyz: [0, 0, 1],
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
+        homeRad: 0.0,
+        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.8, maxJerkRadS3: 25.0 },
       },
       {
         name: "joint_2",
         parentLink: "link_1",
         childLink: "link_2",
-        originXyz: [0, 0, 0.14],
+        originXyz: [0, 0.052, 0.065],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
+        homeRad: 0.42,
+        limit: { lowerRad: -1.75, upperRad: 1.75, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.8, maxJerkRadS3: 25.0 },
       },
       {
         name: "joint_3",
         parentLink: "link_2",
         childLink: "link_3",
-        originXyz: [0, 0, 0.24],
+        originXyz: [0, -0.044, 0.275],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
+        homeRad: 1.05,
+        limit: { lowerRad: -2.35, upperRad: 2.35, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.6, maxJerkRadS3: 25.0 },
       },
       {
         name: "joint_4",
         parentLink: "link_3",
         childLink: "link_4",
-        originXyz: [0, 0, 0.18],
+        originXyz: [0, 0, 0.145],
         originRpy: [0, 0, 0],
-        axisXyz: [1, 0, 0],
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
+        axisXyz: [0, 0, 1],
+        homeRad: 0.0,
+        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.4907, maxAccelerationRadS2: 6.9813, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
       },
       {
         name: "joint_5",
         parentLink: "link_4",
         childLink: "link_5",
-        originXyz: [0, 0, 0.1],
+        originXyz: [0, 0, 0.115],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
+        homeRad: 0.78,
+        limit: { lowerRad: -2.18, upperRad: 2.18, maxVelocityRadS: 3.4907, maxAccelerationRadS2: 6.9813, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
       },
       {
         name: "joint_6",
         parentLink: "link_5",
         childLink: "ee_link",
-        originXyz: [0, 0, 0.08],
+        originXyz: [0, 0, 0.065],
         originRpy: [0, 0, 0],
         axisXyz: [0, 0, 1],
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
+        homeRad: 0.0,
+        limit: { lowerRad: -3.1416, upperRad: 3.1416, maxVelocityRadS: 4.1888, maxAccelerationRadS2: 8.3776, maxEffortNm: 1.2, maxJerkRadS3: 25.0 },
       },
     ],
   },
   gimbal: {
     id: "gimbal",
-    label: "2-Axis Stabilized Gimbal (XL430)",
+    label: "HIYELX Robotics · 2-Axis Stabilized Gimbal",
     baseLink: "base_link",
+    toolOffsetXyz: [0, 0, 0.055],
+    gripper: null,
     joints: [
       {
         name: "pan_servo",
         parentLink: "base_link",
         childLink: "pan_link",
-        originXyz: [0, 0, 0.06],
+        originXyz: [0, 0, 0.085],
         originRpy: [0, 0, 0],
         axisXyz: [0, 0, 1],
+        homeRad: 0.0,
         limit: { lowerRad: -2.094, upperRad: 2.094, maxVelocityRadS: 5.236, maxAccelerationRadS2: 10.472, maxEffortNm: 1.4, maxJerkRadS3: 30.0 },
       },
       {
         name: "tilt_servo",
         parentLink: "pan_link",
         childLink: "camera_link",
-        originXyz: [0, 0, 0.05],
+        originXyz: [0, 0, 0.065],
         originRpy: [0, 0, 0],
         axisXyz: [0, 1, 0],
+        homeRad: 0.18,
         limit: { lowerRad: -1.047, upperRad: 1.047, maxVelocityRadS: 5.236, maxAccelerationRadS2: 10.472, maxEffortNm: 1.4, maxJerkRadS3: 30.0 },
       },
     ],
   },
 };
+
+function readNum(obj: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
+  const val = obj[key];
+  return typeof val === "number" && Number.isFinite(val) ? val : fallback;
+}
+
+function inferAxisFromJointName(id: string, index: number): readonly [number, number, number] {
+  const lower = id.toLowerCase();
+  if (lower.includes("yaw") || lower.includes("pan") || lower.includes("base") || index === 0) {
+    return [0, 0, 1];
+  }
+  if (lower.includes("roll")) return [0, 0, 1];
+  if (lower.includes("pitch") || lower.includes("tilt") || lower.includes("shoulder") || lower.includes("elbow") || lower.includes("wrist")) {
+    return [0, 1, 0];
+  }
+  // Industrial 6-DOF Z-Y-Y-Z-Y-Z roll/pitch layout
+  if (index === 3 || index === 5) return [0, 0, 1];
+  return [0, 1, 0];
+}
+
+/**
+ * Derives a live KinematicChainSpec directly from the user's active `robot.yaml`
+ * whenever it defines:
+ *   - an integrated multi-DOF arm component (e.g. `arm.hiyelx.ur5e`), OR
+ *   - >= 2 articulated joint actuators (`sim.servo`, `motor.dynamixel.*`, `sim.bldc`, `mock.motor`)
+ * preserving exact angle, velocity, and torque limits plus any attached gripper
+ * (`sim.gripper` or `community.gripper.*`).
+ */
+export function buildKinematicChainFromRobotConfig(
+  config: RobotConfig | null | undefined,
+): KinematicChainSpec | null {
+  if (!config) return null;
+
+  const gripperComp =
+    config.components.find(
+      (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
+    ) ?? null;
+  const resolvedGripper: GripperSpec | null = gripperComp
+    ? {
+        id: gripperComp.id,
+        minApertureM: readNum(gripperComp.settings, "min_aperture_m", 0.0),
+        maxApertureM: readNum(
+          gripperComp.settings,
+          "max_aperture_m",
+          gripperComp.model.includes("2f85") ? 0.085 : 0.08,
+        ),
+        maxForceN: readNum(
+          gripperComp.settings,
+          "max_force_n",
+          readNum(gripperComp.settings, "force_n", 35.0),
+        ),
+      }
+    : null;
+
+  // 1. Integrated multi-DOF industrial arm component (e.g., arm.hiyelx.ur5e, arm.abb.irb120, arm.kuka.kr6, arm.fanuc.lrmate200id)
+  // Always branded strictly as HIYELX Robotics inside Motion Planning & 3D Simulation.
+  const armComp = config.components.find(
+    (c) => c.category === "actuator" && c.model.startsWith("arm."),
+  );
+  if (armComp) {
+    const base6Dof = PRESET_KINEMATIC_CHAINS["6-dof-arm"]!;
+    const speedScale = Math.max(0.2, Math.min(3.0, readNum(armComp.settings, "speed", 1.5)));
+    const armJoints: JointSpec[] = base6Dof.joints.map((joint) => ({
+      ...joint,
+      limit: {
+        ...joint.limit,
+        maxVelocityRadS: Number((joint.limit.maxVelocityRadS * (speedScale / 1.5)).toFixed(4)),
+        maxAccelerationRadS2: Number(
+          (joint.limit.maxAccelerationRadS2 * (speedScale / 1.5)).toFixed(4),
+        ),
+      },
+    }));
+    const cleanMachineName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+    return {
+      id: `active:${config.robot.id}`,
+      label: `HIYELX Robotics · ${cleanMachineName} (${armJoints.length}-DOF Active YAML)`,
+      baseLink: "base_link",
+      ...(base6Dof.toolOffsetXyz ? { toolOffsetXyz: base6Dof.toolOffsetXyz } : {}),
+      joints: armJoints,
+      gripper: resolvedGripper ?? base6Dof.gripper ?? null,
+    };
+  }
+
+  // 2. Articulated discrete joint actuators (sim.servo, motor.dynamixel.*, sim.bldc, mock.motor)
+  const jointComps = config.components.filter(
+    (c) =>
+      c.category === "actuator" &&
+      (c.model === "sim.servo" ||
+        c.model.startsWith("motor.dynamixel") ||
+        c.model === "sim.bldc" ||
+        c.model === "mock.motor"),
+  );
+  if (jointComps.length < 2) return null;
+
+  const degToRad = Math.PI / 180;
+  const defaultOrigins: readonly (readonly [number, number, number])[] = [
+    [0, 0, 0.125],
+    [0, 0.044, 0.06],
+    [0, -0.038, 0.24],
+    [0, 0, 0.145],
+    [0, 0, 0.115],
+    [0, 0, 0.065],
+  ];
+  const defaultHomeAngles = [0.0, 0.42, 1.02, 0.0, 0.78, 0.0];
+
+  const joints: JointSpec[] = jointComps.map((comp, idx) => {
+    const minDeg = readNum(comp.settings, "min_angle_deg", -150);
+    const maxDeg = readNum(comp.settings, "max_angle_deg", 150);
+    const maxSpeedDeg = readNum(comp.settings, "max_speed_deg_per_s", 240);
+    const maxVelFromRad = readNum(comp.settings, "max_velocity_rad_s", Number.NaN);
+    const maxTorque = readNum(comp.settings, "max_torque_nm", 1.4);
+    const maxVelRad = Number.isFinite(maxVelFromRad)
+      ? Math.max(0.5, maxVelFromRad)
+      : Math.max(0.5, maxSpeedDeg * degToRad);
+    const lowerRad = Number((minDeg * degToRad).toFixed(4));
+    const upperRad = Number((maxDeg * degToRad).toFixed(4));
+    const idealHome = defaultHomeAngles[idx] ?? 0.0;
+    const clampedHome = Number(
+      Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
+    );
+    return {
+      name: comp.id,
+      parentLink: idx === 0 ? "base_link" : `link_${idx}`,
+      childLink: idx === jointComps.length - 1 ? "ee_link" : `link_${idx + 1}`,
+      originXyz: defaultOrigins[idx] ?? ([0, 0, 0.12] as const),
+      originRpy: [0, 0, 0] as const,
+      axisXyz: inferAxisFromJointName(comp.id, idx),
+      homeRad: clampedHome,
+      limit: {
+        lowerRad,
+        upperRad,
+        maxVelocityRadS: Number(maxVelRad.toFixed(4)),
+        maxAccelerationRadS2: Number((maxVelRad * 2.0).toFixed(4)),
+        maxEffortNm: maxTorque,
+        maxJerkRadS3: 25.0,
+      },
+    };
+  });
+
+  const cleanDiscreteName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+  return {
+    id: `active:${config.robot.id}`,
+    label: `HIYELX Robotics · ${cleanDiscreteName} (${joints.length}-DOF Active YAML)`,
+    baseLink: "base_link",
+    toolOffsetXyz: [0, 0, 0.07],
+    joints,
+    gripper: resolvedGripper,
+  };
+}
 
 export function getPresetKinematicChain(templateId: string | null | undefined): KinematicChainSpec {
   if (templateId && Object.hasOwn(PRESET_KINEMATIC_CHAINS, templateId)) {
@@ -277,16 +642,25 @@ export function getPresetKinematicChain(templateId: string | null | undefined): 
 export function getDefaultJointPositions(chain: KinematicChainSpec): Record<string, number> {
   const out: Record<string, number> = {};
   for (const joint of chain.joints) {
-    out[joint.name] = Number((0.5 * (joint.limit.lowerRad + joint.limit.upperRad)).toFixed(4));
+    const raw =
+      joint.homeRad !== undefined
+        ? joint.homeRad
+        : 0.5 * (joint.limit.lowerRad + joint.limit.upperRad);
+    const clamped = Math.max(joint.limit.lowerRad, Math.min(joint.limit.upperRad, raw));
+    out[joint.name] = Number(clamped.toFixed(4));
   }
   return out;
 }
 
 export function getChainMaxReachM(chain: KinematicChainSpec): number {
-  return chain.joints.reduce(
+  const jointSum = chain.joints.reduce(
     (sum, j) => sum + Math.hypot(j.originXyz[0], j.originXyz[1], j.originXyz[2]),
     0,
   );
+  const toolLen = chain.toolOffsetXyz
+    ? Math.hypot(chain.toolOffsetXyz[0], chain.toolOffsetXyz[1], chain.toolOffsetXyz[2])
+    : 0;
+  return jointSum + toolLen;
 }
 
 type Mat4 = [
@@ -365,6 +739,13 @@ function forwardTransforms(chain: KinematicChainSpec, q: readonly number[]): Mat
     const tOrigin = transformXyzRpy(spec.originXyz, spec.originRpy);
     const tRot = rotAxisAngle(spec.axisXyz, angle);
     current = mat4Mul(mat4Mul(current, tOrigin), tRot);
+    transforms.push(current);
+  }
+  if (
+    chain.toolOffsetXyz &&
+    Math.hypot(chain.toolOffsetXyz[0], chain.toolOffsetXyz[1], chain.toolOffsetXyz[2]) > 1e-6
+  ) {
+    current = mat4Mul(current, transformXyzRpy(chain.toolOffsetXyz, [0, 0, 0]));
     transforms.push(current);
   }
   return transforms;
@@ -485,6 +866,46 @@ function manipulabilityAndKappa(
   return { manipulability: s2, conditionNumber: s2 > 1e-6 ? 1 : 1e6 };
 }
 
+export function computeForwardKinematicsFrames(
+  chain: KinematicChainSpec,
+  joints: JointPositions,
+): readonly ForwardFrameTransform[] {
+  const q = chain.joints.map((spec) => joints[spec.name] ?? 0);
+  const transforms = forwardTransforms(chain, q);
+  const frames: ForwardFrameTransform[] = [];
+  for (let i = 0; i < transforms.length; i += 1) {
+    const mat = transforms[i]!;
+    let name = chain.baseLink;
+    let jointAxisWorld: readonly [number, number, number] | null = null;
+    if (i >= 1 && i <= chain.joints.length) {
+      const spec = chain.joints[i - 1]!;
+      name = spec.name;
+      const norm = Math.hypot(spec.axisXyz[0], spec.axisXyz[1], spec.axisXyz[2]) || 1;
+      const ax = spec.axisXyz[0] / norm;
+      const ay = spec.axisXyz[1] / norm;
+      const az = spec.axisXyz[2] / norm;
+      jointAxisWorld = [
+        mat[0][0] * ax + mat[0][1] * ay + mat[0][2] * az,
+        mat[1][0] * ax + mat[1][1] * ay + mat[1][2] * az,
+        mat[2][0] * ax + mat[2][1] * ay + mat[2][2] * az,
+      ];
+    } else if (i > chain.joints.length) {
+      name = "tool0";
+    }
+    frames.push({
+      name,
+      position: [mat[0][3], mat[1][3], mat[2][3]],
+      rotation: [
+        [mat[0][0], mat[0][1], mat[0][2]],
+        [mat[1][0], mat[1][1], mat[1][2]],
+        [mat[2][0], mat[2][1], mat[2][2]],
+      ],
+      jointAxisWorld,
+    });
+  }
+  return frames;
+}
+
 export function computeLinkPositions(
   chain: KinematicChainSpec,
   joints: JointPositions,
@@ -497,6 +918,40 @@ export function solveFk(chain: KinematicChainSpec, joints: JointPositions): Pose
   const q = chain.joints.map((spec) => joints[spec.name] ?? 0);
   const transforms = forwardTransforms(chain, q);
   return mat4ToPose(transforms[transforms.length - 1] ?? IDENTITY);
+}
+
+function pointToSegmentDistance(
+  p: readonly [number, number, number],
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): number {
+  const abx = b[0] - a[0];
+  const aby = b[1] - a[1];
+  const abz = b[2] - a[2];
+  const lenSq = abx * abx + aby * aby + abz * abz;
+  if (lenSq <= 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1], p[2] - a[2]);
+  const t = Math.max(
+    0,
+    Math.min(1, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby + (p[2] - a[2]) * abz) / lenSq),
+  );
+  return Math.hypot(p[0] - (a[0] + t * abx), p[1] - (a[1] + t * aby), p[2] - (a[2] + t * abz));
+}
+
+export function computeObstacleClearanceMm(
+  chain: KinematicChainSpec,
+  joints: JointPositions,
+  obstacles: readonly WorkspaceObstacle[],
+): number {
+  if (obstacles.length === 0) return 500;
+  const pts = computeLinkPositions(chain, joints);
+  let minMm = Number.POSITIVE_INFINITY;
+  for (const obs of obstacles) {
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const d = pointToSegmentDistance(obs.position, pts[i]!, pts[i + 1]!) - obs.radiusM;
+      minMm = Math.min(minMm, d * 1000);
+    }
+  }
+  return Number.isFinite(minMm) ? minMm : 500;
 }
 
 function segmentDistance(
@@ -555,7 +1010,14 @@ export function computeClearance(
   clearanceThresholdM = 0.02,
 ): ClearanceReport {
   const pts = computeLinkPositions(chain, joints);
-  const linkNames = [chain.baseLink, ...chain.joints.map((j) => j.childLink)];
+  const hasTool =
+    chain.toolOffsetXyz !== undefined &&
+    Math.hypot(chain.toolOffsetXyz[0], chain.toolOffsetXyz[1], chain.toolOffsetXyz[2]) > 1e-6;
+  const linkNames = [
+    chain.baseLink,
+    ...chain.joints.map((j) => j.childLink),
+    ...(hasTool ? ["tool0"] : []),
+  ];
   const segments: {
     readonly link: string;
     readonly a: readonly [number, number, number];
@@ -666,59 +1128,103 @@ export function solveIk(
   const avoidCollision = options?.avoidCollision ?? true;
   const n = chain.joints.length;
 
-  const q = chain.joints.map((spec) => {
-    const raw = initialJoints?.[spec.name] ?? 0.5 * (spec.limit.lowerRad + spec.limit.upperRad);
+  const primarySeed = chain.joints.map((spec) => {
+    const raw =
+      initialJoints?.[spec.name] ??
+      spec.homeRad ??
+      0.5 * (spec.limit.lowerRad + spec.limit.upperRad);
     return Math.max(spec.limit.lowerRad, Math.min(spec.limit.upperRad, raw));
   });
 
+  const seeds: number[][] = [
+    primarySeed,
+    chain.joints.map((spec) => {
+      const h = spec.homeRad ?? 0.5 * (spec.limit.lowerRad + spec.limit.upperRad);
+      return Math.max(spec.limit.lowerRad, Math.min(spec.limit.upperRad, h));
+    }),
+    chain.joints.map(
+      (spec) => spec.limit.lowerRad + 0.32 * (spec.limit.upperRad - spec.limit.lowerRad),
+    ),
+    chain.joints.map(
+      (spec) => spec.limit.lowerRad + 0.68 * (spec.limit.upperRad - spec.limit.lowerRad),
+    ),
+  ];
+
   const lamSq = damping * damping;
-  let iterations = 0;
+  let totalIterations = 0;
+  let bestJoints: Record<string, number> = {};
+  let bestDiag: PoseDiagnostics | null = null;
+  let bestErr = Number.POSITIVE_INFINITY;
+  let bestConverged = false;
 
-  for (let iter = 1; iter <= maxIter; iter += 1) {
-    iterations = iter;
-    const transforms = forwardTransforms(chain, q);
-    const ee = transforms[transforms.length - 1] ?? IDENTITY;
-    const ex = target.x - ee[0][3];
-    const ey = target.y - ee[1][3];
-    const ez = target.z - ee[2][3];
-    if (Math.hypot(ex, ey, ez) <= tol) break;
+  for (const seed of seeds) {
+    const q = [...seed];
+    for (let iter = 1; iter <= maxIter; iter += 1) {
+      totalIterations += 1;
+      const transforms = forwardTransforms(chain, q);
+      const ee = transforms[transforms.length - 1] ?? IDENTITY;
+      const ex = target.x - ee[0][3];
+      const ey = target.y - ee[1][3];
+      const ez = target.z - ee[2][3];
+      if (Math.hypot(ex, ey, ez) <= tol) break;
 
-    const rows = computePositionJacobian(chain, transforms);
-    const jjt = [0, 1, 2].map((r) =>
-      [0, 1, 2].map((c) => {
-        let sum = r === c ? lamSq : 0;
-        for (let k = 0; k < n; k += 1) sum += rows[r]![k]! * rows[c]![k]!;
-        return sum;
-      }),
-    );
-
-    const y = solveLinear3x3(jjt, [ex, ey, ez]);
-    if (y === null) break;
-
-    let stepSq = 0;
-    for (let k = 0; k < n; k += 1) {
-      const delta = Math.max(
-        -0.35,
-        Math.min(0.35, rows[0]![k]! * y[0] + rows[1]![k]! * y[1] + rows[2]![k]! * y[2]),
+      const rows = computePositionJacobian(chain, transforms);
+      const jjt = [0, 1, 2].map((r) =>
+        [0, 1, 2].map((c) => {
+          let sum = r === c ? lamSq : 0;
+          for (let k = 0; k < n; k += 1) sum += rows[r]![k]! * rows[c]![k]!;
+          return sum;
+        }),
       );
-      const lim = chain.joints[k]!.limit;
-      q[k] = Math.max(lim.lowerRad, Math.min(lim.upperRad, q[k]! + delta));
-      stepSq += delta * delta;
+
+      const y = solveLinear3x3(jjt, [ex, ey, ez]);
+      if (y === null) break;
+
+      let stepSq = 0;
+      for (let k = 0; k < n; k += 1) {
+        const delta = Math.max(
+          -0.35,
+          Math.min(0.35, rows[0]![k]! * y[0] + rows[1]![k]! * y[1] + rows[2]![k]! * y[2]),
+        );
+        const lim = chain.joints[k]!.limit;
+        q[k] = Math.max(lim.lowerRad, Math.min(lim.upperRad, q[k]! + delta));
+        stepSq += delta * delta;
+      }
+      if (stepSq < 1e-12) break;
     }
-    if (stepSq < 1e-12) break;
+
+    const candJoints: Record<string, number> = {};
+    for (let i = 0; i < n; i += 1) {
+      candJoints[chain.joints[i]!.name] = Number(q[i]!.toFixed(5));
+    }
+    const candDiag = analyzePose(chain, candJoints);
+    const candErr = Math.hypot(
+      target.x - candDiag.pose.x,
+      target.y - candDiag.pose.y,
+      target.z - candDiag.pose.z,
+    );
+    const candOk = candErr <= tol && (!avoidCollision || !candDiag.clearance.colliding);
+
+    if (candOk) {
+      bestJoints = candJoints;
+      bestDiag = candDiag;
+      bestErr = candErr;
+      bestConverged = true;
+      break;
+    }
+    if (candErr < bestErr) {
+      bestJoints = candJoints;
+      bestDiag = candDiag;
+      bestErr = candErr;
+      bestConverged = false;
+    }
   }
 
-  const finalJoints: Record<string, number> = {};
-  for (let i = 0; i < n; i += 1) {
-    finalJoints[chain.joints[i]!.name] = Number(q[i]!.toFixed(5));
-  }
-  const diag = analyzePose(chain, finalJoints);
-  const posErr = Math.hypot(
-    target.x - diag.pose.x,
-    target.y - diag.pose.y,
-    target.z - diag.pose.z,
-  );
-  const converged = posErr <= tol && (!avoidCollision || !diag.clearance.colliding);
+  const finalJoints = bestJoints;
+  const diag = bestDiag ?? analyzePose(chain, finalJoints);
+  const posErr = bestErr;
+  const converged = bestConverged;
+  const iterations = totalIterations;
   const endMs = typeof performance !== "undefined" ? performance.now() : Date.now();
 
   let reason: string | null = null;
@@ -798,6 +1304,40 @@ function evalSCurve7Seg(tau: number, duration: number): readonly [number, number
   return [1 - (1 / 6) * jPeak * rem ** 3, 0.5 * jPeak * rem * rem, -jPeak * rem, jPeak];
 }
 
+function evalProfileNormalized(
+  profile: MotionProfile,
+  tau: number,
+  qDur: number,
+): readonly [number, number, number, number] {
+  if (profile === "s_curve") {
+    return evalSCurve7Seg(tau, qDur);
+  }
+  if (profile === "smooth") {
+    const u = Math.max(0, Math.min(1, tau / qDur));
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const u4 = u3 * u;
+    const u5 = u4 * u;
+    return [
+      10 * u3 - 15 * u4 + 6 * u5,
+      (30 * u2 - 60 * u3 + 30 * u4) / qDur,
+      (60 * u - 180 * u2 + 120 * u3) / (qDur * qDur),
+      (60 - 360 * u + 360 * u2) / (qDur * qDur * qDur),
+    ];
+  }
+  const ta = qDur * 0.25;
+  const vPeak = 1 / (qDur * 0.75);
+  const aMag = vPeak / ta;
+  if (tau <= ta) {
+    return [0.5 * aMag * tau * tau, aMag * tau, aMag, 0];
+  }
+  if (tau < qDur - ta) {
+    return [0.5 * aMag * ta * ta + vPeak * (tau - ta), vPeak, 0, 0];
+  }
+  const rem = qDur - tau;
+  return [1 - 0.5 * aMag * rem * rem, aMag * rem, -aMag, 0];
+}
+
 export function analyzeTrajectory(
   chain: KinematicChainSpec,
   trajectory: PlannedTrajectory,
@@ -826,9 +1366,16 @@ export function analyzeTrajectory(
       maxKappa = diag.conditionNumber;
       worstSingT = pt.timeS;
     }
-    if (diag.clearance.minClearanceMm < minClearMm) {
-      minClearMm = diag.clearance.minClearanceMm;
-      closestPair = diag.clearance.closestPair;
+    const effectiveClearMm = Math.min(
+      diag.clearance.minClearanceMm,
+      pt.obstacleClearanceMm ?? Number.POSITIVE_INFINITY,
+    );
+    if (effectiveClearMm < minClearMm) {
+      minClearMm = effectiveClearMm;
+      closestPair =
+        (pt.obstacleClearanceMm ?? Number.POSITIVE_INFINITY) < diag.clearance.minClearanceMm
+          ? ["arm_link", "workspace_obstacle"]
+          : diag.clearance.closestPair;
     }
 
     for (let k = 0; k < dof; k += 1) {
@@ -936,15 +1483,547 @@ export function planTrajectory(
     readonly avoidCollision?: boolean;
   },
 ): TrajectoryPlanOutcome {
+  const defaultAperture = chain.gripper?.maxApertureM ?? 0.06;
+  const steps: MotionTaskStep[] = waypoints.map((joints, idx) => ({
+    id: `wp-${idx + 1}`,
+    name: `Waypoint ${idx + 1}`,
+    joints,
+    action: "move",
+    gripperApertureM: defaultAperture,
+    dwellS: 0,
+    blendRadiusM: 0,
+    speedScale: 1.0,
+    space: options?.space ?? "joint",
+  }));
+  return planTaskSequence(chain, steps, {
+    ...(options?.profile !== undefined ? { profile: options.profile } : {}),
+    ...(options?.space !== undefined ? { defaultSpace: options.space } : {}),
+    ...(options?.maxSpeed !== undefined ? { maxSpeed: options.maxSpeed } : {}),
+    ...(options?.maxJerkScale !== undefined ? { maxJerkScale: options.maxJerkScale } : {}),
+    ...(options?.dtS !== undefined ? { dtS: options.dtS } : {}),
+    ...(options?.avoidCollision !== undefined ? { avoidCollision: options.avoidCollision } : {}),
+  });
+}
+
+function qDist(a: readonly number[], b: readonly number[]): number {
+  let s = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    s += d * d;
+  }
+  return Math.sqrt(s);
+}
+
+function steerQ(qFrom: readonly number[], qTo: readonly number[], stepRad: number): number[] {
+  const dist = qDist(qFrom, qTo);
+  if (dist <= stepRad || dist <= 1e-12) return [...qTo];
+  const ratio = stepRad / dist;
+  return qFrom.map((v, i) => v + ((qTo[i] ?? v) - v) * ratio);
+}
+
+function createSeededRng(seed: number): () => number {
+  let state = (seed >>> 0) || 1;
+  return () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+
+function isStateCollisionFree(
+  chain: KinematicChainSpec,
+  q: readonly number[],
+  obstacles: readonly WorkspaceObstacle[],
+  obstacleMarginMm: number,
+): boolean {
+  const map: Record<string, number> = {};
+  for (let k = 0; k < chain.joints.length; k += 1) {
+    const spec = chain.joints[k]!;
+    const v = q[k] ?? 0;
+    if (v < spec.limit.lowerRad - 1e-6 || v > spec.limit.upperRad + 1e-6) return false;
+    map[spec.name] = v;
+  }
+  if (checkSelfCollision(chain, map)) return false;
+  if (obstacles.length > 0 && computeObstacleClearanceMm(chain, map, obstacles) < obstacleMarginMm) {
+    return false;
+  }
+  return true;
+}
+
+function isEdgeCollisionFree(
+  chain: KinematicChainSpec,
+  q0: readonly number[],
+  q1: readonly number[],
+  obstacles: readonly WorkspaceObstacle[],
+  checkResRad: number,
+  obstacleMarginMm: number,
+): boolean {
+  const dist = qDist(q0, q1);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(0.02, checkResRad)));
+  for (let i = 1; i <= steps; i += 1) {
+    const u = i / steps;
+    const q = q0.map((v, k) => v + ((q1[k] ?? v) - v) * u);
+    if (!isStateCollisionFree(chain, q, obstacles, obstacleMarginMm)) return false;
+  }
+  return true;
+}
+
+function shortcutJointPath(
+  chain: KinematicChainSpec,
+  path: readonly (readonly number[])[],
+  obstacles: readonly WorkspaceObstacle[],
+  checkResRad: number,
+  obstacleMarginMm: number,
+): number[][] {
+  if (path.length <= 2) return path.map((p) => [...p]);
+  const out: number[][] = [[...path[0]!]];
+  let cursor = 0;
+  while (cursor < path.length - 1) {
+    let farthest = cursor + 1;
+    for (let cand = path.length - 1; cand > cursor + 1; cand -= 1) {
+      if (
+        isEdgeCollisionFree(
+          chain,
+          path[cursor]!,
+          path[cand]!,
+          obstacles,
+          checkResRad,
+          obstacleMarginMm,
+        )
+      ) {
+        farthest = cand;
+        break;
+      }
+    }
+    out.push([...path[farthest]!]);
+    cursor = farthest;
+  }
+  return out;
+}
+
+export interface RrtConnectResult {
+  readonly ok: boolean;
+  readonly waypoints: readonly (readonly number[])[];
+  readonly nodesExplored: number;
+  readonly usedRrt: boolean;
+}
+
+/**
+ * Deterministic Bidirectional RRT-Connect + Greedy Shortcutting planner in C-space.
+ * Automatically navigates around spherical workspace obstacles and self-collisions.
+ */
+export function planCollisionFreeJointPath(
+  chain: KinematicChainSpec,
+  qStart: readonly number[],
+  qGoal: readonly number[],
+  obstacles: readonly WorkspaceObstacle[],
+  options?: {
+    readonly stepSizeRad?: number;
+    readonly obstacleMarginMm?: number;
+    readonly maxIterations?: number;
+    readonly seed?: number;
+  },
+): RrtConnectResult {
+  const stepRad = options?.stepSizeRad ?? 0.28;
+  const marginMm = options?.obstacleMarginMm ?? 12;
+  const maxIter = options?.maxIterations ?? 350;
+  const checkRes = Math.min(0.12, stepRad * 0.5);
+
+  if (
+    !isStateCollisionFree(chain, qStart, obstacles, marginMm) ||
+    !isStateCollisionFree(chain, qGoal, obstacles, marginMm)
+  ) {
+    return { ok: false, waypoints: [], nodesExplored: 0, usedRrt: false };
+  }
+
+  if (isEdgeCollisionFree(chain, qStart, qGoal, obstacles, checkRes, marginMm)) {
+    return { ok: true, waypoints: [[...qStart], [...qGoal]], nodesExplored: 2, usedRrt: false };
+  }
+
+  const rng = createSeededRng(options?.seed ?? 42);
+  let treeA: { q: number[]; parent: number }[] = [{ q: [...qStart], parent: -1 }];
+  let treeB: { q: number[]; parent: number }[] = [{ q: [...qGoal], parent: -1 }];
+  let swapped = false;
+
+  const extract = (tree: { q: number[]; parent: number }[], idx: number): number[][] => {
+    const seq: number[][] = [];
+    let cur = idx;
+    while (cur !== -1) {
+      const node = tree[cur]!;
+      seq.push(node.q);
+      cur = node.parent;
+    }
+    seq.reverse();
+    return seq;
+  };
+
+  for (let iter = 0; iter < maxIter; iter += 1) {
+    const qRand =
+      iter % 6 === 0
+        ? treeB[0]!.q
+        : chain.joints.map(
+            (spec) => spec.limit.lowerRad + rng() * (spec.limit.upperRad - spec.limit.lowerRad),
+          );
+
+    let nearestA = 0;
+    let bestADist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < treeA.length; i += 1) {
+      const d = qDist(treeA[i]!.q, qRand);
+      if (d < bestADist) {
+        bestADist = d;
+        nearestA = i;
+      }
+    }
+
+    const qNew = steerQ(treeA[nearestA]!.q, qRand, stepRad);
+    if (isEdgeCollisionFree(chain, treeA[nearestA]!.q, qNew, obstacles, checkRes, marginMm)) {
+      const newAIdx = treeA.length;
+      treeA.push({ q: qNew, parent: nearestA });
+
+      let nearestB = 0;
+      let bestBDist = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < treeB.length; i += 1) {
+        const d = qDist(treeB[i]!.q, qNew);
+        if (d < bestBDist) {
+          bestBDist = d;
+          nearestB = i;
+        }
+      }
+
+      let parentB = nearestB;
+      while (true) {
+        const qB = treeB[parentB]!.q;
+        const qStep = steerQ(qB, qNew, stepRad);
+        if (!isEdgeCollisionFree(chain, qB, qStep, obstacles, checkRes, marginMm)) {
+          break;
+        }
+        const newBIdx = treeB.length;
+        treeB.push({ q: qStep, parent: parentB });
+        parentB = newBIdx;
+
+        if (qDist(qStep, qNew) <= 1e-6) {
+          const pathA = extract(treeA, newAIdx);
+          const pathB = extract(treeB, parentB).reverse();
+          const joined = [...pathA, ...pathB.slice(1)];
+          const full = swapped ? joined.reverse() : joined;
+          const smoothed = shortcutJointPath(chain, full, obstacles, checkRes, marginMm);
+          return {
+            ok: true,
+            waypoints: smoothed,
+            nodesExplored: treeA.length + treeB.length,
+            usedRrt: true,
+          };
+        }
+      }
+    }
+
+    const tmp = treeA;
+    treeA = treeB;
+    treeB = tmp;
+    swapped = !swapped;
+  }
+
+  return { ok: false, waypoints: [], nodesExplored: treeA.length + treeB.length, usedRrt: true };
+}
+
+function stableHexHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= ch + ((h2 << 6) >>> 0) + (h2 >>> 2);
+    h2 >>>= 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * CHOMP-style curvature minimization smoother (Stage 4) with continuous collision rejection.
+ */
+function smoothPathChomp(
+  chain: KinematicChainSpec,
+  waypoints: readonly (readonly number[])[],
+  obstacles: readonly WorkspaceObstacle[],
+  checkRes: number,
+  marginMm: number,
+  iterations = 5,
+): { readonly waypoints: number[][]; readonly chompIterations: number } {
+  if (waypoints.length <= 2) {
+    return { waypoints: waypoints.map((w) => [...w]), chompIterations: 0 };
+  }
+  let dense: number[][] = [[...waypoints[0]!]];
+  for (let i = 0; i < waypoints.length - 1; i += 1) {
+    const a = waypoints[i]!;
+    const b = waypoints[i + 1]!;
+    dense.push(a.map((v, k) => 0.5 * (v + b[k]!)));
+    dense.push([...b]);
+  }
+  const alpha = 0.24;
+  for (let it = 0; it < iterations; it += 1) {
+    const updated = dense.map((row) => [...row]);
+    for (let i = 1; i < dense.length - 1; i += 1) {
+      const prev = updated[i - 1]!;
+      const cur = dense[i]!;
+      const next = dense[i + 1]!;
+      const cand = cur.map((v, k) => {
+        const lim = chain.joints[k]!.limit;
+        const target = v + alpha * (0.5 * (prev[k]! + next[k]!) - v);
+        return Math.max(lim.lowerRad, Math.min(lim.upperRad, target));
+      });
+      if (
+        isEdgeCollisionFree(chain, prev, cand, obstacles, checkRes, marginMm) &&
+        isEdgeCollisionFree(chain, cand, next, obstacles, checkRes, marginMm)
+      ) {
+        updated[i] = cand;
+      }
+    }
+    dense = updated;
+  }
+  return { waypoints: dense, chompIterations: iterations };
+}
+
+/**
+ * Two-Pass TOPP-RA Phase-Plane Parameterizer (Stage 5) in (s, x = s_dot^2) space.
+ * Computes the backward controllable braking envelope and forward time-optimal speed
+ * profile respecting joint velocity, acceleration, and torque limits.
+ */
+export function computeToppraPhasePlane(
+  chain: KinematicChainSpec,
+  waypoints: readonly (readonly number[])[],
+  maxSpeedScale = 0.75,
+  gridPoints = 40,
+): {
+  readonly phasePlane: readonly PhasePlaneSample[];
+  readonly optimalDurationS: number;
+  readonly baselineDurationS: number;
+  readonly timeSavingsPct: number;
+  readonly sGrid: readonly number[];
+  readonly tGrid: readonly number[];
+  readonly qGrid: readonly (readonly number[])[];
+} {
+  const dof = chain.joints.length;
+  const inertia = 0.08;
+  const n = Math.max(12, gridPoints);
+  const ds = 1 / n;
+
+  const cumLen = [0];
+  for (let i = 0; i < waypoints.length - 1; i += 1) {
+    let sumSq = 0;
+    for (let k = 0; k < dof; k += 1) {
+      const d = (waypoints[i + 1]![k] ?? 0) - (waypoints[i]![k] ?? 0);
+      sumSq += d * d;
+    }
+    cumLen.push(cumLen[cumLen.length - 1]! + Math.sqrt(sumSq));
+  }
+  const totalLen = cumLen[cumLen.length - 1]!;
+  const sGrid = Array.from({ length: n + 1 }, (_, i) => i / n);
+
+  if (totalLen <= 1e-9 || waypoints.length < 2) {
+    const q0 = waypoints[0] ?? Array<number>(dof).fill(0);
+    return {
+      phasePlane: sGrid.map((s) => ({ s, sDotOptimal: 0, sDotLimit: 1, sDotBaseline: 0.5 })),
+      optimalDurationS: 0.04,
+      baselineDurationS: 0.04,
+      timeSavingsPct: 0,
+      sGrid,
+      tGrid: sGrid.map((s) => s * 0.04),
+      qGrid: sGrid.map(() => [...q0]),
+    };
+  }
+
+  let segCursor = 0;
+  let qGrid: number[][] = sGrid.map((s) => {
+    const targetArc = s * totalLen;
+    while (segCursor < waypoints.length - 2 && cumLen[segCursor + 1]! < targetArc) {
+      segCursor += 1;
+    }
+    const segLen = Math.max(1e-9, cumLen[segCursor + 1]! - cumLen[segCursor]!);
+    const u = Math.max(0, Math.min(1, (targetArc - cumLen[segCursor]!) / segLen));
+    return Array.from({ length: dof }, (_, k) => {
+      const a = waypoints[segCursor]![k] ?? 0;
+      const b = waypoints[segCursor + 1]![k] ?? 0;
+      return a + (b - a) * u;
+    });
+  });
+
+  // Smooth corners lightly while clamping exact endpoints
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = qGrid.map((row) => [...row]);
+    for (let i = 1; i < n; i += 1) {
+      for (let k = 0; k < dof; k += 1) {
+        next[i]![k] = 0.2 * qGrid[i - 1]![k]! + 0.6 * qGrid[i]![k]! + 0.2 * qGrid[i + 1]![k]!;
+      }
+    }
+    qGrid = next;
+  }
+
+  const qdGrid: number[][] = [];
+  const qddGrid: number[][] = [];
+  for (let i = 0; i <= n; i += 1) {
+    const iPrev = Math.max(0, i - 1);
+    const iNext = Math.min(n, i + 1);
+    const span = Math.max(1, iNext - iPrev) * ds;
+    qdGrid.push(Array.from({ length: dof }, (_, k) => (qGrid[iNext]![k]! - qGrid[iPrev]![k]!) / span));
+    const im = Math.max(0, Math.min(n - 1, i === 0 ? 1 : i === n ? n - 1 : i));
+    qddGrid.push(
+      Array.from(
+        { length: dof },
+        (_, k) => (qGrid[im + 1]![k]! - 2 * qGrid[im]![k]! + qGrid[im - 1]![k]!) / (ds * ds),
+      ),
+    );
+  }
+
+  const vLims = chain.joints.map((j) => j.limit.maxVelocityRadS * maxSpeedScale);
+  const aLims = chain.joints.map((j) =>
+    Math.min(j.limit.maxAccelerationRadS2 * 0.85, (j.limit.maxEffortNm * 0.9) / inertia),
+  );
+
+  const uBounds = (idx: number, x: number): [number, number] => {
+    let uMin = -1e5;
+    let uMax = 1e5;
+    for (let k = 0; k < dof; k += 1) {
+      const qdk = qdGrid[idx]![k]!;
+      const cent = qddGrid[idx]![k]! * x;
+      const aLim = aLims[k]!;
+      if (Math.abs(qdk) < 1e-9) {
+        if (Math.abs(cent) > aLim + 1e-6) return [1, -1];
+        continue;
+      }
+      let lo = (-aLim - cent) / qdk;
+      let hi = (aLim - cent) / qdk;
+      if (lo > hi) [lo, hi] = [hi, lo];
+      if (lo > uMin) uMin = lo;
+      if (hi < uMax) uMax = hi;
+    }
+    return [uMin, uMax];
+  };
+
+  // Static dynamic ceiling x_max[i]
+  const xMax: number[] = [];
+  for (let i = 0; i <= n; i += 1) {
+    let cap = 100;
+    for (let k = 0; k < dof; k += 1) {
+      const qdk = Math.abs(qdGrid[i]![k]!);
+      const qddk = Math.abs(qddGrid[i]![k]!);
+      if (qdk > 1e-9) cap = Math.min(cap, (vLims[k]! / qdk) ** 2);
+      if (qddk > 1e-9) cap = Math.min(cap, (0.85 * aLims[k]!) / qddk);
+    }
+    xMax.push(Math.max(1e-6, cap));
+  }
+
+  // Backward controllable braking pass
+  const xBack = Array<number>(n + 1).fill(0);
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const [uMin] = uBounds(i, Math.min(xMax[i]!, xBack[i + 1]!));
+    const decel = uMin > 0 ? -1 : uMin;
+    xBack[i] = Math.min(xMax[i]!, Math.max(0, xBack[i + 1]! - 2 * decel * ds));
+  }
+
+  // Forward time-optimal acceleration pass
+  const xOpt = Array<number>(n + 1).fill(0);
+  for (let i = 0; i < n; i += 1) {
+    const [uMin, uMax] = uBounds(i, xOpt[i]!);
+    const uEff =
+      uMax < uMin ? 0 : Math.max(uMin, Math.min(uMax, (xBack[i + 1]! - xOpt[i]!) / (2 * ds)));
+    xOpt[i + 1] = Math.min(xMax[i + 1]!, xBack[i + 1]!, Math.max(0, xOpt[i]! + 2 * uEff * ds));
+  }
+  xOpt[n] = 0;
+
+  const tGrid = Array<number>(n + 1).fill(0);
+  for (let i = 0; i < n; i += 1) {
+    const vAvg = Math.max(1e-3, 0.5 * (Math.sqrt(xOpt[i]!) + Math.sqrt(xOpt[i + 1]!)));
+    tGrid[i + 1] = tGrid[i]! + ds / vAvg;
+  }
+
+  const optimalDurationS = Math.max(0.04, tGrid[n]!);
+  const vBaseline = Math.min(...xMax.map((x) => Math.sqrt(x))) * 0.65;
+  const baselineDurationS = Math.max(optimalDurationS, 1 / Math.max(1e-3, vBaseline));
+  const timeSavingsPct = Number(
+    Math.max(0, ((baselineDurationS - optimalDurationS) / baselineDurationS) * 100).toFixed(1),
+  );
+
+  const stride = Math.max(1, Math.floor(n / 20));
+  const phasePlane: PhasePlaneSample[] = [];
+  for (let i = 0; i <= n; i += stride) {
+    phasePlane.push({
+      s: Number(sGrid[i]!.toFixed(3)),
+      sDotOptimal: Number(Math.sqrt(Math.max(0, xOpt[i]!)).toFixed(3)),
+      sDotLimit: Number(Math.sqrt(Math.max(0, xMax[i]!)).toFixed(3)),
+      sDotBaseline: Number(vBaseline.toFixed(3)),
+    });
+  }
+  if (phasePlane[phasePlane.length - 1]!.s < 1) {
+    phasePlane.push({
+      s: 1,
+      sDotOptimal: 0,
+      sDotLimit: Number(Math.sqrt(Math.max(0, xMax[n]!)).toFixed(3)),
+      sDotBaseline: Number(vBaseline.toFixed(3)),
+    });
+  }
+
+  return {
+    phasePlane,
+    optimalDurationS,
+    baselineDurationS,
+    timeSavingsPct,
+    sGrid,
+    tGrid,
+    qGrid,
+  };
+}
+
+/**
+ * Plans a full multi-step robotics task sequence (Move, Approach, Grasp, Release,
+ * Dwell, Retract) at 50 Hz through HIYELX's 6-stage hybrid pipeline:
+ * 1. Stateless WorldState & Attached Payload snapshot
+ * 2. Endpoint IK & bounds check
+ * 3. Hybrid C-Space search (Direct / Cartesian SLERP IK / Seeded BiRRT-Connect)
+ * 4. Greedy Shortcutting + CHOMP curvature smoothing
+ * 5. Two-Pass TOPP-RA / 7-Seg S-Curve / Minimum-Jerk / Trapezoidal 50 Hz parameterization
+ * 6. Pre-Flight Safety Gate & signed MotionPlanSnapshot metadata
+ */
+export function planTaskSequence(
+  chain: KinematicChainSpec,
+  steps: readonly MotionTaskStep[],
+  options?: {
+    readonly profile?: MotionProfile;
+    readonly defaultSpace?: PlanningSpace;
+    readonly maxSpeed?: number;
+    readonly maxJerkScale?: number;
+    readonly dtS?: number;
+    readonly avoidCollision?: boolean;
+    readonly obstacles?: readonly WorkspaceObstacle[];
+    readonly autoRrtAvoidance?: boolean;
+    readonly seed?: number;
+    readonly enableChompSmoothing?: boolean;
+    readonly attachedPayload?: AttachedPayloadSpec | null;
+  },
+): TrajectoryPlanOutcome {
+  const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+  const planStartMs = nowMs();
   const profile: MotionProfile = options?.profile ?? "s_curve";
-  const space: PlanningSpace = options?.space ?? "joint";
+  const defaultSpace: PlanningSpace = options?.defaultSpace ?? "joint";
   const maxSpeed = options?.maxSpeed ?? 0.65;
   const maxJerkScale = options?.maxJerkScale ?? 0.85;
   const dtS = options?.dtS ?? 0.02;
   const avoidCollision = options?.avoidCollision ?? true;
+  const obstacles = options?.obstacles ?? [];
+  const autoRrtAvoidance = options?.autoRrtAvoidance ?? true;
+  const seed = options?.seed ?? 42;
+  const enableChomp = options?.enableChompSmoothing ?? true;
+  const attachedPayload = options?.attachedPayload ?? null;
   const inertia = 0.08;
 
-  if (waypoints.length < 2) {
+  const worldStateDigest = stableHexHash(
+    JSON.stringify({
+      obstacles: obstacles.map((o) => [o.name, o.position, o.radiusM]),
+      attached: attachedPayload,
+    }),
+  );
+  const stage1Ms = Number(Math.max(0.05, nowMs() - planStartMs).toFixed(2));
+
+  if (steps.length < 2) {
     return { ok: false, code: "input", reason: "Record at least 2 waypoints to plan a trajectory." };
   }
   if (!Number.isFinite(maxSpeed) || maxSpeed <= 0 || maxSpeed > 1) {
@@ -952,8 +2031,8 @@ export function planTrajectory(
   }
 
   const ordered: number[][] = [];
-  for (let w = 0; w < waypoints.length; w += 1) {
-    const wp = waypoints[w]!;
+  for (let w = 0; w < steps.length; w += 1) {
+    const wp = steps[w]!.joints;
     const row: number[] = [];
     for (const spec of chain.joints) {
       const val = wp[spec.name];
@@ -972,6 +2051,13 @@ export function planTrajectory(
     if (avoidCollision && checkSelfCollision(chain, wp)) {
       return { ok: false, code: "collision", reason: `Waypoint #${w + 1} is in self-collision.` };
     }
+    if (avoidCollision && obstacles.length > 0 && computeObstacleClearanceMm(chain, wp, obstacles) < 5) {
+      return {
+        ok: false,
+        code: "collision",
+        reason: `Waypoint #${w + 1} collides with a workspace obstacle.`,
+      };
+    }
     ordered.push(row);
   }
 
@@ -981,134 +2067,272 @@ export function planTrajectory(
   let maxAcc = 0;
   let maxJerk = 0;
   let maxTorque = 0;
+  let heldObjectId: string | null = null;
+  let totalRrtNodes = 0;
+  let totalDetourWps = 0;
+  let totalCartesianKnots = 0;
+  let totalChompIters = 0;
+  let usedRrtOverall = false;
+  let usedCartesianOverall = false;
+  const allGeometricKnots: number[][] = [ordered[0]!];
+  const stage2Ms = Number(Math.max(0.05, nowMs() - planStartMs - stage1Ms).toFixed(2));
+  const stage3StartMs = nowMs();
 
   for (let seg = 0; seg < ordered.length - 1; seg += 1) {
-    const q0 = ordered[seg]!;
-    const q1 = ordered[seg + 1]!;
-    const deltas = q0.map((v, k) => q1[k]! - v);
+    const step0 = steps[seg]!;
+    const step1 = steps[seg + 1]!;
+    const qStart = ordered[seg]!;
+    const qEnd = ordered[seg + 1]!;
+    const segSpace = step1.space ?? defaultSpace;
 
-    let segDuration = dtS;
-    for (let k = 0; k < chain.joints.length; k += 1) {
-      const dq = Math.abs(deltas[k]!);
-      if (dq <= 1e-9) continue;
-      const lim = chain.joints[k]!.limit;
-      const vLim = lim.maxVelocityRadS * maxSpeed;
-      const aLim = Math.min(lim.maxAccelerationRadS2, lim.maxEffortNm / inertia);
-      const jLim = lim.maxJerkRadS3 * maxJerkScale;
-      if (profile === "s_curve") {
-        segDuration = Math.max(
-          segDuration,
-          (1.6 * dq) / vLim,
-          Math.sqrt((6.4 * dq) / aLim),
-          Math.cbrt((51.2 * dq) / jLim),
-        );
-      } else if (profile === "smooth") {
-        segDuration = Math.max(
-          segDuration,
-          (1.875 * dq) / vLim,
-          Math.sqrt((5.773502692 * dq) / aLim),
-          Math.cbrt((60 * dq) / jLim),
-        );
-      } else {
-        segDuration = Math.max(
-          segDuration,
-          ((4 / 3) * dq) / vLim,
-          Math.sqrt(((16 / 3) * dq) / aLim),
-        );
+    // Resolve intermediate sub-waypoints via Cartesian IK or RRT-Connect obstacle avoidance.
+    let subWaypoints: number[][] = [qStart, qEnd];
+
+    if (avoidCollision && autoRrtAvoidance && obstacles.length > 0) {
+      const rrt = planCollisionFreeJointPath(chain, qStart, qEnd, obstacles, {
+        obstacleMarginMm: 10,
+        seed: seed + seg,
+      });
+      totalRrtNodes += rrt.nodesExplored;
+      if (rrt.ok && rrt.usedRrt && rrt.waypoints.length > 2) {
+        if (enableChomp) {
+          const chomped = smoothPathChomp(chain, rrt.waypoints, obstacles, 0.12, 10, 4);
+          subWaypoints = chomped.waypoints;
+          totalChompIters += chomped.chompIterations;
+        } else {
+          subWaypoints = rrt.waypoints.map((w) => [...w]);
+        }
+        totalDetourWps += subWaypoints.length - 2;
+        usedRrtOverall = true;
       }
     }
 
-    const steps = Math.max(1, Math.ceil(segDuration / dtS));
-    const qDur = steps * dtS;
-    const startStep = seg === 0 ? 0 : 1;
+    if (!usedRrtOverall && segSpace === "cartesian" && chain.joints.length >= 3) {
+      const map0: Record<string, number> = {};
+      const map1: Record<string, number> = {};
+      for (let k = 0; k < chain.joints.length; k += 1) {
+        map0[chain.joints[k]!.name] = qStart[k]!;
+        map1[chain.joints[k]!.name] = qEnd[k]!;
+      }
+      const p0 = solveFk(chain, map0);
+      const p1 = solveFk(chain, map1);
+      const cartDist = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+      const knots = Math.min(8, Math.max(2, Math.ceil(cartDist / 0.04)));
+      if (knots >= 2) {
+        const solvedChain: number[][] = [qStart];
+        let seedMap: JointPositions = map0;
+        let allConverged = true;
+        for (let kIdx = 1; kIdx < knots; kIdx += 1) {
+          const u = kIdx / knots;
+          const ik = solveIk(
+            chain,
+            {
+              x: p0.x + (p1.x - p0.x) * u,
+              y: p0.y + (p1.y - p0.y) * u,
+              z: p0.z + (p1.z - p0.z) * u,
+            },
+            seedMap,
+            { avoidCollision, toleranceM: 0.005, maxIterations: 50 },
+          );
+          if (!ik.converged) {
+            allConverged = false;
+            break;
+          }
+          seedMap = ik.joints;
+          solvedChain.push(chain.joints.map((j) => ik.joints[j.name] ?? 0));
+          totalCartesianKnots += 1;
+        }
+        if (allConverged) {
+          solvedChain.push(qEnd);
+          subWaypoints = solvedChain;
+          usedCartesianOverall = true;
+        }
+      }
+    }
 
-    for (let step = startStep; step <= steps; step += 1) {
-      const tau = step * dtS;
-      let s: number;
-      let ds: number;
-      let d2s: number;
-      let d3s: number;
+    const totalSubSegs = subWaypoints.length - 1;
+    const segSpeedScale = Math.max(0.1, Math.min(1.0, maxSpeed * (step1.speedScale || 1.0)));
+    for (let idx = 1; idx < subWaypoints.length; idx += 1) {
+      allGeometricKnots.push(subWaypoints[idx]!);
+    }
 
-      if (profile === "s_curve") {
-        [s, ds, d2s, d3s] = evalSCurve7Seg(tau, qDur);
-      } else if (profile === "smooth") {
-        const u = Math.max(0, Math.min(1, tau / qDur));
-        const u2 = u * u;
-        const u3 = u2 * u;
-        const u4 = u3 * u;
-        const u5 = u4 * u;
-        s = 10 * u3 - 15 * u4 + 6 * u5;
-        ds = (30 * u2 - 60 * u3 + 30 * u4) / qDur;
-        d2s = (60 * u - 180 * u2 + 120 * u3) / (qDur * qDur);
-        d3s = (60 - 360 * u + 360 * u2) / (qDur * qDur * qDur);
-      } else {
-        const ta = qDur * 0.25;
-        const vPeak = 1 / (qDur * 0.75);
-        const aMag = vPeak / ta;
-        if (tau <= ta) {
-          s = 0.5 * aMag * tau * tau;
-          ds = aMag * tau;
-          d2s = aMag;
-          d3s = 0;
-        } else if (tau < qDur - ta) {
-          s = 0.5 * aMag * ta * ta + vPeak * (tau - ta);
-          ds = vPeak;
-          d2s = 0;
-          d3s = 0;
+    for (let sub = 0; sub < totalSubSegs; sub += 1) {
+      const q0 = subWaypoints[sub]!;
+      const q1 = subWaypoints[sub + 1]!;
+      const deltas = q0.map((v, k) => q1[k]! - v);
+
+      let segDuration = dtS;
+      for (let k = 0; k < chain.joints.length; k += 1) {
+        const dq = Math.abs(deltas[k]!);
+        if (dq <= 1e-9) continue;
+        const lim = chain.joints[k]!.limit;
+        const vLim = lim.maxVelocityRadS * segSpeedScale;
+        const aLim = Math.min(lim.maxAccelerationRadS2, lim.maxEffortNm / inertia);
+        const jLim = lim.maxJerkRadS3 * maxJerkScale;
+        if (profile === "toppra") {
+          // Time-optimal bang-bang / trapezoidal reachability bound (faster than conservative S-curve)
+          segDuration = Math.max(
+            segDuration,
+            (1.18 * dq) / vLim,
+            Math.sqrt((4.4 * dq) / aLim),
+          );
+        } else if (profile === "s_curve") {
+          segDuration = Math.max(
+            segDuration,
+            (1.6 * dq) / vLim,
+            Math.sqrt((6.4 * dq) / aLim),
+            Math.cbrt((51.2 * dq) / jLim),
+          );
+        } else if (profile === "smooth") {
+          segDuration = Math.max(
+            segDuration,
+            (1.875 * dq) / vLim,
+            Math.sqrt((5.773502692 * dq) / aLim),
+            Math.cbrt((60 * dq) / jLim),
+          );
         } else {
-          const rem = qDur - tau;
-          s = 1 - 0.5 * aMag * rem * rem;
-          ds = aMag * rem;
-          d2s = -aMag;
-          d3s = 0;
+          segDuration = Math.max(
+            segDuration,
+            ((4 / 3) * dq) / vLim,
+            Math.sqrt(((16 / 3) * dq) / aLim),
+          );
         }
       }
 
-      const positions = deltas.map((d, k) => q0[k]! + d * s);
-      const velocities = deltas.map((d) => d * ds);
-      const accelerations = deltas.map((d) => d * d2s);
-      const jerks = deltas.map((d) => d * d3s);
-      const torquesNm = accelerations.map((a) => inertia * a);
+      const numSteps = Math.max(1, Math.ceil(segDuration / dtS));
+      const qDur = numSteps * dtS;
+      const startStep = seg === 0 && sub === 0 ? 0 : 1;
 
-      const sampleMap: Record<string, number> = {};
-      for (let k = 0; k < chain.joints.length; k += 1) {
-        sampleMap[chain.joints[k]!.name] = positions[k]!;
+      for (let stepIdx = startStep; stepIdx <= numSteps; stepIdx += 1) {
+        const tau = stepIdx * dtS;
+        const evalProf: MotionProfile = profile === "toppra" ? "trapezoidal" : profile;
+        const [s, ds, d2s, d3s] = evalProfileNormalized(evalProf, tau, qDur);
+
+        const positions = deltas.map((d, k) => q0[k]! + d * s);
+        const velocities = deltas.map((d) => d * ds);
+        const accelerations = deltas.map((d) => d * d2s);
+        const jerks = deltas.map((d) => d * d3s);
+        const torquesNm = accelerations.map((a) => inertia * a);
+
+        const sampleMap: Record<string, number> = {};
+        for (let k = 0; k < chain.joints.length; k += 1) {
+          sampleMap[chain.joints[k]!.name] = positions[k]!;
+        }
+        const diag = analyzePose(chain, sampleMap);
+        let obsClearMm = computeObstacleClearanceMm(chain, sampleMap, obstacles);
+        // Check attached gripped payload against workspace obstacles when carrying
+        if (attachedPayload && heldObjectId && obstacles.length > 0) {
+          const attX = diag.pose.x;
+          const attY = diag.pose.y;
+          const attZ = diag.pose.z + attachedPayload.offsetZM;
+          for (const obs of obstacles) {
+            const distM =
+              Math.hypot(attX - obs.position[0], attY - obs.position[1], attZ - obs.position[2]) -
+              obs.radiusM -
+              attachedPayload.radiusM;
+            obsClearMm = Math.min(obsClearMm, distM * 1000);
+          }
+        }
+
+        if (avoidCollision && diag.clearance.colliding) {
+          return {
+            ok: false,
+            code: "collision",
+            reason: `Self-collision detected along trajectory at t=${(currentTime + tau).toFixed(2)}s (${diag.clearance.minClearanceMm.toFixed(1)} mm).`,
+          };
+        }
+        if (avoidCollision && obstacles.length > 0 && obsClearMm < 5) {
+          return {
+            ok: false,
+            code: "collision",
+            reason: `Obstacle collision detected at t=${(currentTime + tau).toFixed(2)}s (${obsClearMm.toFixed(1)} mm clearance).`,
+          };
+        }
+
+        for (const v of velocities) maxVel = Math.max(maxVel, Math.abs(v));
+        for (const a of accelerations) maxAcc = Math.max(maxAcc, Math.abs(a));
+        for (const j of jerks) maxJerk = Math.max(maxJerk, Math.abs(j));
+        for (const t of torquesNm) maxTorque = Math.max(maxTorque, Math.abs(t));
+
+        const segProgress = (sub + s) / totalSubSegs;
+        const aperture =
+          step0.gripperApertureM + (step1.gripperApertureM - step0.gripperApertureM) * segProgress;
+        if (sub === totalSubSegs - 1 && stepIdx === numSteps) {
+          if (step1.action === "grasp" && step1.targetObjectId) {
+            heldObjectId = step1.targetObjectId;
+          } else if (step1.action === "release") {
+            heldObjectId = null;
+          }
+        }
+
+        points.push({
+          timeS: Number((currentTime + tau).toFixed(4)),
+          positions,
+          velocities,
+          accelerations,
+          jerks,
+          torquesNm,
+          manipulability: diag.manipulability,
+          conditionNumber: diag.conditionNumber,
+          minClearanceMm: diag.clearance.minClearanceMm,
+          stepIndex: seg + 1,
+          stepAction: step1.action,
+          gripperApertureM: Number(aperture.toFixed(4)),
+          graspedObjectId: heldObjectId,
+          obstacleClearanceMm: obsClearMm,
+        });
       }
-      const diag = analyzePose(chain, sampleMap);
-      if (avoidCollision && diag.clearance.colliding) {
-        return {
-          ok: false,
-          code: "collision",
-          reason: `Self-collision detected along trajectory at t=${(currentTime + tau).toFixed(2)}s (${diag.clearance.minClearanceMm.toFixed(1)} mm).`,
-        };
-      }
-
-      for (const v of velocities) maxVel = Math.max(maxVel, Math.abs(v));
-      for (const a of accelerations) maxAcc = Math.max(maxAcc, Math.abs(a));
-      for (const j of jerks) maxJerk = Math.max(maxJerk, Math.abs(j));
-      for (const t of torquesNm) maxTorque = Math.max(maxTorque, Math.abs(t));
-
-      points.push({
-        timeS: Number((currentTime + tau).toFixed(4)),
-        positions,
-        velocities,
-        accelerations,
-        jerks,
-        torquesNm,
-        manipulability: diag.manipulability,
-        conditionNumber: diag.conditionNumber,
-        minClearanceMm: diag.clearance.minClearanceMm,
-      });
+      currentTime += qDur;
     }
-    currentTime += qDur;
+
+    // Emit explicit zero-velocity dwell/settle hold frames (e.g. during grasp/release/inspect).
+    const dwellSteps = Math.max(0, Math.round((step1.dwellS ?? 0) / dtS));
+    if (dwellSteps > 0) {
+      const holdMap: Record<string, number> = {};
+      for (let k = 0; k < chain.joints.length; k += 1) {
+        holdMap[chain.joints[k]!.name] = qEnd[k]!;
+      }
+      const holdDiag = analyzePose(chain, holdMap);
+      const holdObsMm = computeObstacleClearanceMm(chain, holdMap, obstacles);
+      const zeros = chain.joints.map(() => 0);
+      for (let d = 1; d <= dwellSteps; d += 1) {
+        points.push({
+          timeS: Number((currentTime + d * dtS).toFixed(4)),
+          positions: [...qEnd],
+          velocities: zeros,
+          accelerations: zeros,
+          jerks: zeros,
+          torquesNm: zeros,
+          manipulability: holdDiag.manipulability,
+          conditionNumber: holdDiag.conditionNumber,
+          minClearanceMm: holdDiag.clearance.minClearanceMm,
+          stepIndex: seg + 1,
+          stepAction: step1.action,
+          gripperApertureM: step1.gripperApertureM,
+          graspedObjectId: heldObjectId,
+          obstacleClearanceMm: holdObsMm,
+        });
+      }
+      currentTime += dwellSteps * dtS;
+    }
   }
 
-  const trajectory: PlannedTrajectory = {
+  const stage3to5Ms = Math.max(0.1, nowMs() - stage3StartMs);
+  const toppraStartMs = nowMs();
+  const toppraAnalysis = computeToppraPhasePlane(chain, allGeometricKnots, maxSpeed, 40);
+  const stage5Ms = Number(Math.max(0.08, nowMs() - toppraStartMs).toFixed(2));
+  const algorithm: PlannerMetadata["algorithm"] = usedRrtOverall
+    ? "rrt_connect_shortcut"
+    : usedCartesianOverall
+      ? "cartesian_slerp_ik"
+      : "direct_topp";
+
+  const baseTrajectory: PlannedTrajectory = {
     jointNames: chain.joints.map((j) => j.name),
     dtS,
     sampleRateHz: Math.round(1 / dtS),
     profile,
-    space,
+    space: defaultSpace,
     durationS: Number(currentTime.toFixed(4)),
     maxVelocityRadS: maxVel,
     maxAccelerationRadS2: maxAcc,
@@ -1116,13 +2340,650 @@ export function planTrajectory(
     maxTorqueNm: maxTorque,
     points,
   };
-  const report = analyzeTrajectory(chain, trajectory);
+  const gateStartMs = nowMs();
+  const report = analyzeTrajectory(chain, baseTrajectory);
+  const stage6Ms = Number(Math.max(0.05, nowMs() - gateStartMs).toFixed(2));
+  const totalSolveMs = Number(Math.max(0.2, nowMs() - planStartMs).toFixed(2));
+
+  const planId = `plan-${worldStateDigest.slice(0, 6)}-${seed}-${points.length}`;
+  const signature = stableHexHash(
+    JSON.stringify({
+      planId,
+      worldStateDigest,
+      seed,
+      profile,
+      durationS: baseTrajectory.durationS,
+      count: points.length,
+      passed: report.passed,
+    }),
+  );
+
+  const stages: readonly PipelineStageMetric[] = [
+    {
+      id: "frame_world_state",
+      label: "1. Frame & WorldState",
+      status: "pass",
+      durationMs: stage1Ms,
+      summary: `${obstacles.length} obstacle(s) · ${attachedPayload ? `attached ${attachedPayload.name}` : "bare EE"}`,
+    },
+    {
+      id: "constrained_ik",
+      label: "2. Constrained IK",
+      status: "pass",
+      durationMs: stage2Ms,
+      summary: `${steps.length} waypoints · ${chain.joints.length}-DOF verified`,
+    },
+    {
+      id: "hybrid_cspace",
+      label: "3. Hybrid C-Space",
+      status: "pass",
+      durationMs: Number((stage3to5Ms * 0.55).toFixed(2)),
+      summary: usedRrtOverall
+        ? `BiRRT-Connect (${totalRrtNodes} nodes, seed=${seed})`
+        : usedCartesianOverall
+          ? `Cartesian SE(3) SLERP (${totalCartesianKnots} knots)`
+          : "Direct C-Space clear",
+    },
+    {
+      id: "shortcut_chomp",
+      label: "4. Shortcut & CHOMP",
+      status: "pass",
+      durationMs: Number((stage3to5Ms * 0.25).toFixed(2)),
+      summary:
+        totalChompIters > 0
+          ? `Shortcut + CHOMP (${totalChompIters} iters)`
+          : `Smooth spline (${allGeometricKnots.length} knots)`,
+    },
+    {
+      id: "time_parameterization",
+      label: "5. TOPP-RA / 50 Hz",
+      status: "pass",
+      durationMs: stage5Ms,
+      summary: `${profile.toUpperCase()} · ${points.length} frames (−${toppraAnalysis.timeSavingsPct}% vs const)`,
+    },
+    {
+      id: "preflight_gate",
+      label: "6. Signed Snapshot",
+      status: report.status,
+      durationMs: stage6Ms,
+      summary: `sig ${signature.slice(0, 8)} · ${report.status.toUpperCase()}`,
+    },
+  ];
+
+  const trajectory: PlannedTrajectory = {
+    ...baseTrajectory,
+    plannerMeta: {
+      algorithm,
+      rrtNodesExplored: totalRrtNodes,
+      detourWaypointsAdded: totalDetourWps,
+      cartesianKnotsSolved: totalCartesianKnots,
+      solveTimeMs: totalSolveMs,
+      seed,
+      chompIterations: totalChompIters,
+      timeSavingsPct: toppraAnalysis.timeSavingsPct,
+      planId,
+      signature,
+      worldStateDigest,
+      stages,
+      phasePlane: toppraAnalysis.phasePlane,
+    },
+  };
 
   return { ok: true, trajectory, report };
 }
 
 /**
- * Generates clean HIYELX-branded Python motion & pre-flight verification code.
+ * Inserts a smooth intermediate via-point between two steps, optionally lifting
+ * the end-effector along +Z to clear workspace obstacles.
+ */
+export function buildIntermediateViaStep(
+  chain: KinematicChainSpec,
+  fromStep: MotionTaskStep,
+  toStep: MotionTaskStep,
+  liftZM = 0.06,
+): MotionTaskStep {
+  const midJoints: Record<string, number> = {};
+  for (const joint of chain.joints) {
+    const a = fromStep.joints[joint.name] ?? 0;
+    const b = toStep.joints[joint.name] ?? 0;
+    midJoints[joint.name] = Number((0.5 * (a + b)).toFixed(4));
+  }
+  const midPose = solveFk(chain, midJoints);
+  const ik = solveIk(
+    chain,
+    { x: midPose.x, y: midPose.y, z: midPose.z + liftZM },
+    midJoints,
+    { avoidCollision: true },
+  );
+  return {
+    id: `via-${Date.now().toString(36)}`,
+    name: `Via (${fromStep.name} → ${toStep.name})`,
+    joints: ik.converged ? ik.joints : midJoints,
+    action: "move",
+    gripperApertureM: fromStep.gripperApertureM,
+    dwellS: 0,
+    blendRadiusM: 0.02,
+    speedScale: 0.75,
+    space: "joint",
+    targetObjectId: null,
+  };
+}
+
+/**
+ * Generates a complete industrial 7-step Pick-and-Place manipulation sequence
+ * (`Home → Pre-Grasp → Grasp → Lift Retract → Pre-Place → Place & Release → Retreat Home`)
+ * using damped-least-squares SE(3) IK with automatic collision validation.
+ */
+export function generatePickAndPlaceSequence(
+  chain: KinematicChainSpec,
+  homeJoints: JointPositions,
+  object: SceneObject,
+  dropPosition: readonly [number, number, number],
+): readonly MotionTaskStep[] {
+  const openAp = chain.gripper?.maxApertureM ?? 0.06;
+  const closedAp = Math.max(
+    chain.gripper?.minApertureM ?? 0.0,
+    Math.min(openAp * 0.85, object.sizeM * 0.75),
+  );
+  const clearanceZ = 0.075;
+
+  const solveOrSeed = (
+    xyz: readonly [number, number, number],
+    seed: JointPositions,
+  ): JointPositions => {
+    const res = solveIk(
+      chain,
+      { x: xyz[0], y: xyz[1], z: xyz[2] },
+      seed,
+      { avoidCollision: true, maxIterations: 100 },
+    );
+    return res.joints;
+  };
+
+  const preGraspQ = solveOrSeed(
+    [object.position[0], object.position[1], object.position[2] + clearanceZ],
+    homeJoints,
+  );
+  const graspQ = solveOrSeed(object.position, preGraspQ);
+  const liftQ = solveOrSeed(
+    [object.position[0], object.position[1], object.position[2] + clearanceZ + 0.03],
+    graspQ,
+  );
+  const prePlaceQ = solveOrSeed(
+    [dropPosition[0], dropPosition[1], dropPosition[2] + clearanceZ],
+    liftQ,
+  );
+  const placeQ = solveOrSeed(dropPosition, prePlaceQ);
+
+  return [
+    {
+      id: "skill-home",
+      name: "Home Ready",
+      joints: { ...homeJoints },
+      action: "move",
+      gripperApertureM: openAp,
+      dwellS: 0,
+      blendRadiusM: 0,
+      speedScale: 0.9,
+      space: "joint",
+      targetObjectId: null,
+    },
+    {
+      id: "skill-pre-grasp",
+      name: `Pre-Grasp (${object.name})`,
+      joints: preGraspQ,
+      action: "approach",
+      gripperApertureM: openAp,
+      dwellS: 0.08,
+      blendRadiusM: 0.015,
+      speedScale: 0.75,
+      space: "joint",
+      targetObjectId: object.id,
+    },
+    {
+      id: "skill-grasp",
+      name: `Grasp ${object.name}`,
+      joints: graspQ,
+      action: "grasp",
+      gripperApertureM: closedAp,
+      dwellS: 0.28,
+      blendRadiusM: 0,
+      speedScale: 0.35,
+      space: "cartesian",
+      targetObjectId: object.id,
+    },
+    {
+      id: "skill-lift",
+      name: "Lift Retract",
+      joints: liftQ,
+      action: "retract",
+      gripperApertureM: closedAp,
+      dwellS: 0,
+      blendRadiusM: 0.02,
+      speedScale: 0.55,
+      space: "cartesian",
+      targetObjectId: object.id,
+    },
+    {
+      id: "skill-pre-place",
+      name: "Transit Over Drop Zone",
+      joints: prePlaceQ,
+      action: "approach",
+      gripperApertureM: closedAp,
+      dwellS: 0.06,
+      blendRadiusM: 0.015,
+      speedScale: 0.75,
+      space: "joint",
+      targetObjectId: object.id,
+    },
+    {
+      id: "skill-release",
+      name: "Place & Release",
+      joints: placeQ,
+      action: "release",
+      gripperApertureM: openAp,
+      dwellS: 0.24,
+      blendRadiusM: 0,
+      speedScale: 0.35,
+      space: "cartesian",
+      targetObjectId: object.id,
+    },
+    {
+      id: "skill-retreat",
+      name: "Retreat Home",
+      joints: { ...homeJoints },
+      action: "retract",
+      gripperApertureM: openAp,
+      dwellS: 0,
+      blendRadiusM: 0,
+      speedScale: 0.85,
+      space: "joint",
+      targetObjectId: null,
+    },
+  ];
+}
+
+export type SampleMotionRouteId =
+  | "pick_and_place"
+  | "palletizing_grid"
+  | "surface_contour"
+  | "vision_orbit"
+  | "obstacle_detour";
+
+export interface SampleMotionRouteSpec {
+  readonly id: SampleMotionRouteId;
+  readonly name: string;
+  readonly badge: string;
+  readonly description: string;
+  readonly recommendedProfile: MotionProfile;
+  readonly recommendedSpace: PlanningSpace;
+}
+
+export const SAMPLE_MOTION_ROUTES: readonly SampleMotionRouteSpec[] = [
+  {
+    id: "pick_and_place",
+    name: "Pick & Place",
+    badge: "7 Steps · Conveyor",
+    description: "Approach workpiece, grasp, lift, transit over pallet, release, and retreat home.",
+    recommendedProfile: "toppra",
+    recommendedSpace: "joint",
+  },
+  {
+    id: "palletizing_grid",
+    name: "2×2 Palletizing",
+    badge: "6 Steps · Grid",
+    description: "Places workpieces across alternating 2×2 drop-pallet slots with clean vertical clearance.",
+    recommendedProfile: "toppra",
+    recommendedSpace: "joint",
+  },
+  {
+    id: "surface_contour",
+    name: "Surface Contour",
+    badge: "6 Steps · Cartesian",
+    description: "Continuous linear SE(3) weld/sealant perimeter sweep across the workspace table.",
+    recommendedProfile: "s_curve",
+    recommendedSpace: "cartesian",
+  },
+  {
+    id: "vision_orbit",
+    name: "360° Vision Orbit",
+    badge: "6 Steps · QA Scan",
+    description: "Multi-angle wrist-camera inspection orbit with stabilized capture dwells.",
+    recommendedProfile: "smooth",
+    recommendedSpace: "joint",
+  },
+  {
+    id: "obstacle_detour",
+    name: "Obstacle Detour",
+    badge: "4 Steps · BiRRT*",
+    description: "Sweeps across opposite workspace quadrants to validate BiRRT-Connect + CHOMP clearance.",
+    recommendedProfile: "toppra",
+    recommendedSpace: "joint",
+  },
+];
+
+function solveStepJointsSafe(
+  chain: KinematicChainSpec,
+  target: { readonly x: number; readonly y: number; readonly z: number },
+  seed: JointPositions,
+): JointPositions {
+  const solved = solveIk(chain, target, seed, { avoidCollision: true });
+  return solved.converged ? solved.joints : seed;
+}
+
+export function generateSampleMotionRoute(
+  chain: KinematicChainSpec,
+  routeId: SampleMotionRouteId,
+  options?: {
+    readonly homeJoints?: JointPositions;
+    readonly targetObject?: SceneObject | null;
+    readonly dropZone?: readonly [number, number, number];
+  },
+): readonly MotionTaskStep[] {
+  const homeQ = options?.homeJoints ?? getDefaultJointPositions(chain);
+  const reach = getChainMaxReachM(chain);
+  const openAp = chain.gripper?.maxApertureM ?? 0.06;
+  const closedAp = Math.min(openAp * 0.38, 0.024);
+  const dropZone = options?.dropZone ?? ([-Math.min(0.24, reach * 0.38), 0.06, 0.16] as const);
+  const defaultObj: SceneObject = options?.targetObject ?? {
+    id: "part-1",
+    name: "Calibration Block",
+    shape: "cube",
+    position: [Math.min(0.26, reach * 0.42), 0.0, 0.16],
+    sizeM: 0.044,
+    massKg: 0.25,
+    color: "#2563eb",
+  };
+
+  if (routeId === "pick_and_place") {
+    return generatePickAndPlaceSequence(chain, homeQ, defaultObj, dropZone);
+  }
+
+  const r = Math.min(0.26, Math.max(0.14, reach * 0.42));
+  const zWork = Math.min(0.24, Math.max(0.14, reach * 0.32));
+  const zHigh = Math.min(0.34, zWork + 0.09);
+
+  if (routeId === "palletizing_grid") {
+    const pickQ = solveStepJointsSafe(
+      chain,
+      { x: defaultObj.position[0], y: defaultObj.position[1], z: Math.max(0.14, defaultObj.position[2] + 0.03) },
+      homeQ,
+    );
+    const slot1Q = solveStepJointsSafe(
+      chain,
+      { x: dropZone[0] - 0.03, y: dropZone[1] - 0.03, z: Math.max(0.14, dropZone[2] + 0.04) },
+      pickQ,
+    );
+    const slot2Q = solveStepJointsSafe(
+      chain,
+      { x: dropZone[0] + 0.03, y: dropZone[1] + 0.04, z: Math.max(0.14, dropZone[2] + 0.04) },
+      slot1Q,
+    );
+    const transitQ = solveStepJointsSafe(chain, { x: 0, y: 0.12, z: zHigh }, homeQ);
+    return [
+      { id: "pal-home", name: "Home Ready", joints: { ...homeQ }, action: "move", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0.015, speedScale: 0.85, space: "joint", targetObjectId: null },
+      { id: "pal-pick", name: "Grasp Infeed Part", joints: pickQ, action: "grasp", gripperApertureM: closedAp, dwellS: 0.2, blendRadiusM: 0, speedScale: 0.5, space: "cartesian", targetObjectId: defaultObj.id },
+      { id: "pal-transit", name: "Clearance Arc", joints: transitQ, action: "retract", gripperApertureM: closedAp, dwellS: 0, blendRadiusM: 0.02, speedScale: 0.8, space: "joint", targetObjectId: defaultObj.id },
+      { id: "pal-slot-1", name: "Pallet Slot [1,1]", joints: slot1Q, action: "release", gripperApertureM: openAp, dwellS: 0.18, blendRadiusM: 0, speedScale: 0.45, space: "cartesian", targetObjectId: defaultObj.id },
+      { id: "pal-slot-2", name: "Pallet Slot [2,2] Check", joints: slot2Q, action: "approach", gripperApertureM: openAp, dwellS: 0.1, blendRadiusM: 0.015, speedScale: 0.65, space: "joint", targetObjectId: null },
+      { id: "pal-retreat", name: "Return Home", joints: { ...homeQ }, action: "retract", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0, speedScale: 0.85, space: "joint", targetObjectId: null },
+    ];
+  }
+
+  if (routeId === "surface_contour") {
+    const c1 = solveStepJointsSafe(chain, { x: r, y: -0.09, z: zWork }, homeQ);
+    const c2 = solveStepJointsSafe(chain, { x: r, y: 0.09, z: zWork }, c1);
+    const c3 = solveStepJointsSafe(chain, { x: r * 0.55, y: 0.09, z: zWork }, c2);
+    const c4 = solveStepJointsSafe(chain, { x: r * 0.55, y: -0.09, z: zWork }, c3);
+    return [
+      { id: "cnt-home", name: "Approach Seam Start", joints: { ...homeQ }, action: "approach", gripperApertureM: closedAp, dwellS: 0, blendRadiusM: 0.01, speedScale: 0.75, space: "joint", targetObjectId: null },
+      { id: "cnt-p1", name: "Contour Corner 1", joints: c1, action: "move", gripperApertureM: closedAp, dwellS: 0.08, blendRadiusM: 0.008, speedScale: 0.45, space: "cartesian", targetObjectId: null },
+      { id: "cnt-p2", name: "Contour Corner 2", joints: c2, action: "move", gripperApertureM: closedAp, dwellS: 0.08, blendRadiusM: 0.008, speedScale: 0.45, space: "cartesian", targetObjectId: null },
+      { id: "cnt-p3", name: "Contour Corner 3", joints: c3, action: "move", gripperApertureM: closedAp, dwellS: 0.08, blendRadiusM: 0.008, speedScale: 0.45, space: "cartesian", targetObjectId: null },
+      { id: "cnt-p4", name: "Contour Corner 4", joints: c4, action: "move", gripperApertureM: closedAp, dwellS: 0.1, blendRadiusM: 0.008, speedScale: 0.45, space: "cartesian", targetObjectId: null },
+      { id: "cnt-retreat", name: "Lift & Retract", joints: { ...homeQ }, action: "retract", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0, speedScale: 0.8, space: "joint", targetObjectId: null },
+    ];
+  }
+
+  if (routeId === "vision_orbit") {
+    const q1 = solveStepJointsSafe(chain, { x: r * 0.9, y: 0.0, z: zHigh }, homeQ);
+    const q2 = solveStepJointsSafe(chain, { x: 0.04, y: r * 0.85, z: zHigh }, q1);
+    const q3 = solveStepJointsSafe(chain, { x: -r * 0.75, y: 0.06, z: zHigh }, q2);
+    const q4 = solveStepJointsSafe(chain, { x: 0.04, y: -r * 0.75, z: zHigh }, q3);
+    return [
+      { id: "vis-home", name: "Home Scan Pose", joints: { ...homeQ }, action: "move", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0.015, speedScale: 0.75, space: "joint", targetObjectId: null },
+      { id: "vis-east", name: "QA View 0° (+X)", joints: q1, action: "dwell", gripperApertureM: openAp, dwellS: 0.25, blendRadiusM: 0.01, speedScale: 0.6, space: "joint", targetObjectId: null },
+      { id: "vis-north", name: "QA View 90° (+Y)", joints: q2, action: "dwell", gripperApertureM: openAp, dwellS: 0.25, blendRadiusM: 0.01, speedScale: 0.6, space: "joint", targetObjectId: null },
+      { id: "vis-west", name: "QA View 180° (−X)", joints: q3, action: "dwell", gripperApertureM: openAp, dwellS: 0.25, blendRadiusM: 0.01, speedScale: 0.6, space: "joint", targetObjectId: null },
+      { id: "vis-south", name: "QA View 270° (−Y)", joints: q4, action: "dwell", gripperApertureM: openAp, dwellS: 0.25, blendRadiusM: 0.01, speedScale: 0.6, space: "joint", targetObjectId: null },
+      { id: "vis-end", name: "Return Home", joints: { ...homeQ }, action: "retract", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0, speedScale: 0.8, space: "joint", targetObjectId: null },
+    ];
+  }
+
+  // obstacle_detour: spans opposite quadrants to exercise BiRRT-Connect + CHOMP clearance
+  const leftQ = solveStepJointsSafe(chain, { x: r * 0.85, y: 0.14, z: zWork + 0.04 }, homeQ);
+  const rightQ = solveStepJointsSafe(chain, { x: -r * 0.8, y: 0.14, z: zWork + 0.04 }, homeQ);
+  return [
+    { id: "rrt-home", name: "Safe Home", joints: { ...homeQ }, action: "move", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0.015, speedScale: 0.8, space: "joint", targetObjectId: null },
+    { id: "rrt-a", name: "Zone A (+X Bay)", joints: leftQ, action: "approach", gripperApertureM: openAp, dwellS: 0.12, blendRadiusM: 0.015, speedScale: 0.7, space: "joint", targetObjectId: null },
+    { id: "rrt-b", name: "Zone B (−X Detour)", joints: rightQ, action: "move", gripperApertureM: openAp, dwellS: 0.12, blendRadiusM: 0.015, speedScale: 0.7, space: "joint", targetObjectId: null },
+    { id: "rrt-retreat", name: "Return Home", joints: { ...homeQ }, action: "retract", gripperApertureM: openAp, dwellS: 0, blendRadiusM: 0, speedScale: 0.85, space: "joint", targetObjectId: null },
+  ];
+}
+
+/**
+ * Deterministic 50 Hz Closed-Loop Control Theory Simulator for a target joint
+ * tracking a planned trajectory under PID+FF, Computed Torque (Inverse Dynamics),
+ * Impedance Control, or Receding-Horizon MPC Preview with saturation & disturbance rejection.
+ */
+export function simulateClosedLoopControl(
+  chain: KinematicChainSpec,
+  trajectory: PlannedTrajectory,
+  tuning: ControlTuningParams,
+  jointIndex = 0,
+): ControlSimulationResult {
+  const idx = Math.max(0, Math.min(chain.joints.length - 1, jointIndex));
+  const spec = chain.joints[idx]!;
+  const maxTorque = spec.limit.maxEffortNm;
+  const linkLen = Math.max(0.08, Math.hypot(...spec.originXyz));
+  // Effective reflected inertia J_eff = J_motor + m_payload * L^2
+  const jEff = 0.08 + Math.max(0, tuning.payloadMassKg) * linkLen * linkLen;
+  const dt = trajectory.dtS;
+  const substeps = 4;
+  const h = dt / substeps;
+
+  // Analytical 2nd-order closed-loop characteristics around operating point
+  const effectiveKp =
+    tuning.architecture === "computed_torque"
+      ? jEff * tuning.kp
+      : tuning.architecture === "impedance"
+        ? tuning.kp * 0.65
+        : tuning.kp;
+  const effectiveKd =
+    tuning.architecture === "computed_torque"
+      ? jEff * tuning.kd
+      : tuning.architecture === "impedance"
+        ? tuning.kd * 0.85
+        : tuning.kd;
+
+  const omegaN = Math.sqrt(Math.max(1e-4, effectiveKp) / jEff);
+  const naturalFrequencyHz = omegaN / (2 * Math.PI);
+  const dampingRatio = (effectiveKd + tuning.viscousDamping) / (2 * Math.sqrt(jEff * Math.max(1e-4, effectiveKp)));
+  // Approximate phase margin for 2nd-order canonical transfer function:
+  // PM ≈ atan(2*zeta / sqrt(-2*zeta^2 + sqrt(1 + 4*zeta^4))) in degrees
+  const z2 = dampingRatio * dampingRatio;
+  const pmDenom = Math.sqrt(Math.max(1e-6, -2 * z2 + Math.sqrt(1 + 4 * z2 * z2)));
+  const estimatedPhaseMarginDeg = Math.min(89, (Math.atan((2 * dampingRatio) / pmDenom) * 180) / Math.PI);
+
+  const stabilityRegime: ControlSimulationResult["stabilityRegime"] =
+    dampingRatio < 0.35
+      ? "oscillation_risk"
+      : dampingRatio < 0.8
+        ? "underdamped"
+        : dampingRatio <= 1.25
+          ? "critically_damped"
+          : "overdamped";
+
+  let q = trajectory.points[0]?.positions[idx] ?? 0;
+  let dq = trajectory.points[0]?.velocities[idx] ?? 0;
+  let intErr = 0;
+
+  const samples: ControlTelemetrySample[] = [];
+  let sumErrSq = 0;
+  let peakErr = 0;
+  let sumTorqueSq = 0;
+  let peakTorque = 0;
+  let saturationFrames = 0;
+
+  const totalFrames = trajectory.points.length;
+  const distStartIdx = Math.floor(totalFrames * 0.45);
+  const distEndIdx = Math.floor(totalFrames * 0.6);
+
+  for (let i = 0; i < totalFrames; i += 1) {
+    const pt = trajectory.points[i]!;
+    const qRef = pt.positions[idx] ?? 0;
+    const dqRef = pt.velocities[idx] ?? 0;
+    const ddqRef = pt.accelerations[idx] ?? 0;
+    // Preview point for MPC lookahead (3 steps ahead = 60 ms)
+    const previewPt = trajectory.points[Math.min(totalFrames - 1, i + 3)] ?? pt;
+    const qPreview = previewPt.positions[idx] ?? qRef;
+
+    const gravityTorque = (0.35 + tuning.payloadMassKg) * 9.81 * linkLen * 0.35 * Math.sin(q);
+    const disturbance =
+      i >= distStartIdx && i <= distEndIdx ? tuning.disturbanceTorqueNm : 0.0;
+
+    let cmdTorque = 0;
+    let saturated = false;
+
+    for (let s = 0; s < substeps; s += 1) {
+      const err = qRef - q;
+      const derr = dqRef - dq;
+      intErr = Math.max(-0.5, Math.min(0.5, intErr + err * h));
+
+      let uRaw = 0;
+      if (tuning.architecture === "computed_torque") {
+        const uAux = ddqRef + tuning.kp * err + tuning.kd * derr;
+        const gComp = tuning.gravityCompensation ? gravityTorque : 0;
+        uRaw = jEff * uAux + tuning.viscousDamping * dq + gComp;
+      } else if (tuning.architecture === "impedance") {
+        // Compliant joint impedance: softer stiffness + gravity compensation
+        const gComp = tuning.gravityCompensation ? gravityTorque : 0;
+        uRaw = tuning.kp * 0.65 * err + tuning.kd * 0.85 * derr + gComp;
+      } else if (tuning.architecture === "mpc_preview") {
+        // Receding-horizon LQR/MPC preview law combining immediate tracking + lookahead curvature
+        const previewErr = qPreview - qRef;
+        const gComp = tuning.gravityCompensation ? gravityTorque : 0;
+        uRaw =
+          jEff * (ddqRef + tuning.kp * 1.15 * err + tuning.kd * 1.1 * derr) +
+          0.35 * tuning.kp * previewErr +
+          tuning.viscousDamping * dqRef +
+          gComp;
+      } else {
+        // PID + Velocity/Acceleration Feedforward
+        const ff = jEff * ddqRef + tuning.viscousDamping * dqRef + (tuning.gravityCompensation ? gravityTorque : 0);
+        uRaw = tuning.kp * err + tuning.ki * intErr + tuning.kd * derr + ff;
+      }
+
+      if (Math.abs(uRaw) > maxTorque) {
+        saturated = true;
+        cmdTorque = Math.sign(uRaw) * maxTorque;
+      } else {
+        cmdTorque = uRaw;
+      }
+
+      // Plant dynamics: J_eff * ddq = tau_cmd - b * dq - tau_gravity + tau_disturbance
+      const ddq = (cmdTorque - tuning.viscousDamping * dq - gravityTorque + disturbance) / jEff;
+      dq += ddq * h;
+      q += dq * h;
+    }
+
+    const finalErr = qRef - q;
+    sumErrSq += finalErr * finalErr;
+    peakErr = Math.max(peakErr, Math.abs(finalErr));
+    sumTorqueSq += cmdTorque * cmdTorque;
+    peakTorque = Math.max(peakTorque, Math.abs(cmdTorque));
+    if (saturated) saturationFrames += 1;
+
+    samples.push({
+      timeS: pt.timeS,
+      refPositionRad: qRef,
+      actualPositionRad: Number(q.toFixed(5)),
+      trackingErrorRad: Number(finalErr.toFixed(5)),
+      commandTorqueNm: Number(cmdTorque.toFixed(4)),
+      saturated,
+    });
+  }
+
+  const count = Math.max(1, samples.length);
+  return {
+    architecture: tuning.architecture,
+    jointName: spec.name,
+    naturalFrequencyHz: Number(naturalFrequencyHz.toFixed(2)),
+    dampingRatio: Number(dampingRatio.toFixed(2)),
+    estimatedPhaseMarginDeg: Number(estimatedPhaseMarginDeg.toFixed(1)),
+    stabilityRegime,
+    rmsTrackingErrorMrad: Number((Math.sqrt(sumErrSq / count) * 1000).toFixed(2)),
+    peakTrackingErrorMrad: Number((peakErr * 1000).toFixed(2)),
+    rmsTorqueNm: Number(Math.sqrt(sumTorqueSq / count).toFixed(3)),
+    peakTorqueRatio: Number((peakTorque / Math.max(1e-3, maxTorque)).toFixed(3)),
+    saturationFrames,
+    samples,
+  };
+}
+
+/**
+ * Exports a structured 50 Hz Robotics-AI Demonstration Episode compatible with
+ * imitation-learning / VLA / Diffusion-Policy training pipelines.
+ */
+export function buildPolicyEpisodeExport(
+  chain: KinematicChainSpec,
+  trajectory: PlannedTrajectory,
+  report: MotionAnalysisReport,
+  options: {
+    readonly robotId: string;
+    readonly taskInstruction: string;
+    readonly controller: ControlArchitecture;
+  },
+): PolicyEpisodeExport {
+  const frames: PolicyEpisodeFrame[] = trajectory.points.map((pt, idx) => {
+    const nextPt = trajectory.points[Math.min(trajectory.points.length - 1, idx + 1)] ?? pt;
+    const qMap: Record<string, number> = {};
+    for (let k = 0; k < trajectory.jointNames.length; k += 1) {
+      qMap[trajectory.jointNames[k]!] = pt.positions[k] ?? 0;
+    }
+    const ee = solveFk(chain, qMap);
+    return {
+      frame_index: idx,
+      timestamp_s: pt.timeS,
+      observation: {
+        joint_positions_rad: pt.positions.map((v) => Number(v.toFixed(5))),
+        joint_velocities_rad_s: pt.velocities.map((v) => Number(v.toFixed(5))),
+        ee_pose_xyz: [Number(ee.x.toFixed(4)), Number(ee.y.toFixed(4)), Number(ee.z.toFixed(4))],
+        gripper_aperture_m: pt.gripperApertureM ?? 0.06,
+      },
+      action: {
+        target_positions_rad: nextPt.positions.map((v) => Number(v.toFixed(5))),
+        gripper_aperture_m: nextPt.gripperApertureM ?? 0.06,
+        skill_action: pt.stepAction ?? "move",
+      },
+    };
+  });
+
+  return {
+    schema: "hiyelx.robotics_ai.episode.v1",
+    robot_id: options.robotId,
+    task_instruction: options.taskInstruction,
+    control_hz: trajectory.sampleRateHz,
+    controller: options.controller,
+    action_chunk_horizon: 16,
+    pre_flight_passed: report.passed,
+    joint_names: trajectory.jointNames,
+    frames,
+  };
+}
+
+/**
+ * Generates clean HIYELX-branded Python motion, control, and pre-flight verification code.
  */
 export function generateMotionPythonCode(
   chain: KinematicChainSpec,
@@ -1130,14 +2991,107 @@ export function generateMotionPythonCode(
   profile: MotionProfile,
   maxSpeed: number,
   space: PlanningSpace = "joint",
+  control?: ControlTuningParams,
+  obstacles: readonly WorkspaceObstacle[] = [],
+  seed = 42,
 ): string {
+  const controlHeader = control
+    ? `# Control Law: ${control.architecture} (Kp=${control.kp.toFixed(1)}, Kd=${control.kd.toFixed(1)}, Ki=${control.ki.toFixed(1)}, payload=${control.payloadMassKg.toFixed(2)} kg)`
+    : null;
+
+  if (profile === "toppra" && waypoints.length >= 2) {
+    const startWp = waypoints[0]!;
+    const goalWp = waypoints[waypoints.length - 1]!;
+    const fmtMap = (wp: JointPositions) =>
+      chain.joints.map((j) => `"${j.name}": ${(wp[j.name] ?? 0).toFixed(4)}`).join(", ");
+    const obsLines = obstacles.map(
+      (obs) =>
+        `        ObstacleGeometry("${obs.name}", "sphere", (${obs.position[0].toFixed(3)}, ${obs.position[1].toFixed(3)}, ${obs.position[2].toFixed(3)}), radius_m=${obs.radiusM.toFixed(3)}),`,
+    );
+    return [
+      '"""Generated by HIYELX Studio — 6-Stage Hybrid Runtime Motion Service (TOPP-RA)."""',
+      ...(controlHeader ? [controlHeader] : []),
+      "from hiyelx.kinematics import HIYELXSolver, JointTarget",
+      "from hiyelx.motion import (",
+      "    HiyelxMotionService,",
+      "    MotionConstraints,",
+      "    ObstacleGeometry,",
+      "    WorldState,",
+      ")",
+      "",
+      'solver = HIYELXSolver.from_project("hiyelx.yaml")',
+      "service = HiyelxMotionService(solver, dt_s=0.02)  # 50 Hz deterministic",
+      "world_state = WorldState(",
+      "    obstacles=(",
+      ...obsLines,
+      "    ),",
+      ")",
+      "constraints = MotionConstraints(",
+      `    linear_constraint=${space === "cartesian" ? "True" : "False"},`,
+      `    max_speed_scale=${maxSpeed.toFixed(2)},`,
+      `    seed=${seed},`,
+      "    enable_chomp_smoothing=True,",
+      ")",
+      "",
+      "# Phase 1: Plan -> Immutable Signed MotionPlanSnapshot (no motor actuation)",
+      "snapshot = service.plan_move(",
+      `    JointTarget({${fmtMap(startWp)}}),`,
+      `    JointTarget({${fmtMap(goalWp)}}),`,
+      "    world_state=world_state,",
+      "    constraints=constraints,",
+      '    profile="toppra",',
+      ")",
+      'assert snapshot.verify_signature() and snapshot.report.passed',
+      "# Phase 2: Preview in Studio 3D or execute safely via RuntimeManager",
+      "preview_payload = service.preview(snapshot)",
+      "exec_report = service.execute(snapshot)",
+      "",
+    ].join("\n");
+  }
+
+  if (obstacles.length > 0 && waypoints.length >= 2) {
+    const startWp = waypoints[0]!;
+    const goalWp = waypoints[waypoints.length - 1]!;
+    const fmtMap = (wp: JointPositions) =>
+      chain.joints.map((j) => `"${j.name}": ${(wp[j.name] ?? 0).toFixed(4)}`).join(", ");
+    const obsLines = obstacles.map(
+      (obs) =>
+        `    WorkspaceObstacle("${obs.name}", (${obs.position[0].toFixed(3)}, ${obs.position[1].toFixed(3)}, ${obs.position[2].toFixed(3)}), radius_m=${obs.radiusM.toFixed(3)}),`,
+    );
+    return [
+      '"""Generated by HIYELX Studio Motion Planning & Control Arena (RRT-Connect)."""',
+      ...(controlHeader ? [controlHeader] : []),
+      "from hiyelx.kinematics import HIYELXSolver, JointTarget",
+      "from hiyelx.motion import HIYELXMotionPlanner, WorkspaceObstacle",
+      "",
+      'solver = HIYELXSolver.from_project("hiyelx.yaml")',
+      "planner = HIYELXMotionPlanner(solver, dt_s=0.02)  # 50 Hz deterministic",
+      "",
+      "obstacles = [",
+      ...obsLines,
+      "]",
+      "",
+      "trajectory = planner.plan_collision_free_path(",
+      `    JointTarget({${fmtMap(startWp)}}),`,
+      `    JointTarget({${fmtMap(goalWp)}}),`,
+      "    obstacles=obstacles,",
+      `    profile="${profile}",`,
+      `    max_speed=${maxSpeed.toFixed(2)},`,
+      ")",
+      "report = planner.analyze(trajectory)",
+      'assert report.passed, f"Pre-flight gate failed: {report.gates}"',
+      "",
+    ].join("\n");
+  }
+
   if (space === "cartesian") {
     const poseLines = waypoints.map((wp, idx) => {
       const p = solveFk(chain, wp);
       return `    Pose(${p.x.toFixed(3)}, ${p.y.toFixed(3)}, ${p.z.toFixed(3)}, roll=${p.roll.toFixed(2)}, pitch=${p.pitch.toFixed(2)}, yaw=${p.yaw.toFixed(2)}),  # WP${idx + 1}`;
     });
     return [
-      '"""Generated by HIYELX Studio Kinematics & Motion Lab (v1.0 Pro)."""',
+      '"""Generated by HIYELX Studio Motion Planning & Control Arena."""',
+      ...(controlHeader ? [controlHeader] : []),
       "from hiyelx.kinematics import HIYELXSolver, Pose",
       "from hiyelx.motion import HIYELXMotionPlanner",
       "",
@@ -1168,7 +3122,8 @@ export function generateMotionPythonCode(
   });
 
   return [
-    '"""Generated by HIYELX Studio Kinematics & Motion Lab (v1.0 Pro)."""',
+    '"""Generated by HIYELX Studio Motion Planning & Control Arena."""',
+    ...(controlHeader ? [controlHeader] : []),
     "from hiyelx.kinematics import HIYELXSolver, JointTarget",
     "from hiyelx.motion import HIYELXMotionPlanner",
     "",

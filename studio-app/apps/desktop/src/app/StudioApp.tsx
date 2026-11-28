@@ -3,18 +3,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Activity,
   Box,
-  Code2,
+  ChevronLeft,
   Command,
   Compass,
-  GitCompare,
   History,
-  Network,
-  Package,
   PlaySquare,
   Save,
+  Settings,
+  Sliders,
   Stethoscope,
   Terminal,
-  Waves,
 } from "lucide-react";
 import {
   StudioApiClient,
@@ -24,16 +22,18 @@ import {
   type ReplayTimeline,
 } from "@hiyelx/api-client";
 import {
+  BUILTIN_COMPONENT_CATALOG,
   patchRobotConfigYamlRoundTrip,
   validateRobotConfigYaml,
+  type BackendMode,
   type BuiltInModelSpec,
   type PhysicsEngine,
   type RobotConfig,
 } from "@hiyelx/config-engine";
 import {
-  computeAutoLayout,
   parseRobotGraphYaml,
   projectDependsOn,
+  reconcileGraphFromComponents,
   serializeRobotGraphYaml,
   validateDependencyDag,
   type RobotGraphDocument,
@@ -41,12 +41,7 @@ import {
   type StudioNodeKind,
 } from "@hiyelx/graph-engine";
 import {
-  BUILTIN_MANIFEST_CATALOG,
-  type ComponentManifest,
-} from "@hiyelx/manifest-engine";
-import {
   createStarterProjectSnapshot,
-  createV1ProjectSnapshot,
   serializeProjectManifestYaml,
   type CanvasLayoutDocument,
   type ProjectManifest,
@@ -64,28 +59,133 @@ import {
   serializeApplicationWorkflowYaml,
   type ApplicationWorkflowDocument,
 } from "@hiyelx/workflow-engine";
-import { StatusBadge } from "@hiyelx/ui";
+import {
+  compileMachineToJsonV3,
+  compileMachineToYamlV3,
+  createCanonicalWorkspaceBundle,
+  createDefaultMaintenanceWindow,
+  createFirstRunSetupBundle,
+  createGoogleAuthSession,
+  createLocalDeveloperSession,
+  createMachineRecord,
+  ensureMachineRecordForProject,
+  evaluateEffectiveRole,
+  findMachineByProjectId,
+  getLocationPath,
+  getPartJobs,
+  getPartModules,
+  getPartServices,
+  getPartTriggers,
+  loadWorkspacePlatformState,
+  promoteFragmentTag,
+  registerEmailAccount,
+  resolveStudioRuntimeEnv,
+  saveWorkspacePlatformState,
+  signInEmailAccount,
+  slugifyName,
+  type AssistedSetupRecipe,
+  type FragmentAttachment,
+  type FragmentDefinition,
+  type LocationNode,
+  type MachinePart,
+  type MaintenanceWindow,
+  type PartJobBlock,
+  type PartServiceBlock,
+  type PartTriggerBlock,
+  type RobotTemplateSpec,
+  type RolloutAuditEntry,
+  type RolloutTag,
+  type UserProfile,
+  type Workspace,
+  type WorkspacePlatformState,
+} from "@hiyelx/workspace-engine";
+import { HiyelxLogoMark, StatusBadge } from "@hiyelx/ui";
 import { ApplicationStudioView } from "../../../../features/applications/ApplicationStudioView.tsx";
-import { ConfigEditorView } from "../../../../features/configuration/ConfigEditorView.tsx";
-import { DiffPanel } from "../../../../features/configuration/DiffPanel.tsx";
-import { DataFlowView } from "../../../../features/data-flow/DataFlowView.tsx";
+import { AuthGateView } from "../../../../features/auth/AuthGateView.tsx";
+import { ProfileDrawer } from "../../../../features/auth/ProfileDrawer.tsx";
+import type { AddComponentModalPayload } from "../../../../features/configuration/ComponentCatalogModal.tsx";
+import {
+  MachineConfigurationStudio,
+  type MachineConfigMode,
+} from "../../../../features/configuration/MachineConfigurationStudio.tsx";
+import { DeploymentsView } from "../../../../features/deploy/DeploymentsView.tsx";
 import { DevEnvView } from "../../../../features/dev-env/DevEnvView.tsx";
 import { DiagnosticsView } from "../../../../features/diagnostics/DiagnosticsView.tsx";
-import { ComponentExplorerView } from "../../../../features/explorer/ComponentExplorerView.tsx";
+import { FragmentsView } from "../../../../features/fragments/FragmentsView.tsx";
 import { KinematicsLabView } from "../../../../features/kinematics/KinematicsLabView.tsx";
 import { MonitorView, type StreamConnectionStatus } from "../../../../features/monitor/MonitorView.tsx";
-import { ProjectSidebar } from "../../../../features/projects/ProjectSidebar.tsx";
 import {
-  ProjectWizardModal,
-  type ProjectWizardSelection,
-} from "../../../../features/projects/ProjectWizardModal.tsx";
-import { RobotBuilderCanvas } from "../../../../features/robot-builder/RobotBuilderCanvas.tsx";
+  FirstRunOnboardingView,
+  type FirstRunOnboardingPayload,
+} from "../../../../features/onboarding/FirstRunOnboardingView.tsx";
+import {
+  buildProjectFromStarter,
+  buildProjectFromV1Template,
+  loadProjectLibrary,
+  makeUniqueProjectId,
+  saveProjectLibrary,
+  type StoredStudioProject,
+} from "../../../../features/projects/projectLibrary.ts";
+import { ProjectsHubView } from "../../../../features/projects/ProjectsHubView.tsx";
 import { ReplayTimelineView } from "../../../../features/replay/ReplayTimelineView.tsx";
-import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
+import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
+import {
+  createDefaultSharedScene,
+  findEnvironmentTemplate,
+  type SharedMotionHandoff,
+  type SharedSimulationScene,
+} from "../../../../features/simulation/sceneTypes.ts";
+import {
+  NewMachineModal,
+  type CreateMachineInput,
+} from "../../../../features/workspace/NewMachineModal.tsx";
+import {
+  WorkspaceOnboardingModal,
+  type CreateWorkspaceInput,
+} from "../../../../features/workspace/WorkspaceOnboardingModal.tsx";
+import {
+  WorkspaceSettingsView,
+  type WorkspaceSettingsTab,
+} from "../../../../features/workspace/WorkspaceSettingsView.tsx";
 
 const queryClient = new QueryClient();
+
+type PrimaryWorkspaceSection = "configure" | "motion" | "simulate" | "observe";
+
+const OBSERVE_SUBTABS: readonly {
+  readonly id: StudioViewId;
+  readonly label: string;
+  readonly icon: typeof History;
+}[] = [
+  { id: "replay", label: "Replay", icon: History },
+  { id: "monitor", label: "Monitor", icon: Activity },
+  { id: "diagnostics", label: "Diagnostics", icon: Stethoscope },
+  { id: "applications", label: "Applications", icon: PlaySquare },
+  { id: "dev-env", label: "DevEnv", icon: Terminal },
+];
+
+function configModeForView(view: StudioViewId): MachineConfigMode {
+  if (view === "builder" || view === "explorer" || view === "data-flow") return "builder";
+  if (view === "config" || view === "diff") return "code";
+  return "connection";
+}
+
+function sectionForView(view: StudioViewId): PrimaryWorkspaceSection {
+  if (view === "kinematics") return "motion";
+  if (view === "simulation") return "simulate";
+  if (
+    view === "replay" ||
+    view === "monitor" ||
+    view === "diagnostics" ||
+    view === "applications" ||
+    view === "dev-env"
+  ) {
+    return "observe";
+  }
+  return "configure";
+}
 
 function nodeKindForCategory(category: BuiltInModelSpec["category"]): StudioNodeKind {
   if (category === "actuator") return "actuator";
@@ -94,26 +194,87 @@ function nodeKindForCategory(category: BuiltInModelSpec["category"]): StudioNode
 }
 
 function StudioWorkbench() {
-  const initialBundle = useMemo(
-    () => createStarterProjectSnapshot("canonical-mock-rover", "hiyelx-rover-01", "HIYELX Canonical Rover"),
+  // Persistent local project library (localStorage backed, zero terminal required)
+  const [projects, setProjects] = useState<readonly StoredStudioProject[]>(() =>
+    loadProjectLibrary(),
+  );
+  const initialProject = useMemo(
+    () =>
+      projects.find((p) => p.id === "hiyelx-rover-01") ??
+      projects[0]!,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
-  // Project document state represents the loaded filesystem workspace (saved vs working buffer).
-  const [manifest, setManifest] = useState<ProjectManifest>(initialBundle.manifest);
-  const [savedRobotYaml, setSavedRobotYaml] = useState<string>(initialBundle.robotYaml);
-  const [workingRobotYaml, setWorkingRobotYaml] = useState<string>(initialBundle.robotYaml);
+  const [activeProjectId, setActiveProjectId] = useState<string>(initialProject.id);
+  const [manifest, setManifest] = useState<ProjectManifest>(initialProject.manifest);
+  const [savedRobotYaml, setSavedRobotYaml] = useState<string>(initialProject.robotYaml);
+  const [workingRobotYaml, setWorkingRobotYaml] = useState<string>(initialProject.robotYaml);
   const [graph, setGraph] = useState<RobotGraphDocument>(() =>
-    parseRobotGraphYaml(initialBundle.graphYaml),
+    parseRobotGraphYaml(initialProject.graphYaml),
   );
-  const [layout, setLayout] = useState<CanvasLayoutDocument>(initialBundle.layout);
+  const [savedGraphYaml, setSavedGraphYaml] = useState<string>(() =>
+    serializeRobotGraphYaml(parseRobotGraphYaml(initialProject.graphYaml)),
+  );
+  const [layout, setLayout] = useState<CanvasLayoutDocument>(initialProject.layout);
   const [workflow, setWorkflow] = useState<ApplicationWorkflowDocument>(() => {
-    const parsed = validateRobotConfigYaml(initialBundle.robotYaml);
+    const parsed = validateRobotConfigYaml(initialProject.robotYaml);
     return createStarterWorkflow(parsed.ok ? parsed.config : null);
   });
-  const [wizardOpen, setWizardOpen] = useState(false);
 
-  // P7 bounded telemetry ring buffer + live 127.0.0.1 SSE connection state.
+  // Per-Machine Working Environment (Conveyors, Products, Obstacles, Drop Zone) & Motion -> Simulate Handoff
+  const [environmentsByProject, setEnvironmentsByProject] = useState<
+    Readonly<Record<string, SharedSimulationScene>>
+  >(() => ({
+    [initialProject.id]: createDefaultSharedScene(),
+  }));
+  const sharedScene: SharedSimulationScene = useMemo(
+    () => environmentsByProject[activeProjectId] ?? createDefaultSharedScene(),
+    [activeProjectId, environmentsByProject],
+  );
+  function setSharedScene(next: SharedSimulationScene) {
+    setEnvironmentsByProject((prev) => ({
+      ...prev,
+      [activeProjectId]: next,
+    }));
+  }
+  const [motionHandoff, setMotionHandoff] = useState<SharedMotionHandoff | null>(null);
+  // Incremented on Save so Motion Lab & 3D Simulation immediately re-sync with saved robot.yaml
+  const [savedConfigRevision, setSavedConfigRevision] = useState<number>(0);
+
+  // Bounded Undo / Redo History Stack for Robot Builder Flowchart & Config Actions
+  interface BuilderHistorySnapshot {
+    readonly robotYaml: string;
+    readonly graph: RobotGraphDocument;
+    readonly folders: readonly { readonly id: string; readonly name: string }[];
+    readonly componentFolders: Readonly<Record<string, string>>;
+  }
+  const [undoStack, setUndoStack] = useState<readonly BuilderHistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<readonly BuilderHistorySnapshot[]>([]);
+
+  // Persistent Workspace, Profile, Flat Locations (= Teams), Multi-Part & Fragments state
+  const runtimeEnv = useMemo(() => resolveStudioRuntimeEnv(), []);
+  const [workspaceState, setWorkspaceState] = useState<WorkspacePlatformState>(() =>
+    loadWorkspacePlatformState(runtimeEnv),
+  );
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
+  const [newMachineModalOpen, setNewMachineModalOpen] = useState(false);
+  const [newMachineDefaultLocationId, setNewMachineDefaultLocationId] = useState<string>("");
+  const [settingsTab, setSettingsTab] = useState<WorkspaceSettingsTab>("general");
+  const [authPreviewOpen, setAuthPreviewOpen] = useState(false);
+  const [onboardingPreviewOpen, setOnboardingPreviewOpen] = useState(false);
+
+  // Persist project library & workspace state whenever they change.
+  useEffect(() => {
+    saveProjectLibrary(projects);
+  }, [projects]);
+
+  useEffect(() => {
+    saveWorkspacePlatformState(workspaceState);
+  }, [workspaceState]);
+
+  // Bounded telemetry ring buffer + live 127.0.0.1 SSE connection state.
   const telemetryBufferRef = useRef(new TelemetryRingBuffer<TelemetryFrame>(120));
   const gapDetectorRef = useRef(new SequenceGapDetector());
   const apiClientRef = useRef<StudioApiClient | null>(null);
@@ -131,79 +292,1337 @@ function StudioWorkbench() {
   const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
 
+  // Auto-connect when launched directly by `hiyelx studio --web` at 127.0.0.1:<port>/app/#capability=...
   useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.location.hash.startsWith("#capability=") &&
+      /^http:\/\/127\.0\.0\.1:[0-9]+$/.test(window.location.origin)
+    ) {
+      const bootstrapUrl = `${window.location.origin}${window.location.pathname}${window.location.hash}`;
+      try {
+        window.history.replaceState(null, "", window.location.pathname);
+      } catch {
+        // Ignore history restrictions in sandboxed environments.
+      }
+      void handleConnectLaunchUrl(bootstrapUrl);
+    }
     return () => {
       streamAbortRef.current?.abort();
       apiClientRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Transient UI state lives exclusively in Zustand.
   const activeView = useStudioUiStore((s) => s.activeView);
   const activeProfile = useStudioUiStore((s) => s.activeProfile);
   const selectedNodeId = useStudioUiStore((s) => s.selectedNodeId);
-  const activeEdgeKind = useStudioUiStore((s) => s.activeEdgeKind);
   const commandPaletteOpen = useStudioUiStore((s) => s.commandPaletteOpen);
   const setActiveView = useStudioUiStore((s) => s.setActiveView);
   const setActiveProfile = useStudioUiStore((s) => s.setActiveProfile);
   const setSelectedNodeId = useStudioUiStore((s) => s.setSelectedNodeId);
-  const setActiveEdgeKind = useStudioUiStore((s) => s.setActiveEdgeKind);
   const setCommandPaletteOpen = useStudioUiStore((s) => s.setCommandPaletteOpen);
 
   const validation = useMemo(() => validateRobotConfigYaml(workingRobotYaml), [workingRobotYaml]);
   const dagValidation = useMemo(() => validateDependencyDag(graph), [graph]);
-  const isDirty = workingRobotYaml !== savedRobotYaml;
+  const currentGraphYaml = useMemo(() => serializeRobotGraphYaml(graph), [graph]);
+  const isDirty = workingRobotYaml !== savedRobotYaml || currentGraphYaml !== savedGraphYaml;
   const canSave = validation.ok && dagValidation.ok && isDirty;
+  const activeSection = sectionForView(activeView);
+  const inHub = activeView === "projects";
+  const inFleetConsole =
+    activeView === "projects" ||
+    activeView === "fragments" ||
+    activeView === "deploy" ||
+    activeView === "workspace-settings";
+
+  const activeWorkspace = useMemo(
+    () =>
+      workspaceState.workspaces.find((ws) => ws.id === workspaceState.activeWorkspaceId) ??
+      workspaceState.workspaces[0]!,
+    [workspaceState.activeWorkspaceId, workspaceState.workspaces],
+  );
+
+  const activeMachineRecord = useMemo(
+    () => ensureMachineRecordForProject(activeProjectId, workspaceState),
+    [activeProjectId, workspaceState],
+  );
+
+  const activeLocation = useMemo(
+    () => workspaceState.locations.find((loc) => loc.id === activeMachineRecord.locationId) ?? null,
+    [activeMachineRecord.locationId, workspaceState.locations],
+  );
+
+  const activeLocationBreadcrumb = useMemo(() => {
+    const chain = getLocationPath(activeMachineRecord.locationId, workspaceState.locations);
+    return chain.length > 0 ? chain.map((l) => l.name).join(" › ") : "R&D Lab Team";
+  }, [activeMachineRecord.locationId, workspaceState.locations]);
+
+  const effectiveRole = useMemo(() => {
+    const userId = workspaceState.session.profile?.userId ?? "usr-local-owner";
+    return evaluateEffectiveRole(
+      userId,
+      activeWorkspace,
+      activeMachineRecord.locationId,
+      workspaceState.locations,
+    );
+  }, [
+    activeMachineRecord.locationId,
+    activeWorkspace,
+    workspaceState.locations,
+    workspaceState.session.profile?.userId,
+  ]);
+
+  const compiledYamlV3 = useMemo(
+    () =>
+      compileMachineToYamlV3({
+        robotConfig: validation.ok ? validation.config : null,
+        projectId: activeProjectId,
+        projectName: manifest.project.name,
+        machine: activeMachineRecord,
+        workspace: activeWorkspace,
+        locations: workspaceState.locations,
+      }),
+    [
+      activeMachineRecord,
+      activeProjectId,
+      activeWorkspace,
+      manifest.project.name,
+      validation,
+      workspaceState.locations,
+    ],
+  );
+
+  const compiledJsonV3 = useMemo(
+    () =>
+      compileMachineToJsonV3({
+        robotConfig: validation.ok ? validation.config : null,
+        projectId: activeProjectId,
+        projectName: manifest.project.name,
+        machine: activeMachineRecord,
+        workspace: activeWorkspace,
+        locations: workspaceState.locations,
+      }),
+    [
+      activeMachineRecord,
+      activeProjectId,
+      activeWorkspace,
+      manifest.project.name,
+      validation,
+      workspaceState.locations,
+    ],
+  );
+
+  function registerProjectMachine(
+    projectId: string,
+    options?: {
+      readonly targetMachineId?: string | null;
+      readonly machineName?: string;
+    },
+  ) {
+    setWorkspaceState((prev) => {
+      if (options?.targetMachineId && prev.machines[options.targetMachineId]) {
+        const target = prev.machines[options.targetMachineId]!;
+        if (target.projectIds.includes(projectId)) return prev;
+        return {
+          ...prev,
+          machines: {
+            ...prev.machines,
+            [target.id]: {
+              ...target,
+              projectIds: [...target.projectIds, projectId],
+            },
+          },
+        };
+      }
+      if (findMachineByProjectId(projectId, prev.machines)) return prev;
+      const record = ensureMachineRecordForProject(projectId, prev, {
+        ...(options?.machineName ? { machineName: options.machineName } : {}),
+      });
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [record.id]: record,
+        },
+      };
+    });
+  }
+
+  function handleUpdateProfile(nextProfile: UserProfile) {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      session: {
+        ...prev.session,
+        profile: nextProfile,
+      },
+      // Keep single-user Owner metadata synced across owned workspaces
+      workspaces: prev.workspaces.map((ws) => ({
+        ...ws,
+        members: ws.members.map((m) =>
+          m.userId === nextProfile.userId
+            ? { ...m, fullName: nextProfile.fullName, email: nextProfile.email }
+            : m,
+        ),
+      })),
+    }));
+  }
+
+  function applyAuthenticatedOwner(nextSession: WorkspacePlatformState["session"]) {
+    setWorkspaceState((prev) => {
+      const profile = nextSession.profile;
+      if (!profile) return { ...prev, session: nextSession };
+      // Single-user Pre-Seed policy: bind workspaces cleanly to the active authenticated Owner (1/1 seat)
+      return {
+        ...prev,
+        session: nextSession,
+        workspaces: prev.workspaces.map((ws) => ({
+          ...ws,
+          members: [
+            {
+              userId: profile.userId,
+              fullName: profile.fullName,
+              email: profile.email,
+              role: "workspace_owner",
+              locationScopeId: null,
+            },
+          ],
+        })),
+      };
+    });
+    setAuthPreviewOpen(false);
+  }
+
+  function handleSignInGoogle(payload?: { readonly fullName?: string; readonly email?: string }) {
+    const googleSession = createGoogleAuthSession({
+      ...(payload?.fullName ? { fullName: payload.fullName } : {}),
+      ...(payload?.email ? { email: payload.email } : {}),
+      authOrigin: runtimeEnv.authOrigin,
+    });
+    applyAuthenticatedOwner(googleSession);
+  }
+
+  function handleSignUpEmail(payload: {
+    readonly fullName: string;
+    readonly email: string;
+    readonly password: string;
+    readonly roleTitle: string;
+  }): string | null {
+    const result = registerEmailAccount({
+      fullName: payload.fullName,
+      email: payload.email,
+      password: payload.password,
+      roleTitle: payload.roleTitle,
+      existingAccounts: workspaceState.registeredAccounts,
+      authOrigin: runtimeEnv.authOrigin,
+    });
+    if (!result.ok) return result.error;
+    setWorkspaceState((prev) => {
+      const profile = result.session.profile!;
+      return {
+        ...prev,
+        registeredAccounts: [...prev.registeredAccounts, result.account],
+        session: result.session,
+        workspaces: prev.workspaces.map((ws) => ({
+          ...ws,
+          members: [
+            {
+              userId: profile.userId,
+              fullName: profile.fullName,
+              email: profile.email,
+              role: "workspace_owner",
+              locationScopeId: null,
+            },
+          ],
+        })),
+      };
+    });
+    setAuthPreviewOpen(false);
+    return null;
+  }
+
+  function handleSignInEmail(payload: {
+    readonly email: string;
+    readonly password: string;
+  }): string | null {
+    const result = signInEmailAccount({
+      email: payload.email,
+      password: payload.password,
+      existingAccounts: workspaceState.registeredAccounts,
+      authOrigin: runtimeEnv.authOrigin,
+    });
+    if (!result.ok) return result.error;
+    applyAuthenticatedOwner(result.session);
+    return null;
+  }
+
+  function handleContinueLocal() {
+    applyAuthenticatedOwner(createLocalDeveloperSession());
+    setWorkspaceState((prev) => ({ ...prev, onboardingRequired: false }));
+    setOnboardingPreviewOpen(false);
+  }
+
+  function handleCompleteFirstRunOnboarding(payload: FirstRunOnboardingPayload) {
+    const bespokeProject = buildProjectFromV1Template(projects, {
+      projectName: payload.machineName,
+      template: "blank",
+      physicsEngine: "kinematic",
+    });
+    const owner = workspaceState.session.profile ?? createLocalDeveloperSession().profile!;
+    const bundle = createFirstRunSetupBundle({
+      workspaceName: payload.workspaceName,
+      dataRegion: payload.dataRegion,
+      locationName: payload.locationName,
+      locationDescription: payload.locationDescription,
+      machineName: payload.machineName,
+      primaryProjectId: bespokeProject.id,
+      owner,
+      existingMachines: workspaceState.machines,
+    });
+    setProjects((prev) => [bespokeProject, ...prev]);
+    setWorkspaceState((prev) => ({
+      ...prev,
+      onboardingRequired: false,
+      workspaces: [...prev.workspaces, bundle.workspace],
+      activeWorkspaceId: bundle.workspace.id,
+      locations: [...prev.locations, bundle.location],
+      fragments: [...prev.fragments, ...bundle.fragments],
+      machines: {
+        ...prev.machines,
+        [bundle.machine.id]: bundle.machine,
+      },
+    }));
+    setOnboardingPreviewOpen(false);
+    hydrateWorkspace(bespokeProject, "configurator");
+  }
+
+  function handleSkipOnboardingToLocal() {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      onboardingRequired: false,
+    }));
+    setOnboardingPreviewOpen(false);
+    setActiveView("projects");
+  }
+
+  function handleCreateWorkspace(input: CreateWorkspaceInput) {
+    const owner = workspaceState.session.profile ?? createLocalDeveloperSession().profile!;
+    const bundle = createCanonicalWorkspaceBundle({
+      name: input.name,
+      slug: input.slug,
+      dataRegion: input.dataRegion,
+      planTier: input.planTier,
+      locationTemplate: input.locationTemplate,
+      owner,
+    });
+    setWorkspaceState((prev) => ({
+      ...prev,
+      workspaces: [...prev.workspaces, bundle.workspace],
+      activeWorkspaceId: bundle.workspace.id,
+      locations: [...prev.locations, ...bundle.locations],
+      fragments: [...prev.fragments, ...bundle.fragments],
+    }));
+  }
+
+  function handleUpdateWorkspace(workspaceId: string, next: Workspace) {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? next : ws)),
+    }));
+  }
+
+  function handleDeleteWorkspace(workspaceId: string) {
+    setWorkspaceState((prev) => {
+      if (prev.workspaces.length <= 1) return prev;
+      const remaining = prev.workspaces.filter((ws) => ws.id !== workspaceId);
+      const nextActiveId =
+        prev.activeWorkspaceId === workspaceId ? remaining[0]!.id : prev.activeWorkspaceId;
+      const nextMachines: Record<string, (typeof prev.machines)[string]> = {};
+      for (const [id, m] of Object.entries(prev.machines)) {
+        if (m.workspaceId !== workspaceId) nextMachines[id] = m;
+      }
+      return {
+        ...prev,
+        workspaces: remaining,
+        activeWorkspaceId: nextActiveId,
+        locations: prev.locations.filter((l) => l.workspaceId !== workspaceId),
+        fragments: prev.fragments.filter((f) => f.workspaceId !== workspaceId),
+        machines: nextMachines,
+      };
+    });
+  }
+
+  function handleOpenWorkspaceSettings(tab: WorkspaceSettingsTab = "general") {
+    setSettingsTab(tab);
+    setActiveView("workspace-settings");
+  }
+
+  function handleCreateMachine(input: CreateMachineInput) {
+    const primaryProject = buildProjectFromV1Template(projects, {
+      projectName: input.machineName,
+      template: "blank",
+      physicsEngine: "kinematic",
+    });
+    setProjects((prev) => [primaryProject, ...prev]);
+    setWorkspaceState((prev) => {
+      const machine = createMachineRecord({
+        machineName: input.machineName,
+        workspaceId: input.workspaceId,
+        locationId: input.locationId,
+        archetype: "custom",
+        primaryProjectId: primaryProject.id,
+        existingMachines: prev.machines,
+      });
+      return {
+        ...prev,
+        activeWorkspaceId: input.workspaceId,
+        machines: {
+          ...prev.machines,
+          [machine.id]: machine,
+        },
+      };
+    });
+    hydrateWorkspace(primaryProject, "configurator");
+  }
+
+  function handleAddLocation(input: { readonly name: string; readonly description?: string }) {
+    setWorkspaceState((prev) => {
+      const cleanName = input.name.trim();
+      if (!cleanName) return prev;
+      const slug = slugifyName(cleanName);
+      const created: LocationNode = {
+        id: `${prev.activeWorkspaceId}-loc-${slug}-${Date.now().toString(36).slice(-3)}`,
+        workspaceId: prev.activeWorkspaceId,
+        parentId: null,
+        name: cleanName,
+        slug,
+        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
+        environment: "custom",
+        depth: 1,
+        maintenanceWindow: createDefaultMaintenanceWindow("custom"),
+      };
+      return {
+        ...prev,
+        locations: [...prev.locations, created],
+      };
+    });
+  }
+
+  function handleUpdateLocation(
+    locationId: string,
+    patch: { readonly name: string; readonly description?: string },
+  ) {
+    const cleanName = patch.name.trim();
+    if (!cleanName) return;
+    setWorkspaceState((prev) => ({
+      ...prev,
+      locations: prev.locations.map((loc) =>
+        loc.id === locationId
+          ? {
+              ...loc,
+              name: cleanName,
+              slug: slugifyName(cleanName),
+              ...(patch.description?.trim()
+                ? { description: patch.description.trim() }
+                : { description: undefined }),
+            }
+          : loc,
+      ),
+    }));
+  }
+
+  function handleDeleteLocation(locationId: string) {
+    setWorkspaceState((prev) => {
+      const target = prev.locations.find((l) => l.id === locationId);
+      if (!target) return prev;
+      const remainingWsLocations = prev.locations.filter(
+        (l) => l.workspaceId === target.workspaceId && l.id !== locationId && l.parentId === null,
+      );
+      if (remainingWsLocations.length === 0) return prev;
+      const fallbackLocId = remainingWsLocations[0]!.id;
+      const nextMachines: Record<string, (typeof prev.machines)[string]> = {};
+      for (const [id, m] of Object.entries(prev.machines)) {
+        nextMachines[id] =
+          m.locationId === locationId ? { ...m, locationId: fallbackLocId } : m;
+      }
+      return {
+        ...prev,
+        locations: prev.locations.filter((l) => l.id !== locationId),
+        machines: nextMachines,
+      };
+    });
+  }
+
+  function handleMoveMachineLocation(machineId: string, nextLocationId: string) {
+    setWorkspaceState((prev) => {
+      const current = prev.machines[machineId] ?? findMachineByProjectId(machineId, prev.machines);
+      if (!current) return prev;
+      const targetLoc = prev.locations.find((l) => l.id === nextLocationId);
+      const nextRollout: RolloutTag =
+        targetLoc?.environment === "production"
+          ? "stable"
+          : targetLoc?.environment === "staging"
+            ? "staging"
+            : current.rolloutTag;
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            locationId: nextLocationId,
+            rolloutTag: nextRollout,
+          },
+        },
+      };
+    });
+  }
+
+  function handleRenameMachine(machineId: string, nextName: string) {
+    const cleanName = nextName.trim();
+    if (!cleanName) return;
+    const targetMachine = workspaceState.machines[machineId];
+    setWorkspaceState((prev) => {
+      const current = prev.machines[machineId];
+      if (!current) return prev;
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            name: cleanName,
+            slug: slugifyName(cleanName),
+          },
+        },
+      };
+    });
+    if (!targetMachine) return;
+    setProjects((prev) =>
+      prev.map((proj) => {
+        if (proj.id !== targetMachine.projectId) return proj;
+        const parsed = validateRobotConfigYaml(proj.robotYaml);
+        const nextYaml = parsed.ok
+          ? patchRobotConfigYamlRoundTrip(proj.robotYaml, {
+              ...parsed.config,
+              robot: { ...parsed.config.robot, name: cleanName },
+            })
+          : proj.robotYaml;
+        return {
+          ...proj,
+          manifest: {
+            ...proj.manifest,
+            project: { ...proj.manifest.project, name: cleanName },
+          },
+          robotYaml: nextYaml,
+          updatedAt: new Date().toISOString(),
+        };
+      }),
+    );
+    if (targetMachine.projectId === activeProjectId) {
+      setManifest((prev) => ({
+        ...prev,
+        project: { ...prev.project, name: cleanName },
+      }));
+      if (validation.ok) {
+        applyConfigUpdate({
+          ...validation.config,
+          robot: { ...validation.config.robot, name: cleanName },
+        });
+      }
+    }
+  }
+
+  function handleDeleteMachine(machineId: string) {
+    const target = workspaceState.machines[machineId];
+    if (!target) return;
+    if (projects.length <= 1) return;
+    setProjects((prev) => {
+      if (prev.length <= 1) return prev;
+      const remaining = prev.filter((item) => item.id !== target.projectId);
+      if (target.projectId === activeProjectId && remaining[0]) {
+        hydrateWorkspace(remaining[0]);
+      }
+      return remaining;
+    });
+    setWorkspaceState((prev) => {
+      const nextMachines = { ...prev.machines };
+      delete nextMachines[machineId];
+      return {
+        ...prev,
+        machines: nextMachines,
+      };
+    });
+  }
+
+  function handleAddPart(part: MachinePart) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            parts: [...current.parts, part],
+          },
+        },
+      };
+    });
+  }
+
+  function handleUpdatePart(
+    partId: string,
+    patch: Partial<
+      Pick<
+        MachinePart,
+        "name" | "host" | "tickRateHz" | "heartbeatTimeoutMs" | "prefix" | "remoteMachineRef" | "accessMode"
+      >
+    >,
+  ) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            parts: current.parts.map((part) =>
+              part.id === partId ? { ...part, ...patch } : part,
+            ),
+          },
+        },
+      };
+    });
+  }
+
+  function handleRemovePart(partId: string) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      const remaining = current.parts.filter((p) => p.id !== partId || p.role === "main");
+      const nextActive =
+        current.activePartId === partId ? (remaining[0]?.id ?? "main-controller") : current.activePartId;
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            activePartId: nextActive,
+            parts: remaining,
+          },
+        },
+      };
+    });
+  }
+
+  function captureBuilderHistorySnapshot(): BuilderHistorySnapshot {
+    return {
+      robotYaml: workingRobotYaml,
+      graph,
+      folders: [...(activeMachineRecord.folders ?? [])],
+      componentFolders: { ...(activeMachineRecord.componentFolders ?? {}) },
+    };
+  }
+
+  function pushBuilderUndoSnapshot() {
+    const snap = captureBuilderHistorySnapshot();
+    setUndoStack((prev) => [...prev.slice(-39), snap]);
+    setRedoStack([]);
+  }
+
+  function restoreBuilderSnapshot(snapshot: BuilderHistorySnapshot) {
+    setWorkingRobotYaml(snapshot.robotYaml);
+    setGraph(snapshot.graph);
+    const parsed = validateRobotConfigYaml(snapshot.robotYaml);
+    if (parsed.ok) {
+      const reconciled = reconcileGraphFromComponents(
+        snapshot.graph,
+        layout.positions,
+        parsed.config.components,
+      );
+      setLayout({ schema_version: "1", positions: reconciled.positions });
+    }
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            folders: snapshot.folders,
+            componentFolders: snapshot.componentFolders,
+          },
+        },
+      };
+    });
+  }
+
+  function handleUndoBuilder() {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1]!;
+    const currentSnap = captureBuilderHistorySnapshot();
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-39), currentSnap]);
+    restoreBuilderSnapshot(previous);
+  }
+
+  function handleRedoBuilder() {
+    if (redoStack.length === 0) return;
+    const nextSnap = redoStack[redoStack.length - 1]!;
+    const currentSnap = captureBuilderHistorySnapshot();
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-39), currentSnap]);
+    restoreBuilderSnapshot(nextSnap);
+  }
+
+  function handleAddFolder(name: string) {
+    const clean = name.trim();
+    if (!clean) return;
+    pushBuilderUndoSnapshot();
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      const existing = current.folders ?? [];
+      const id = `folder-${slugifyName(clean)}-${Date.now().toString(36).slice(-3)}`;
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            folders: [...existing, { id, name: clean }],
+          },
+        },
+      };
+    });
+  }
+
+  function handleDeleteFolder(folderId: string) {
+    pushBuilderUndoSnapshot();
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      const nextFolders = (current.folders ?? []).filter((f) => f.id !== folderId);
+      const nextMap: Record<string, string> = {};
+      for (const [compId, assignedFolderId] of Object.entries(current.componentFolders ?? {})) {
+        if (assignedFolderId !== folderId) nextMap[compId] = assignedFolderId;
+      }
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            folders: nextFolders,
+            componentFolders: nextMap,
+          },
+        },
+      };
+    });
+  }
+
+  function handleAssignComponentFolder(componentId: string, folderId: string | null) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      const nextMap = { ...(current.componentFolders ?? {}) };
+      if (folderId) {
+        nextMap[componentId] = folderId;
+      } else {
+        delete nextMap[componentId];
+      }
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            componentFolders: nextMap,
+          },
+        },
+      };
+    });
+  }
+
+  function handleCreateFragment(fragment: FragmentDefinition) {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      fragments: [fragment, ...prev.fragments],
+    }));
+  }
+
+  function handleAttachFragmentToActivePart(attachment: FragmentAttachment) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            parts: current.parts.map((part) =>
+              part.id === current.activePartId
+                ? { ...part, fragmentAttachments: [...part.fragmentAttachments, attachment] }
+                : part,
+            ),
+          },
+        },
+      };
+    });
+  }
+
+  function handleToggleAttachmentDisabled(attachmentId: string) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            parts: current.parts.map((part) =>
+              part.id === current.activePartId
+                ? {
+                    ...part,
+                    fragmentAttachments: part.fragmentAttachments.map((att) =>
+                      att.id === attachmentId ? { ...att, disabled: !att.disabled } : att,
+                    ),
+                  }
+                : part,
+            ),
+          },
+        },
+      };
+    });
+  }
+
+  function handleRemoveAttachment(attachmentId: string) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            parts: current.parts.map((part) =>
+              part.id === current.activePartId
+                ? {
+                    ...part,
+                    fragmentAttachments: part.fragmentAttachments.filter(
+                      (att) => att.id !== attachmentId,
+                    ),
+                  }
+                : part,
+            ),
+          },
+        },
+      };
+    });
+  }
+
+  function updateActivePart(updater: (part: MachinePart) => MachinePart) {
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            parts: current.parts.map((part) =>
+              part.id === current.activePartId ? updater(part) : part,
+            ),
+          },
+        },
+      };
+    });
+  }
+
+  function handleAddPartService(service: PartServiceBlock) {
+    updateActivePart((part) => ({
+      ...part,
+      services: [...getPartServices(part), service],
+    }));
+  }
+
+  function handleTogglePartService(serviceId: string) {
+    updateActivePart((part) => ({
+      ...part,
+      services: getPartServices(part).map((s) =>
+        s.id === serviceId ? { ...s, enabled: !s.enabled } : s,
+      ),
+    }));
+  }
+
+  function handleRemovePartService(serviceId: string) {
+    updateActivePart((part) => ({
+      ...part,
+      services: getPartServices(part).filter((s) => s.id !== serviceId),
+    }));
+  }
+
+  function handleAddPartTrigger(trigger: PartTriggerBlock) {
+    updateActivePart((part) => ({
+      ...part,
+      triggers: [trigger, ...getPartTriggers(part)],
+    }));
+  }
+
+  function handleTogglePartTrigger(triggerId: string) {
+    updateActivePart((part) => ({
+      ...part,
+      triggers: getPartTriggers(part).map((t) =>
+        t.id === triggerId ? { ...t, enabled: !t.enabled } : t,
+      ),
+    }));
+  }
+
+  function handleRemovePartTrigger(triggerId: string) {
+    updateActivePart((part) => ({
+      ...part,
+      triggers: getPartTriggers(part).filter((t) => t.id !== triggerId),
+    }));
+  }
+
+  function handleAddPartJob(job: PartJobBlock) {
+    updateActivePart((part) => ({
+      ...part,
+      jobs: [job, ...getPartJobs(part)],
+    }));
+  }
+
+  function handleTogglePartJob(jobId: string) {
+    updateActivePart((part) => ({
+      ...part,
+      jobs: getPartJobs(part).map((j) => (j.id === jobId ? { ...j, enabled: !j.enabled } : j)),
+    }));
+  }
+
+  function handleRemovePartJob(jobId: string) {
+    updateActivePart((part) => ({
+      ...part,
+      jobs: getPartJobs(part).filter((j) => j.id !== jobId),
+    }));
+  }
+
+  function handleToggleFavoriteTemplate(templateId: string) {
+    setWorkspaceState((prev) => {
+      const current = prev.favoriteTemplateIds ?? [];
+      const exists = current.includes(templateId);
+      return {
+        ...prev,
+        favoriteTemplateIds: exists
+          ? current.filter((id) => id !== templateId)
+          : [...current, templateId],
+      };
+    });
+  }
+
+  function handleApplyRobotTemplate(template: RobotTemplateSpec) {
+    if (!validation.ok) return;
+    pushBuilderUndoSnapshot();
+    const installedComponents = template.components.map((comp) => ({
+      id: comp.suggestedId,
+      category: comp.category,
+      model: comp.model,
+      depends_on: [...comp.dependsOn],
+      settings: { ...comp.settings },
+    }));
+    applyConfigUpdate(
+      {
+        ...validation.config,
+        components: installedComponents,
+      },
+      true,
+    );
+
+    if ((template.services && template.services.length > 0) || (template.triggers && template.triggers.length > 0)) {
+      updateActivePart((part) => {
+        const curServices = getPartServices(part);
+        const curTriggers = getPartTriggers(part);
+        const newServices = (template.services ?? []).filter(
+          (s) => !curServices.some((existing) => existing.serviceType === s.serviceType),
+        );
+        const newTriggers = (template.triggers ?? []).filter(
+          (t) => !curTriggers.some((existing) => existing.id === t.id),
+        );
+        return {
+          ...part,
+          services: [...curServices, ...newServices],
+          triggers: [...newTriggers, ...curTriggers],
+        };
+      });
+    }
+
+    const recEnv = findEnvironmentTemplate(template.recommendedEnvTemplateId);
+    if (recEnv && !environmentsByProject[activeProjectId]) {
+      setSharedScene(recEnv.buildScene());
+    }
+  }
+
+  function handleApplyAssistedRecipe(recipe: AssistedSetupRecipe) {
+    if (validation.ok) {
+      const existingIds = new Set(validation.config.components.map((c) => c.id));
+      const addedComponents = [...validation.config.components];
+      for (const item of recipe.componentModels) {
+        const spec = BUILTIN_COMPONENT_CATALOG.find((c) => c.model === item.model);
+        if (!spec) continue;
+        let candidateId = item.suggestedId;
+        let suffix = 2;
+        while (existingIds.has(candidateId)) {
+          candidateId = `${item.suggestedId}_${suffix}`;
+          suffix += 1;
+        }
+        existingIds.add(candidateId);
+        addedComponents.push({
+          id: candidateId,
+          category: spec.category,
+          model: spec.model,
+          depends_on: [],
+          settings: { ...spec.defaultSettings },
+        });
+      }
+      applyConfigUpdate(
+        {
+          ...validation.config,
+          components: addedComponents,
+        },
+        true,
+      );
+    }
+
+    updateActivePart((part) => {
+      const curServices = getPartServices(part);
+      const curModules = getPartModules(part);
+      const curTriggers = getPartTriggers(part);
+      const curJobs = getPartJobs(part);
+
+      const newServices = recipe.services.filter(
+        (s) => !curServices.some((existing) => existing.serviceType === s.serviceType),
+      );
+      const newModules = recipe.modules.filter(
+        (m) => !curModules.some((existing) => existing.packageName === m.packageName),
+      );
+      const newTriggers = recipe.triggers.filter(
+        (t) => !curTriggers.some((existing) => existing.id === t.id),
+      );
+      const newJobs = recipe.jobs.filter(
+        (j) => !curJobs.some((existing) => existing.id === j.id),
+      );
+
+      return {
+        ...part,
+        services: [...curServices, ...newServices],
+        modules: [...curModules, ...newModules],
+        triggers: [...newTriggers, ...curTriggers],
+        jobs: [...newJobs, ...curJobs],
+      };
+    });
+  }
+
+  function handleVerifyRevisionInSim(fragmentId: string, revision: string) {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      fragments: prev.fragments.map((frag) =>
+        frag.id === fragmentId
+          ? {
+              ...frag,
+              revisions: frag.revisions.map((rev) =>
+                rev.revision === revision
+                  ? { ...rev, preflightPassed: true, simVerified: true }
+                  : rev,
+              ),
+            }
+          : frag,
+      ),
+    }));
+  }
+
+  function handlePromoteFragment(
+    fragmentId: string,
+    targetTag: RolloutTag,
+    targetRevision: string,
+  ): RolloutAuditEntry {
+    const frag = workspaceState.fragments.find((f) => f.id === fragmentId);
+    const actor = workspaceState.session.profile?.fullName ?? "Workspace Owner";
+    if (!frag) {
+      return {
+        id: `audit-err-${Date.now().toString(36)}`,
+        timestamp: new Date().toISOString(),
+        actor,
+        fragmentRef: fragmentId,
+        fromTag: null,
+        toTag: targetTag,
+        revision: targetRevision,
+        affectedMachineIds: [],
+        status: "blocked_preflight",
+        reason: "Fragment not found",
+      };
+    }
+    const result = promoteFragmentTag({
+      fragment: frag,
+      targetTag,
+      targetRevision,
+      actor,
+      machines: workspaceState.machines,
+      requirePreflight: true,
+    });
+    setWorkspaceState((prev) => ({
+      ...prev,
+      fragments: result.ok
+        ? prev.fragments.map((f) => (f.id === fragmentId ? result.fragment : f))
+        : prev.fragments,
+      rolloutAudit: [result.auditEntry, ...prev.rolloutAudit].slice(0, 50),
+    }));
+    return result.auditEntry;
+  }
+
+  function handleUpdateMaintenanceWindow(locationId: string, next: MaintenanceWindow) {
+    setWorkspaceState((prev) => ({
+      ...prev,
+      locations: prev.locations.map((loc) =>
+        loc.id === locationId ? { ...loc, maintenanceWindow: next } : loc,
+      ),
+    }));
+  }
+
+  function hydrateWorkspace(project: StoredStudioProject, nextView?: StudioViewId) {
+    const parsedGraph = parseRobotGraphYaml(project.graphYaml);
+    setActiveProjectId(project.id);
+    setManifest(project.manifest);
+    setSavedRobotYaml(project.robotYaml);
+    setWorkingRobotYaml(project.robotYaml);
+    setGraph(parsedGraph);
+    setSavedGraphYaml(serializeRobotGraphYaml(parsedGraph));
+    setLayout(project.layout);
+    const parsed = validateRobotConfigYaml(project.robotYaml);
+    setWorkflow(createStarterWorkflow(parsed.ok ? parsed.config : null));
+    setSelectedNodeId(null);
+    setMotionHandoff(null);
+    setUndoStack([]);
+    setRedoStack([]);
+    setActiveProfile(project.manifest.workspace.default_profile);
+    if (nextView !== undefined) {
+      setActiveView(nextView);
+    }
+  }
+
+  function handleOpenProject(
+    projectId: string,
+    targetView: "configurator" | "builder" | "kinematics" | "simulation" = "configurator",
+  ) {
+    const found = projects.find((item) => item.id === projectId);
+    if (!found) return;
+    registerProjectMachine(found.id);
+    hydrateWorkspace(found, targetView);
+  }
 
   function loadTemplate(template: StarterTemplate) {
-    const next = createStarterProjectSnapshot(
-      template,
-      `hiyelx-${template}`,
-      `HIYELX ${template}`,
+    const created = buildProjectFromStarter(projects, template);
+    setProjects((prev) => [created, ...prev]);
+    registerProjectMachine(created.id);
+    hydrateWorkspace(created, "configurator");
+  }
+
+  function handleDuplicateProject(projectId: string) {
+    const source = projects.find((item) => item.id === projectId);
+    if (!source) return;
+    const copyId = makeUniqueProjectId(`${source.id}-copy`, projects);
+    const copyName = `${source.manifest.project.name} Copy`;
+    const copy: StoredStudioProject = {
+      ...source,
+      id: copyId,
+      manifest: {
+        ...source.manifest,
+        project: {
+          ...source.manifest.project,
+          id: copyId,
+          name: copyName,
+        },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    const parentMachine = findMachineByProjectId(projectId, workspaceState.machines);
+    setProjects((prev) => [copy, ...prev]);
+    registerProjectMachine(copyId, {
+      machineName: copyName,
+    });
+    if (parentMachine) {
+      setWorkspaceState((prev) => {
+        const createdMachine = findMachineByProjectId(copyId, prev.machines);
+        if (!createdMachine) return prev;
+        return {
+          ...prev,
+          machines: {
+            ...prev.machines,
+            [createdMachine.id]: {
+              ...createdMachine,
+              locationId: parentMachine.locationId,
+            },
+          },
+        };
+      });
+    }
+  }
+
+  function handleImportYaml(name: string, yamlText: string) {
+    const base = createStarterProjectSnapshot(
+      "blank-robot",
+      makeUniqueProjectId(name, projects),
+      name,
     );
-    setManifest(next.manifest);
-    setSavedRobotYaml(next.robotYaml);
-    setWorkingRobotYaml(next.robotYaml);
-    setGraph(parseRobotGraphYaml(next.graphYaml));
-    setLayout(next.layout);
-    const parsed = validateRobotConfigYaml(next.robotYaml);
-    setWorkflow(createStarterWorkflow(parsed.ok ? parsed.config : null));
-    setSelectedNodeId(null);
-    setActiveProfile(next.manifest.workspace.default_profile);
+    const parsed = validateRobotConfigYaml(yamlText);
+    let nextGraphYaml = base.graphYaml;
+    let nextLayout = base.layout;
+    let nextManifest = base.manifest;
+    if (parsed.ok) {
+      const reconciled = reconcileGraphFromComponents(
+        parseRobotGraphYaml(base.graphYaml),
+        base.layout.positions,
+        parsed.config.components,
+      );
+      nextGraphYaml = serializeRobotGraphYaml(reconciled.graph);
+      nextLayout = { schema_version: "1", positions: reconciled.positions };
+      nextManifest = {
+        ...base.manifest,
+        project: {
+          ...base.manifest.project,
+          name: parsed.config.robot.name || name,
+        },
+      };
+    }
+    const imported: StoredStudioProject = {
+      id: nextManifest.project.id,
+      manifest: nextManifest,
+      robotYaml: yamlText,
+      graphYaml: nextGraphYaml,
+      layout: nextLayout,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [imported, ...prev]);
+    registerProjectMachine(imported.id);
+    hydrateWorkspace(imported, "config");
   }
 
-  function handleCreateFromWizard(selection: ProjectWizardSelection) {
-    const next = createV1ProjectSnapshot(selection);
-    setManifest(next.manifest);
-    setSavedRobotYaml(next.robotYaml);
-    setWorkingRobotYaml(next.robotYaml);
-    setGraph(parseRobotGraphYaml(next.graphYaml));
-    setLayout(next.layout);
-    const parsed = validateRobotConfigYaml(next.robotYaml);
-    setWorkflow(createStarterWorkflow(parsed.ok ? parsed.config : null));
-    setSelectedNodeId(null);
-    setActiveProfile(next.manifest.workspace.default_profile);
-    setActiveView("builder");
+  function handleExportYaml(project: StoredStudioProject) {
+    if (typeof window === "undefined" || typeof URL.createObjectURL !== "function") return;
+    const blob = new Blob([project.robotYaml], { type: "text/yaml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${project.id}.hiyelx.yaml`;
+    link.click();
+    URL.revokeObjectURL(url);
   }
 
-  function applyConfigUpdate(nextConfig: RobotConfig) {
+  /**
+   * Viam-style live bidirectional YAML handler:
+   * - Never overwrites user text on syntax/schema errors (fail-closed).
+   * - Whenever YAML parses cleanly, reconciles visual Robot Builder nodes,
+   *   `depends_on` edges, Data Flow endpoints, and Project title immediately.
+   */
+  function handleYamlChange(nextYaml: string) {
+    setWorkingRobotYaml(nextYaml);
+    const parsed = validateRobotConfigYaml(nextYaml);
+    if (!parsed.ok) return;
+
+    const reconciled = reconcileGraphFromComponents(
+      graph,
+      layout.positions,
+      parsed.config.components,
+    );
+    setGraph(reconciled.graph);
+    setLayout({ schema_version: "1", positions: reconciled.positions });
+    if (
+      selectedNodeId !== null &&
+      !reconciled.graph.nodes.some((node) => node.id === selectedNodeId)
+    ) {
+      setSelectedNodeId(null);
+    }
+    if (parsed.config.robot.name !== manifest.project.name) {
+      setManifest((prev) => ({
+        ...prev,
+        project: {
+          ...prev.project,
+          name: parsed.config.robot.name,
+        },
+      }));
+    }
+  }
+
+  function applyConfigUpdate(nextConfig: RobotConfig, syncGraph = false) {
     const nextYaml = patchRobotConfigYamlRoundTrip(workingRobotYaml, nextConfig);
     setWorkingRobotYaml(nextYaml);
+    if (syncGraph) {
+      const reconciled = reconcileGraphFromComponents(
+        graph,
+        layout.positions,
+        nextConfig.components,
+      );
+      setGraph(reconciled.graph);
+      setLayout({ schema_version: "1", positions: reconciled.positions });
+    }
+    if (nextConfig.robot.name !== manifest.project.name) {
+      setManifest((prev) => ({
+        ...prev,
+        project: {
+          ...prev.project,
+          name: nextConfig.robot.name,
+        },
+      }));
+    }
   }
 
-  function handleAddComponent(spec: BuiltInModelSpec) {
+  function handleAddComponent(
+    spec: BuiltInModelSpec,
+    options?: {
+      readonly customId?: string;
+      readonly dependsOn?: readonly string[];
+      readonly initialSettings?: Record<string, unknown>;
+      readonly folderId?: string | null;
+    },
+  ) {
     if (!validation.ok) return;
+    pushBuilderUndoSnapshot();
     const baseName = spec.model.replaceAll(".", "_");
-    let suffix = 1;
-    let candidateId = `${baseName}_${suffix}`;
     const existingIds = new Set([
       ...graph.nodes.map((n) => n.id),
       ...validation.config.components.map((c) => c.id),
     ]);
-    while (existingIds.has(candidateId)) {
-      suffix += 1;
+
+    let candidateId: string;
+    if (options?.customId && options.customId.trim().length > 0) {
+      const clean = options.customId.trim();
+      candidateId = clean;
+      let suffix = 2;
+      while (existingIds.has(candidateId)) {
+        candidateId = `${clean}_${suffix}`;
+        suffix += 1;
+      }
+    } else {
+      let suffix = 1;
       candidateId = `${baseName}_${suffix}`;
+      while (existingIds.has(candidateId)) {
+        suffix += 1;
+        candidateId = `${baseName}_${suffix}`;
+      }
     }
+
+    const validDeps = (options?.dependsOn ?? []).filter(
+      (dep) => dep !== candidateId && existingIds.has(dep),
+    );
+
+    const nextEdges = [
+      ...graph.edges,
+      ...validDeps.map((dep) => ({
+        id: `dep-${dep}-${candidateId}`,
+        source: dep,
+        target: candidateId,
+        kind: "dependency" as const,
+      })),
+    ];
 
     const nextGraph: RobotGraphDocument = {
       ...graph,
@@ -212,22 +1631,30 @@ function StudioWorkbench() {
         {
           id: candidateId,
           kind: nodeKindForCategory(spec.category),
-          label: `${spec.label} ${suffix}`,
+          label: options?.customId ? candidateId : `${spec.label} (${candidateId})`,
           component_id: candidateId,
           category: spec.category,
           model: spec.model,
         },
       ],
+      edges: nextEdges,
     };
     setGraph(nextGraph);
     setLayout({
       ...layout,
       positions: {
         ...layout.positions,
-        [candidateId]: { x: 120 + nextGraph.nodes.length * 40, y: 240 },
+        [candidateId]: {
+          x: 80 + ((nextGraph.nodes.length - 1) % 3) * 300,
+          y: 90 + Math.floor((nextGraph.nodes.length - 1) / 3) * 190,
+        },
       },
     });
     setSelectedNodeId(candidateId);
+
+    if (options?.folderId) {
+      handleAssignComponentFolder(candidateId, options.folderId);
+    }
 
     applyConfigUpdate({
       ...validation.config,
@@ -237,86 +1664,147 @@ function StudioWorkbench() {
           id: candidateId,
           category: spec.category,
           model: spec.model,
-          depends_on: [],
-          settings: { ...spec.defaultSettings },
+          depends_on: validDeps,
+          settings: { ...(options?.initialSettings ?? spec.defaultSettings) },
         },
       ],
     });
   }
 
-  function handleAddFromManifest(manifestItem: ComponentManifest) {
-    handleAddComponent({
-      model: manifestItem.model,
-      label: manifestItem.name,
-      category: manifestItem.category,
-      defaultSettings: manifestItem.configuration.defaults,
-      capabilities: manifestItem.capabilities,
+  function handleAddComponentFromModal(payload: AddComponentModalPayload) {
+    handleAddComponent(payload.spec, {
+      customId: payload.customId,
+      dependsOn: payload.dependsOn,
+      initialSettings: payload.initialSettings,
+      folderId: payload.folderId,
     });
-    setActiveView("builder");
   }
 
-  function handleDeleteSelectedNode() {
-    if (!selectedNodeId || !validation.ok) return;
-    const targetNode = graph.nodes.find((n) => n.id === selectedNodeId);
-    const nextGraph: RobotGraphDocument = {
-      ...graph,
-      nodes: graph.nodes.filter((n) => n.id !== selectedNodeId),
-      edges: graph.edges.filter((e) => e.source !== selectedNodeId && e.target !== selectedNodeId),
+  function handleUpdateComponentSettings(
+    componentId: string,
+    nextSettings: Record<string, unknown>,
+  ) {
+    if (!validation.ok) return;
+    pushBuilderUndoSnapshot();
+    applyConfigUpdate({
+      ...validation.config,
+      components: validation.config.components.map((comp) =>
+        comp.id === componentId ? { ...comp, settings: { ...nextSettings } } : comp,
+      ),
+    });
+  }
+
+  function handleToggleComponentDependency(componentId: string, dependencyId: string) {
+    if (!validation.ok || componentId === dependencyId) return;
+    const targetComp = validation.config.components.find((c) => c.id === componentId);
+    if (!targetComp) return;
+    const exists = targetComp.depends_on.includes(dependencyId);
+    const nextDeps = exists
+      ? targetComp.depends_on.filter((dep) => dep !== dependencyId)
+      : [...targetComp.depends_on, dependencyId];
+
+    const nextConfig: RobotConfig = {
+      ...validation.config,
+      components: validation.config.components.map((comp) =>
+        comp.id === componentId ? { ...comp, depends_on: nextDeps } : comp,
+      ),
     };
-    setGraph(nextGraph);
-    setSelectedNodeId(null);
+    // Guard against introducing a dependency cycle.
+    const nextYaml = patchRobotConfigYamlRoundTrip(workingRobotYaml, nextConfig);
+    const rechecked = validateRobotConfigYaml(nextYaml);
+    if (!rechecked.ok) return;
 
-    if (targetNode?.component_id) {
-      const removedId = targetNode.component_id;
-      applyConfigUpdate({
-        ...validation.config,
-        components: validation.config.components
-          .filter((c) => c.id !== removedId)
-          .map((c) => ({
-            ...c,
-            depends_on: c.depends_on.filter((dep) => dep !== removedId),
-          })),
-      });
-    }
+    pushBuilderUndoSnapshot();
+    setWorkingRobotYaml(nextYaml);
+    const reconciled = reconcileGraphFromComponents(
+      graph,
+      layout.positions,
+      rechecked.config.components,
+    );
+    setGraph(reconciled.graph);
+    setLayout({ schema_version: "1", positions: reconciled.positions });
   }
 
-  function handleConnectEdge(source: string, target: string, kind: StudioEdgeKind) {
+  function handleRemoveComponent(componentId: string) {
+    if (!validation.ok) return;
+    pushBuilderUndoSnapshot();
+    const nextConfig: RobotConfig = {
+      ...validation.config,
+      components: validation.config.components
+        .filter((c) => c.id !== componentId)
+        .map((c) => ({
+          ...c,
+          depends_on: c.depends_on.filter((dep) => dep !== componentId),
+        })),
+    };
+    if (selectedNodeId === componentId) {
+      setSelectedNodeId(null);
+    }
+    handleAssignComponentFolder(componentId, null);
+    applyConfigUpdate(nextConfig, true);
+  }
+
+  function syncDependsOnFromGraph(nextGraph: RobotGraphDocument) {
+    if (!validation.ok) return;
+    const nextDag = validateDependencyDag(nextGraph);
+    if (!nextDag.ok) return;
+    const projected = projectDependsOn(nextGraph);
+    applyConfigUpdate({
+      ...validation.config,
+      components: validation.config.components.map((comp) => ({
+        ...comp,
+        depends_on: projected[comp.id] ?? comp.depends_on,
+      })),
+    });
+  }
+
+  function handleConnectEdge(
+    source: string,
+    target: string,
+    kind: StudioEdgeKind,
+    topic?: string,
+  ) {
     if (kind === "dependency" && source === target) return;
-    const edgeId = `${kind}-${source}-${target}-${graph.edges.length + 1}`;
+    pushBuilderUndoSnapshot();
+    const edgeId = `${kind}-${source}-${target}-${Date.now().toString(36)}-${graph.edges.length + 1}`;
     const nextGraph: RobotGraphDocument = {
       ...graph,
-      edges: [...graph.edges, { id: edgeId, source, target, kind }],
+      edges: [
+        ...graph.edges,
+        { id: edgeId, source, target, kind, ...(topic ? { topic } : {}) },
+      ],
     };
     setGraph(nextGraph);
-
-    if (kind === "dependency" && validation.ok) {
-      const nextDag = validateDependencyDag(nextGraph);
-      if (nextDag.ok) {
-        const projected = projectDependsOn(nextGraph);
-        applyConfigUpdate({
-          ...validation.config,
-          components: validation.config.components.map((comp) => ({
-            ...comp,
-            depends_on: projected[comp.id] ?? comp.depends_on,
-          })),
-        });
-      }
+    if (kind === "dependency") {
+      syncDependsOnFromGraph(nextGraph);
     }
   }
 
-  async function handleAutoLayout() {
-    const nextPositions = await computeAutoLayout(graph);
-    setLayout({ schema_version: "1", positions: nextPositions });
+  function handleRemoveEdge(edgeId: string) {
+    pushBuilderUndoSnapshot();
+    const removed = graph.edges.find((e) => e.id === edgeId);
+    const nextGraph: RobotGraphDocument = {
+      ...graph,
+      edges: graph.edges.filter((edge) => edge.id !== edgeId),
+    };
+    setGraph(nextGraph);
+    if (removed?.kind === "dependency") {
+      syncDependsOnFromGraph(nextGraph);
+    }
   }
 
   function handleUpdateRobotMetadata(patch: {
     name?: string;
+    backend?: BackendMode;
+    physics_engine?: PhysicsEngine;
     tick_rate_hz?: number;
     log_level?: string;
   }) {
     if (!validation.ok) return;
     applyConfigUpdate({
       ...validation.config,
+      ...(patch.backend !== undefined ? { backend: patch.backend } : {}),
+      ...(patch.physics_engine !== undefined ? { physics_engine: patch.physics_engine } : {}),
       robot: {
         ...validation.config.robot,
         ...(patch.name !== undefined ? { name: patch.name } : {}),
@@ -332,6 +1820,27 @@ function StudioWorkbench() {
   function handleSave() {
     if (!canSave) return;
     setSavedRobotYaml(workingRobotYaml);
+    const updatedGraphYaml = serializeRobotGraphYaml(graph);
+    setSavedGraphYaml(updatedGraphYaml);
+    setSavedConfigRevision((prev) => prev + 1);
+    setMotionHandoff(null);
+    if (validation.ok) {
+      setWorkflow(createStarterWorkflow(validation.config));
+    }
+    setProjects((prev) =>
+      prev.map((item) =>
+        item.id === activeProjectId
+          ? {
+              ...item,
+              manifest,
+              robotYaml: workingRobotYaml,
+              graphYaml: updatedGraphYaml,
+              layout,
+              updatedAt: new Date().toISOString(),
+            }
+          : item,
+      ),
+    );
   }
 
   function handleInjectDiagnosticSample(withFault: boolean) {
@@ -523,26 +2032,6 @@ function StudioWorkbench() {
     setStreamStatus("disconnected");
   }
 
-  function handleAddFlowEdge(
-    source: string,
-    target: string,
-    kind: "data" | "command" | "feedback",
-    topic: string,
-  ) {
-    const edgeId = `${kind}-${source}-${target}-${graph.edges.length + 1}`;
-    setGraph({
-      ...graph,
-      edges: [...graph.edges, { id: edgeId, source, target, kind, topic }],
-    });
-  }
-
-  function handleRemoveFlowEdge(edgeId: string) {
-    setGraph({
-      ...graph,
-      edges: graph.edges.filter((edge) => edge.id !== edgeId),
-    });
-  }
-
   function handleClearTelemetry() {
     telemetryBufferRef.current.clear();
     gapDetectorRef.current.reset();
@@ -555,350 +2044,636 @@ function StudioWorkbench() {
 
   const commands: readonly PaletteCommand[] = [
     {
-      id: "view-builder",
-      label: "Switch to Robot Builder (M03)",
+      id: "view-projects",
+      label: "Go to Workspace & Fleet Console",
       group: "Navigation",
+      onRun: () => setActiveView("projects"),
+    },
+    {
+      id: "view-fragments",
+      label: "Open Fleet Fragments Library",
+      group: "Workspace",
+      onRun: () => setActiveView("fragments"),
+    },
+    {
+      id: "view-deploy",
+      label: "Open Canary Deployments & Zero-Touch Provisioning",
+      group: "Workspace",
+      onRun: () => setActiveView("deploy"),
+    },
+    {
+      id: "view-workspace-settings",
+      label: "Open Workspace Settings (General · Billing · Members · Workspaces)",
+      group: "Workspace",
+      onRun: () => handleOpenWorkspaceSettings("general"),
+    },
+    {
+      id: "new-machine",
+      label: "Create New Machine in Location (Team)",
+      group: "Workspace",
+      onRun: () => setNewMachineModalOpen(true),
+    },
+    {
+      id: "create-workspace",
+      label: "Create New HIYELX Workspace",
+      group: "Workspace",
+      onRun: () => setCreateWorkspaceOpen(true),
+    },
+    {
+      id: "open-profile",
+      label: "Open Engineer Profile & API Keys",
+      group: "Account",
+      onRun: () => setProfileDrawerOpen(true),
+    },
+    {
+      id: "preview-auth",
+      label: "Preview auth.hiyelx.com Sign-In Gate",
+      group: "Account",
+      onRun: () => setAuthPreviewOpen(true),
+    },
+    {
+      id: "view-configurator",
+      label: "Machine Configuration · Connection Flowchart",
+      group: "Configure",
+      onRun: () => setActiveView("configurator"),
+    },
+    {
+      id: "view-builder",
+      label: "Machine Configuration · Robot Builder",
+      group: "Configure",
       onRun: () => setActiveView("builder"),
     },
     {
+      id: "view-config",
+      label: "Machine Configuration · Code (YAML / JSON / SDK)",
+      group: "Configure",
+      onRun: () => setActiveView("config"),
+    },
+    {
       id: "view-kinematics",
-      label: "Switch to Kinematics & Motion Lab (v1.0)",
+      label: "Switch to Kinematics & Motion Lab (Motion)",
       group: "Navigation",
       onRun: () => setActiveView("kinematics"),
     },
     {
       id: "view-simulation",
-      label: "Switch to Live 3D Simulation & Fault Stage (v1.0)",
+      label: "Switch to Live 3D Simulation Stage (Simulate)",
       group: "Navigation",
       onRun: () => setActiveView("simulation"),
     },
     {
       id: "view-replay",
-      label: "Switch to History Replay Player (v1.0)",
-      group: "Runtime Operations",
+      label: "Switch to History Replay Player (Observe)",
+      group: "Observe",
       onRun: () => setActiveView("replay"),
     },
     {
-      id: "view-data-flow",
-      label: "Switch to Connection & Data Flow Designer (M06)",
-      group: "Navigation",
-      onRun: () => setActiveView("data-flow"),
-    },
-    {
-      id: "view-explorer",
-      label: "Switch to Component & Driver Explorer (M04)",
-      group: "Navigation",
-      onRun: () => setActiveView("explorer"),
-    },
-    {
-      id: "view-applications",
-      label: "Switch to Application Studio (M07)",
-      group: "Development",
-      onRun: () => setActiveView("applications"),
-    },
-    {
-      id: "view-dev-env",
-      label: "Switch to Developer Environment (M08)",
-      group: "Development",
-      onRun: () => setActiveView("dev-env"),
-    },
-    {
-      id: "view-config",
-      label: "Switch to Configuration Editor (M05)",
-      group: "Navigation",
-      onRun: () => setActiveView("config"),
-    },
-    {
-      id: "view-diff",
-      label: "Inspect Configuration Diff",
-      group: "Navigation",
-      onRun: () => setActiveView("diff"),
-    },
-    {
       id: "view-monitor",
-      label: "Switch to Live Telemetry Monitor (M10)",
-      group: "Runtime Operations",
+      label: "Switch to Live Telemetry Monitor",
+      group: "Observe",
       onRun: () => setActiveView("monitor"),
     },
     {
       id: "view-diagnostics",
-      label: "Switch to Diagnostics & Fault Explorer (M11)",
-      group: "Runtime Operations",
+      label: "Switch to Diagnostics & Fault Explorer",
+      group: "Observe",
       onRun: () => setActiveView("diagnostics"),
     },
     {
-      id: "auto-layout",
-      label: "Run ELK Auto-Layout on Robot Graph",
-      group: "Robot Builder",
-      onRun: () => {
-        void handleAutoLayout();
-      },
+      id: "view-applications",
+      label: "Switch to Application Studio",
+      group: "Observe",
+      onRun: () => setActiveView("applications"),
     },
     {
-      id: "project-wizard",
-      label: "Open 3-Step Project Creation Wizard",
-      group: "Project",
-      onRun: () => setWizardOpen(true),
-    },
-    {
-      id: "template-rover",
-      label: "Load Template: canonical-mock-rover",
-      group: "Project",
-      onRun: () => loadTemplate("canonical-mock-rover"),
-    },
-    {
-      id: "template-motor",
-      label: "Load Template: single-sim-motor",
-      group: "Project",
-      onRun: () => loadTemplate("single-sim-motor"),
+      id: "view-dev-env",
+      label: "Switch to Developer Environment",
+      group: "Observe",
+      onRun: () => setActiveView("dev-env"),
     },
   ];
 
-  const navItems: readonly { id: StudioViewId; label: string; icon: typeof Network }[] = [
-    { id: "builder", label: "Robot Builder", icon: Network },
-    { id: "kinematics", label: "Kinematics", icon: Compass },
-    { id: "simulation", label: "Sim Stage", icon: Box },
-    { id: "replay", label: "Replay", icon: History },
-    { id: "data-flow", label: "Data Flow", icon: Waves },
-    { id: "explorer", label: "Components", icon: Package },
-    { id: "config", label: "Config & YAML", icon: Code2 },
-    { id: "diff", label: "Diff", icon: GitCompare },
-    { id: "applications", label: "Applications", icon: PlaySquare },
-    { id: "dev-env", label: "DevEnv", icon: Terminal },
-    { id: "monitor", label: "Monitor", icon: Activity },
-    { id: "diagnostics", label: "Diagnostics", icon: Stethoscope },
-  ];
+  if (authPreviewOpen || !workspaceState.session.authenticated) {
+    return (
+      <AuthGateView
+        runtimeEnv={runtimeEnv}
+        onSignInGoogle={handleSignInGoogle}
+        onSignUpEmail={handleSignUpEmail}
+        onSignInEmail={handleSignInEmail}
+        onContinueLocal={handleContinueLocal}
+      />
+    );
+  }
+
+  if (onboardingPreviewOpen || workspaceState.onboardingRequired) {
+    return (
+      <FirstRunOnboardingView
+        profile={workspaceState.session.profile}
+        onCompleteOnboarding={handleCompleteFirstRunOnboarding}
+        onSkipToLocalWorkspace={handleSkipOnboardingToLocal}
+      />
+    );
+  }
+
+  const userProfile = workspaceState.session.profile;
 
   return (
-    <div className="flex h-screen flex-col bg-slate-950 text-slate-100">
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900 px-4">
-        <div className="flex items-center gap-4">
-          <span className="font-mono text-sm font-bold tracking-wide text-cyan-400">
-            HIYELX STUDIO <span className="font-normal text-slate-400">P4 · RDE</span>
-          </span>
-          <nav aria-label="Studio views" className="flex items-center gap-1">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeView === item.id;
+    <div className="flex h-screen flex-col bg-[#f6f8fb] text-slate-900">
+      {/* Ultra-Clean Pure Light Web Console Header (52px) */}
+      <header className="flex h-13 shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur-xl">
+        {/* Left: Brand + Workspace / Machine Breadcrumb */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setActiveView("projects")}
+            className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-slate-100"
+            title="HIYELX Studio Fleet Console"
+          >
+            <HiyelxLogoMark size={24} />
+            <span className="text-xs font-semibold tracking-[0.04em] text-slate-900">
+              HIYELX Studio
+            </span>
+          </button>
+
+          {inFleetConsole ? (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-300">/</span>
+              <span className="max-w-[170px] truncate text-xs font-semibold text-slate-800">
+                {activeWorkspace.name}
+              </span>
+              {!inHub && (
+                <button
+                  type="button"
+                  onClick={() => setActiveView("projects")}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+                >
+                  <ChevronLeft className="h-3 w-3" aria-hidden="true" />
+                  Fleet
+                </button>
+              )}
+              <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[10.5px] text-slate-500 sm:inline-flex">
+                {connectedOrigin
+                  ? connectedOrigin.replace("http://", "")
+                  : runtimeEnv.mode === "cloud"
+                    ? "app.hiyelx.com"
+                    : "Local · 127.0.0.1"}
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className="text-slate-300">/</span>
+              <span className="hidden max-w-[140px] truncate font-mono text-[10.5px] text-slate-400 xl:inline">
+                {activeLocationBreadcrumb}
+              </span>
+              <span className="hidden text-slate-300 xl:inline">/</span>
+              <span className="max-w-[200px] truncate text-xs font-semibold text-slate-900">
+                {activeMachineRecord.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveView("projects")}
+                className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <ChevronLeft className="h-3 w-3" aria-hidden="true" />
+                Fleet
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Center: 4 Pure Primary Workspaces (Shown Only Inside a Machine) */}
+        {!inFleetConsole && (
+          <nav
+            aria-label="Primary studio sections"
+            className="flex items-center gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-1"
+          >
+            {(
+              [
+                { id: "configure" as const, label: "Configure", target: "configurator" as const, icon: Sliders },
+                { id: "motion" as const, label: "Motion", target: "kinematics" as const, icon: Compass },
+                { id: "simulate" as const, label: "Simulate", target: "simulation" as const, icon: Box },
+                { id: "observe" as const, label: "Observe", target: "replay" as const, icon: Activity },
+              ] as const
+            ).map((sec) => {
+              const Icon = sec.icon;
+              const active = activeSection === sec.id;
               return (
                 <button
-                  key={item.id}
+                  key={sec.id}
                   type="button"
                   aria-current={active ? "page" : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                  onClick={() => setActiveView(sec.target)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition ${
                     active
-                      ? "bg-slate-800 text-cyan-300"
-                      : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                      ? "bg-white text-slate-900 shadow-2xs"
+                      : "text-slate-500 hover:text-slate-900"
                   }`}
-                  onClick={() => setActiveView(item.id)}
                 >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  {item.label}
+                  <Icon
+                    className={`h-3.5 w-3.5 ${active ? "text-blue-600" : "text-slate-400"}`}
+                    aria-hidden="true"
+                  />
+                  {sec.label}
+                  {sec.id === "simulate" && motionHandoff !== null && (
+                    <span
+                      title="50 Hz Motion Plan Loaded"
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
-        </div>
+        )}
 
+        {/* Right: Minimal Status + Save + Commands + User Profile */}
         <div className="flex items-center gap-2">
-          <StatusBadge tone={validation.ok && dagValidation.ok ? "success" : "error"}>
-            {validation.ok && dagValidation.ok ? "Config valid" : "Validation error"}
-          </StatusBadge>
+          {!inFleetConsole ? (
+            <>
+              <StatusBadge tone={validation.ok && dagValidation.ok ? "success" : "error"}>
+                {validation.ok && dagValidation.ok ? "Config valid" : "Validation error"}
+              </StatusBadge>
+              <button
+                type="button"
+                disabled={!canSave}
+                onClick={handleSave}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:shadow-none"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                {isDirty ? "Save robot.yaml" : "Saved"}
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1 font-mono text-[10.5px] font-medium text-emerald-700 md:inline-flex">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                Engine Ready · 50 Hz
+              </span>
+              <button
+                type="button"
+                aria-label="Open Workspace Settings"
+                onClick={() => handleOpenWorkspaceSettings("general")}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shadow-2xs transition ${
+                  activeView === "workspace-settings"
+                    ? "border-blue-300 bg-blue-50 text-blue-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Settings</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
             onClick={() => setCommandPaletteOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
           >
-            <Command className="h-3.5 w-3.5" aria-hidden="true" />
+            <Command className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             Commands
           </button>
 
-          <button
-            type="button"
-            disabled={!canSave}
-            className="inline-flex items-center gap-1 rounded-md bg-cyan-600 px-3 py-1 text-xs font-semibold text-slate-950 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500"
-            onClick={handleSave}
-          >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            {isDirty ? "Save robot.yaml" : "Saved"}
-          </button>
+          {userProfile && (
+            <button
+              type="button"
+              aria-label="Open User Profile"
+              onClick={() => setProfileDrawerOpen(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-blue-300 hover:bg-slate-50"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-slate-900 font-mono text-[10px] font-bold text-white">
+                {userProfile.avatarInitials}
+              </span>
+              <span className="hidden max-w-[100px] truncate xl:inline">{userProfile.fullName}</span>
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
-        <ProjectSidebar
-          manifest={manifest}
-          activeProfile={activeProfile}
-          onSelectProfile={setActiveProfile}
-          onCreateFromTemplate={loadTemplate}
-          onOpenWizard={() => setWizardOpen(true)}
-        />
+      {/* Secondary Sub-Tab Strip (ONLY for Observe — Configure uses its clean Right Icon Rail!) */}
+      {!inFleetConsole && activeSection === "observe" && (
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-200/70 bg-white px-5">
+          <nav aria-label="Workspace tools" className="flex items-center gap-1">
+            {OBSERVE_SUBTABS.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeView === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => setActiveView(tab.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    active
+                      ? "bg-blue-50 text-blue-700"
+                      : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {tab.label}
+                </button>
+              );
+            })}
+          </nav>
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {activeView === "builder" && (
-            <RobotBuilderCanvas
-              graph={graph}
-              layout={layout}
-              selectedNodeId={selectedNodeId}
-              activeEdgeKind={activeEdgeKind}
-              onSelectNode={setSelectedNodeId}
-              onChangeEdgeKind={setActiveEdgeKind}
-              onAddComponent={handleAddComponent}
-              onDeleteSelectedNode={handleDeleteSelectedNode}
-              onConnectEdge={handleConnectEdge}
-              onAutoLayout={() => {
-                void handleAutoLayout();
-              }}
-            />
-          )}
+          <div className="flex items-center gap-2 font-mono text-[10.5px] text-slate-400">
+            <span>Profile: {activeProfile}</span>
+            {validation.ok && (
+              <>
+                <span>·</span>
+                <span>{validation.config.physics_engine}</span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
-          {activeView === "kinematics" && (
-            <KinematicsLabView initialTemplate={manifest.project.template} />
-          )}
+      {/* Full-Width Main Content Area */}
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {activeView === "projects" && (
+          <ProjectsHubView
+            projects={projects}
+            activeProjectId={activeProjectId}
+            liveHistoryRuns={liveHistoryRuns}
+            deployMode={runtimeEnv.mode}
+            workspaces={workspaceState.workspaces}
+            activeWorkspace={activeWorkspace}
+            locations={workspaceState.locations}
+            machines={workspaceState.machines}
+            fragments={workspaceState.fragments}
+            onSelectWorkspace={(workspaceId) =>
+              setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }))
+            }
+            onOpenCreateWorkspace={() => setCreateWorkspaceOpen(true)}
+            onOpenWorkspaceSettings={handleOpenWorkspaceSettings}
+            onOpenNewMachineModal={(locId) => {
+              setNewMachineDefaultLocationId(locId ?? "");
+              setNewMachineModalOpen(true);
+            }}
+            onAddLocation={handleAddLocation}
+            onUpdateLocation={handleUpdateLocation}
+            onDeleteLocation={handleDeleteLocation}
+            onMoveMachineLocation={handleMoveMachineLocation}
+            onRenameMachine={handleRenameMachine}
+            onDeleteMachine={handleDeleteMachine}
+            onOpenProject={handleOpenProject}
+            onCreateFromStarter={loadTemplate}
+            onDuplicateProject={handleDuplicateProject}
+            onImportYaml={handleImportYaml}
+            onExportYaml={handleExportYaml}
+            onOpenReplay={() => setActiveView("replay")}
+            onOpenFragments={() => setActiveView("fragments")}
+            onOpenDeployments={() => setActiveView("deploy")}
+          />
+        )}
 
-          {activeView === "simulation" && (
-            <SimulationStageView
-              projectTemplate={manifest.project.template}
-              physicsEngine={validation.ok ? validation.config.physics_engine : "kinematic"}
-              onChangePhysicsEngine={(engine: PhysicsEngine) => {
-                if (!validation.ok) return;
-                applyConfigUpdate({ ...validation.config, physics_engine: engine });
-              }}
-              onEmitFaultLog={(record) => {
-                setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
-              }}
-            />
-          )}
+        {activeView === "workspace-settings" && (
+          <WorkspaceSettingsView
+            initialTab={settingsTab}
+            activeWorkspace={activeWorkspace}
+            workspaces={workspaceState.workspaces}
+            locations={workspaceState.locations}
+            machines={workspaceState.machines}
+            fragments={workspaceState.fragments}
+            currentUser={userProfile}
+            onUpdateWorkspace={handleUpdateWorkspace}
+            onDeleteWorkspace={handleDeleteWorkspace}
+            onSelectWorkspace={(workspaceId) =>
+              setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }))
+            }
+            onOpenCreateWorkspace={() => setCreateWorkspaceOpen(true)}
+            onBackToFleet={() => setActiveView("projects")}
+          />
+        )}
 
-          {activeView === "replay" && (
-            <ReplayTimelineView
-              connectedOrigin={connectedOrigin}
-              liveRuns={liveHistoryRuns}
-              liveTimeline={liveReplayTimeline}
-              onSelectRun={(runId) => {
-                void handleSelectHistoryRun(runId);
-              }}
-              onRefreshRuns={() => {
-                void handleRefreshHistoryRuns();
-              }}
-              onCorrelateFault={(record) => {
-                setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
-                setActiveView("diagnostics");
-              }}
-            />
-          )}
+        {activeView === "fragments" && (
+          <FragmentsView
+            workspace={activeWorkspace}
+            fragments={workspaceState.fragments}
+            activeMachine={activeMachineRecord}
+            activeProjectName={manifest.project.name}
+            onCreateFragment={handleCreateFragment}
+            onAttachFragmentToActivePart={handleAttachFragmentToActivePart}
+            onToggleAttachmentDisabled={handleToggleAttachmentDisabled}
+            onRemoveAttachment={handleRemoveAttachment}
+            onOpenDeployments={() => setActiveView("deploy")}
+          />
+        )}
 
-          {activeView === "data-flow" && (
-            <DataFlowView
-              graph={graph}
-              liveSamplingHz={telemetryFrames[telemetryFrames.length - 1]?.sampling_rate_hz ?? null}
-              latestSequence={telemetryFrames[telemetryFrames.length - 1]?.sequence_number ?? null}
-              onAddFlowEdge={handleAddFlowEdge}
-              onRemoveFlowEdge={handleRemoveFlowEdge}
-            />
-          )}
+        {activeView === "deploy" && (
+          <DeploymentsView
+            workspace={activeWorkspace}
+            locations={workspaceState.locations}
+            fragments={workspaceState.fragments}
+            machines={workspaceState.machines}
+            rolloutAudit={workspaceState.rolloutAudit}
+            onPromoteFragment={handlePromoteFragment}
+            onVerifyRevisionInSim={handleVerifyRevisionInSim}
+            onUpdateMaintenanceWindow={handleUpdateMaintenanceWindow}
+          />
+        )}
 
-          {activeView === "explorer" && (
-            <ComponentExplorerView
-              catalog={BUILTIN_MANIFEST_CATALOG}
-              runtimeVersion={manifest.runtime.min_version}
-              canAddToRobot={validation.ok}
-              onAddManifestComponent={handleAddFromManifest}
-            />
-          )}
+        {!inFleetConsole && activeSection === "configure" && (
+          <MachineConfigurationStudio
+            initialMode={configModeForView(activeView)}
+            workspace={activeWorkspace}
+            location={activeLocation}
+            locationBreadcrumb={activeLocationBreadcrumb}
+            machine={activeMachineRecord}
+            projectName={manifest.project.name}
+            robotConfig={validation.ok ? validation.config : null}
+            robotYaml={workingRobotYaml}
+            savedRobotYaml={savedRobotYaml}
+            graphYaml={currentGraphYaml}
+            compiledYamlV3={compiledYamlV3}
+            compiledJsonV3={compiledJsonV3}
+            environmentScene={sharedScene}
+            onChangeEnvironmentScene={setSharedScene}
+            favoriteTemplateIds={workspaceState.favoriteTemplateIds ?? []}
+            onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
+            onApplyRobotTemplate={handleApplyRobotTemplate}
+            diagnostics={validation.diagnostics}
+            graph={graph}
+            dagValidation={dagValidation}
+            connectedOrigin={connectedOrigin}
+            connectionError={connectionError}
+            canUndo={undoStack.length > 0}
+            canRedo={redoStack.length > 0}
+            onUndo={handleUndoBuilder}
+            onRedo={handleRedoBuilder}
+            onConnectLaunchUrl={(url) => {
+              void handleConnectLaunchUrl(url);
+            }}
+            onDisconnectLiveHost={handleDisconnectLiveHost}
+            onYamlChange={handleYamlChange}
+            onUpdateRobotMetadata={handleUpdateRobotMetadata}
+            onAddComponentFromModal={handleAddComponentFromModal}
+            onUpdateComponentSettings={handleUpdateComponentSettings}
+            onToggleComponentDependency={handleToggleComponentDependency}
+            onRemoveComponent={handleRemoveComponent}
+            onConnectEdge={handleConnectEdge}
+            onRemoveEdge={handleRemoveEdge}
+            onAddFolder={handleAddFolder}
+            onDeleteFolder={handleDeleteFolder}
+            onAssignComponentFolder={handleAssignComponentFolder}
+            onAddService={handleAddPartService}
+            onToggleService={handleTogglePartService}
+            onRemoveService={handleRemovePartService}
+            onAddTrigger={handleAddPartTrigger}
+            onToggleTrigger={handleTogglePartTrigger}
+            onRemoveTrigger={handleRemovePartTrigger}
+            onAddJob={handleAddPartJob}
+            onToggleJob={handleTogglePartJob}
+            onRemoveJob={handleRemovePartJob}
+            onApplyAssistedRecipe={handleApplyAssistedRecipe}
+            onUpdateMaintenanceWindow={handleUpdateMaintenanceWindow}
+            onAddPart={handleAddPart}
+            onUpdatePart={handleUpdatePart}
+            onRemovePart={handleRemovePart}
+            onOpenMotion={() => setActiveView("kinematics")}
+            onOpenSimulation={() => setActiveView("simulation")}
+          />
+        )}
 
-          {activeView === "config" && (
-            <ConfigEditorView
-              robotYaml={workingRobotYaml}
-              parsedConfig={validation.ok ? validation.config : null}
-              diagnostics={validation.diagnostics}
-              onYamlChange={setWorkingRobotYaml}
-              onUpdateRobotMetadata={handleUpdateRobotMetadata}
-            />
-          )}
+        {activeView === "kinematics" && (
+          <KinematicsLabView
+            initialTemplate={manifest.project.template}
+            robotConfig={validation.ok ? validation.config : null}
+            configRevision={savedConfigRevision}
+            sharedScene={sharedScene}
+            onChangeSharedScene={setSharedScene}
+            favoriteTemplateIds={workspaceState.favoriteTemplateIds ?? []}
+            onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
+            onSendToSimulation={(handoff) => {
+              setMotionHandoff(handoff);
+              setActiveView("simulation");
+            }}
+          />
+        )}
 
-          {activeView === "diff" && (
-            <DiffPanel savedYaml={savedRobotYaml} workingYaml={workingRobotYaml} />
-          )}
+        {activeView === "simulation" && (
+          <SimulationStageView
+            projectTemplate={manifest.project.template}
+            robotConfig={validation.ok ? validation.config : null}
+            configRevision={savedConfigRevision}
+            physicsEngine={validation.ok ? validation.config.physics_engine : "kinematic"}
+            sharedScene={sharedScene}
+            onChangeSharedScene={setSharedScene}
+            motionHandoff={motionHandoff}
+            onOpenMotion={() => setActiveView("kinematics")}
+            onChangePhysicsEngine={(engine: PhysicsEngine) => {
+              if (!validation.ok) return;
+              applyConfigUpdate({ ...validation.config, physics_engine: engine });
+            }}
+            onEmitFaultLog={(record) => {
+              setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+            }}
+          />
+        )}
 
-          {activeView === "applications" && (
-            <ApplicationStudioView
-              workflow={workflow}
-              robotConfig={validation.ok ? validation.config : null}
-              onChangeWorkflow={setWorkflow}
-            />
-          )}
+        {activeView === "replay" && (
+          <ReplayTimelineView
+            connectedOrigin={connectedOrigin}
+            liveRuns={liveHistoryRuns}
+            liveTimeline={liveReplayTimeline}
+            onSelectRun={(runId) => {
+              void handleSelectHistoryRun(runId);
+            }}
+            onRefreshRuns={() => {
+              void handleRefreshHistoryRuns();
+            }}
+            onCorrelateFault={(record) => {
+              setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+              setActiveView("diagnostics");
+            }}
+          />
+        )}
 
-          {activeView === "dev-env" && (
-            <DevEnvView
-              files={[
-                {
-                  path: "robot/robot.yaml",
-                  content: workingRobotYaml,
-                  readOnly: false,
-                  onChange: setWorkingRobotYaml,
-                },
-                {
-                  path: "applications/main.yaml",
-                  content: serializeApplicationWorkflowYaml(workflow),
-                  readOnly: true,
-                },
-                {
-                  path: "hiyelx.project.yaml",
-                  content: serializeProjectManifestYaml(manifest),
-                  readOnly: true,
-                },
-                {
-                  path: "robot/connections/graph.yaml",
-                  content: serializeRobotGraphYaml(graph),
-                  readOnly: true,
-                },
-              ]}
-            />
-          )}
+        {activeView === "applications" && (
+          <ApplicationStudioView
+            workflow={workflow}
+            robotConfig={validation.ok ? validation.config : null}
+            onChangeWorkflow={setWorkflow}
+          />
+        )}
 
-          {activeView === "monitor" && (
-            <MonitorView
-              status={streamStatus}
-              frames={telemetryFrames}
-              bufferCapacity={telemetryBufferRef.current.capacity}
-              droppedFrames={droppedFrames}
-              missingSequenceCount={missingSequences}
-              connectedOrigin={connectedOrigin}
-              liveSessions={liveSessions}
-              selectedLiveSession={selectedLiveSession}
-              connectionError={connectionError}
-              onConnectLaunchUrl={(url) => {
-                void handleConnectLaunchUrl(url);
-              }}
-              onSelectLiveSession={handleSelectLiveSession}
-              onDisconnect={handleDisconnectLiveHost}
-              onInjectDiagnosticSample={handleInjectDiagnosticSample}
-              onClearBuffer={handleClearTelemetry}
-            />
-          )}
+        {activeView === "dev-env" && (
+          <DevEnvView
+            files={[
+              {
+                path: "robot/robot.yaml",
+                content: workingRobotYaml,
+                readOnly: false,
+                onChange: handleYamlChange,
+              },
+              {
+                path: "applications/main.yaml",
+                content: serializeApplicationWorkflowYaml(workflow),
+                readOnly: true,
+              },
+              {
+                path: "hiyelx.project.yaml",
+                content: serializeProjectManifestYaml(manifest),
+                readOnly: true,
+              },
+              {
+                path: "robot/connections/graph.yaml",
+                content: serializeRobotGraphYaml(graph),
+                readOnly: true,
+              },
+            ]}
+          />
+        )}
 
-          {activeView === "diagnostics" && <DiagnosticsView logs={diagnosticLogs} />}
-        </main>
-      </div>
+        {activeView === "monitor" && (
+          <MonitorView
+            status={streamStatus}
+            frames={telemetryFrames}
+            bufferCapacity={telemetryBufferRef.current.capacity}
+            droppedFrames={droppedFrames}
+            missingSequenceCount={missingSequences}
+            connectedOrigin={connectedOrigin}
+            liveSessions={liveSessions}
+            selectedLiveSession={selectedLiveSession}
+            connectionError={connectionError}
+            onConnectLaunchUrl={(url) => {
+              void handleConnectLaunchUrl(url);
+            }}
+            onSelectLiveSession={handleSelectLiveSession}
+            onDisconnect={handleDisconnectLiveHost}
+            onInjectDiagnosticSample={handleInjectDiagnosticSample}
+            onClearBuffer={handleClearTelemetry}
+          />
+        )}
 
-      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-slate-800 bg-slate-900 px-4 font-mono text-[11px] text-slate-400">
-        <span>
-          Local-first · No direct hardware access · Profile: {activeProfile}
-          {validation.ok
-            ? ` · Backend: ${validation.config.backend} · Physics: ${validation.config.physics_engine}`
-            : ""}
-        </span>
-        <span>
-          Schema: project v{manifest.schema_version} · robot v{manifest.runtime.robot_schema_version}
-        </span>
-      </footer>
+        {activeView === "diagnostics" && <DiagnosticsView logs={diagnosticLogs} />}
+      </main>
 
-      <ProjectWizardModal
-        open={wizardOpen}
-        onClose={() => setWizardOpen(false)}
-        onCreateProject={handleCreateFromWizard}
+      <NewMachineModal
+        open={newMachineModalOpen}
+        workspaces={workspaceState.workspaces}
+        activeWorkspaceId={activeWorkspace.id}
+        locations={workspaceState.locations}
+        defaultLocationId={newMachineDefaultLocationId}
+        onClose={() => setNewMachineModalOpen(false)}
+        onCreateMachine={handleCreateMachine}
+      />
+
+      <WorkspaceOnboardingModal
+        open={createWorkspaceOpen}
+        onClose={() => setCreateWorkspaceOpen(false)}
+        onCreateWorkspace={handleCreateWorkspace}
+      />
+
+      <ProfileDrawer
+        open={profileDrawerOpen}
+        profile={userProfile}
+        effectiveRole={effectiveRole}
+        workspaceName={activeWorkspace.name}
+        onClose={() => setProfileDrawerOpen(false)}
+        onUpdateProfile={handleUpdateProfile}
+        onPreviewAuthGate={() => setAuthPreviewOpen(true)}
+        onPreviewOnboarding={() => setOnboardingPreviewOpen(true)}
       />
 
       <CommandPalette

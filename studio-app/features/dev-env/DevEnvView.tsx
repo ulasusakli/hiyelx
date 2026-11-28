@@ -50,9 +50,9 @@ export function DevEnvView({
   return (
     <section
       aria-label="Developer Environment"
-      className="flex min-h-0 flex-1 flex-col bg-slate-950"
+      className="flex min-h-0 flex-1 flex-col bg-white text-slate-900"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/60 px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {files.map((file) => {
             const active = activeFile?.path === file.path;
@@ -60,10 +60,10 @@ export function DevEnvView({
               <button
                 key={file.path}
                 type="button"
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-mono text-xs ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-xs transition ${
                   active
-                    ? "bg-slate-800 text-cyan-300"
-                    : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                    ? "border border-blue-200/80 bg-blue-50 font-medium text-blue-700"
+                    : "text-slate-600 hover:bg-slate-200/60 hover:text-slate-900"
                 }`}
                 onClick={() => setSelectedPath(file.path)}
               >
@@ -80,7 +80,7 @@ export function DevEnvView({
         </StatusBadge>
       </div>
 
-      <div className="min-h-[220px] flex-1 border-b border-slate-800">
+      <div className="min-h-[220px] flex-1 border-b border-slate-200/80">
         {activeFile !== null && (
           <YamlCodeEditor
             value={activeFile.content}
@@ -94,11 +94,11 @@ export function DevEnvView({
         )}
       </div>
 
-      <div className="flex h-56 shrink-0 flex-col bg-slate-900/60 p-3 text-xs">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
-            <Terminal className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-            Policy-Gated Developer Terminal (M08)
+      <div className="flex h-56 shrink-0 flex-col bg-[#f6f8fb] p-4 text-xs">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+            <Terminal className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+            Policy-Gated Developer Terminal
           </span>
 
           <div className="flex items-center gap-2">
@@ -107,7 +107,7 @@ export function DevEnvView({
                 <StatusBadge tone="success">User-approved session active</StatusBadge>
                 <button
                   type="button"
-                  className="rounded border border-slate-700 px-2 py-0.5 text-slate-300 hover:bg-slate-800"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 transition hover:bg-slate-50"
                   onClick={() => {
                     setTerminalApproved(false);
                     setTranscript([]);
@@ -126,14 +126,14 @@ export function DevEnvView({
         </div>
 
         {!terminalApproved ? (
-          <div className="flex flex-1 flex-col items-start justify-center gap-2 rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <p className="text-slate-300">
+          <div className="flex flex-1 flex-col items-start justify-center gap-2.5 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+            <p className="text-slate-600">
               ADR 0002 v1.1 Terminal Security Policy: Terminal sessions never start automatically,
               run isolated from Runtime Host permissions, and are denied to extensions by default.
             </p>
             <button
               type="button"
-              className="rounded-md bg-cyan-600 px-3 py-1.5 font-semibold text-slate-950 hover:bg-cyan-500"
+              className="rounded-xl bg-slate-900 px-3.5 py-1.5 font-medium text-white shadow-2xs transition hover:bg-slate-800"
               onClick={() => setTerminalApproved(true)}
             >
               Start User-Approved Terminal Session
@@ -146,7 +146,7 @@ export function DevEnvView({
                 <button
                   key={item.id}
                   type="button"
-                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-cyan-300 hover:bg-slate-800"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-blue-700 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50"
                   onClick={() => runSanctionedPreview(item.command, item.output)}
                 >
                   {item.label}
@@ -155,7 +155,7 @@ export function DevEnvView({
             </div>
             <pre
               aria-label="Developer terminal output"
-              className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-slate-200"
+              className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-3 font-mono text-[11px] leading-5 text-slate-700"
             >
               {transcript.length > 0
                 ? transcript.join("\n")

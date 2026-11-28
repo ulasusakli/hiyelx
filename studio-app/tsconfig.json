@@ -27,6 +27,7 @@
       "@hiyelx/kinematics-engine": ["packages/kinematics-engine/src/index.ts"],
       "@hiyelx/api-client": ["packages/api-client/src/index.ts"],
       "@hiyelx/workflow-engine": ["packages/workflow-engine/src/index.ts"],
+      "@hiyelx/workspace-engine": ["packages/workspace-engine/src/index.ts"],
       "@hiyelx/code-editor": ["packages/code-editor/src/index.ts"],
       "@hiyelx/ui": ["packages/ui/src/index.ts"]
     }

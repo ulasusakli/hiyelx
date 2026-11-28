@@ -12,6 +12,7 @@ export default defineConfig({
       "@hiyelx/kinematics-engine": path.resolve(__dirname, "packages/kinematics-engine/src/index.ts"),
       "@hiyelx/api-client": path.resolve(__dirname, "packages/api-client/src/index.ts"),
       "@hiyelx/workflow-engine": path.resolve(__dirname, "packages/workflow-engine/src/index.ts"),
+      "@hiyelx/workspace-engine": path.resolve(__dirname, "packages/workspace-engine/src/index.ts"),
       "@hiyelx/code-editor": path.resolve(__dirname, "packages/code-editor/src/index.ts"),
       "@hiyelx/ui": path.resolve(__dirname, "packages/ui/src/index.ts"),
     },

@@ -82,15 +82,15 @@ export function ApplicationStudioView({
   return (
     <section
       aria-label="Application Studio"
-      className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-800 lg:grid-cols-12 lg:divide-x lg:divide-y-0"
+      className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200/80 bg-[#f6f8fb] text-slate-900 lg:grid-cols-12 lg:divide-x lg:divide-y-0"
     >
-      <div className="flex min-h-0 flex-col overflow-y-auto bg-slate-950 p-4 lg:col-span-7">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+      <div className="flex min-h-0 flex-col overflow-y-auto p-6 lg:col-span-7">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-[11px] font-bold tracking-wider text-cyan-400 uppercase">
-              Application Studio · M07
+            <p className="text-[11px] font-semibold tracking-wider text-blue-600 uppercase">
+              Application Studio
             </p>
-            <h2 className="mt-0.5 text-base font-semibold text-slate-100">
+            <h2 className="mt-0.5 text-lg font-semibold tracking-tight text-slate-900">
               {workflow.application.name}
             </h2>
           </div>
@@ -108,18 +108,21 @@ export function ApplicationStudioView({
           )}
         </div>
 
-        <div className="mb-4 flex items-center gap-2 rounded-lg border border-cyan-900/60 bg-cyan-950/20 px-3 py-2 text-xs text-cyan-200">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
+        <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
           <span>
-            Execution Boundary: Studio designs and validates <code>applications/main.yaml</code>;
-            HIYELX Runtime executes tasks with RB-1 deadlines and best-effort safe-stop.
+            Execution Boundary: Studio designs and validates{" "}
+            <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-blue-800">
+              applications/main.yaml
+            </code>
+            ; HIYELX Runtime executes tasks with RB-1 deadlines and best-effort safe-stop.
           </span>
         </div>
 
         {issues.length > 0 && (
           <div
             role="alert"
-            className="mb-4 rounded-lg border border-rose-800/80 bg-rose-950/40 p-3 text-xs text-rose-200"
+            className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800"
           >
             <ul className="list-disc space-y-1 pl-4 font-mono">
               {issues.map((issue, idx) => (
@@ -129,19 +132,19 @@ export function ApplicationStudioView({
           </div>
         )}
 
-        <div className="mb-4 rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-xs">
-          <p className="mb-2 font-semibold text-slate-300">Add Declarative Workflow Task</p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="mb-5 rounded-2xl border border-slate-200/90 bg-white p-5 text-xs shadow-2xs">
+          <p className="mb-3 font-semibold text-slate-700">Add Declarative Workflow Task</p>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <input
               aria-label="Workflow task name"
               type="text"
-              className="rounded border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 shadow-2xs focus:border-blue-500 focus:outline-none"
               value={taskName}
               onChange={(event) => setTaskName(event.target.value)}
             />
             <select
               aria-label="Workflow target component"
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-2xs focus:border-blue-500 focus:outline-none"
               value={resolvedTarget}
               onChange={(event) => setTargetComponent(event.target.value)}
             >
@@ -153,7 +156,7 @@ export function ApplicationStudioView({
             </select>
             <select
               aria-label="Workflow task action"
-              className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 shadow-2xs focus:border-blue-500 focus:outline-none"
               value={action}
               onChange={(event) => setAction(event.target.value)}
             >
@@ -169,13 +172,13 @@ export function ApplicationStudioView({
                 type="number"
                 min={100}
                 step={100}
-                className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+                className="w-24 rounded-xl border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 shadow-2xs focus:border-blue-500 focus:outline-none"
                 value={timeoutMs}
                 onChange={(event) => setTimeoutMs(Number(event.target.value) || 1000)}
               />
               <select
                 aria-label="Task fault policy"
-                className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-900 shadow-2xs focus:border-blue-500 focus:outline-none"
                 value={onFault}
                 onChange={(event) => setOnFault(event.target.value as WorkflowFaultPolicy)}
               >
@@ -190,7 +193,7 @@ export function ApplicationStudioView({
           <button
             type="button"
             disabled={!resolvedTarget || taskName.trim().length === 0}
-            className="mt-2.5 inline-flex items-center gap-1 rounded-md bg-cyan-600 px-3 py-1.5 font-semibold text-slate-950 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500"
+            className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 font-medium text-white shadow-2xs transition hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400"
             onClick={handleAddTask}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -198,32 +201,33 @@ export function ApplicationStudioView({
           </button>
         </div>
 
-        <ol className="space-y-2">
+        <ol className="space-y-2.5">
           {workflow.tasks.map((task, idx) => (
             <li
               key={task.id}
-              className="rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-xs"
+              className="rounded-2xl border border-slate-200/90 bg-white p-4 text-xs shadow-2xs"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-2 font-semibold text-slate-100">
-                  <PlaySquare className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                <span className="inline-flex items-center gap-2 font-semibold text-slate-900">
+                  <PlaySquare className="h-4 w-4 text-blue-600" aria-hidden="true" />
                   {idx + 1}. {task.name}
                 </span>
                 <button
                   type="button"
                   aria-label={`Remove task ${task.id}`}
-                  className="inline-flex items-center gap-1 rounded border border-rose-900/70 px-2 py-0.5 text-rose-300 hover:bg-rose-950/60"
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-rose-600 transition hover:bg-rose-50"
                   onClick={() => handleRemoveTask(task.id)}
                 >
                   <Trash2 className="h-3 w-3" aria-hidden="true" />
                   Remove
                 </button>
               </div>
-              <p className="mt-1 font-mono text-slate-400">
-                id: {task.id} · target: <span className="text-cyan-300">{task.target_component}</span>{" "}
-                · action: <span className="text-emerald-300">{task.action}</span>
+              <p className="mt-1.5 font-mono text-slate-600">
+                id: {task.id} · target:{" "}
+                <span className="font-semibold text-blue-700">{task.target_component}</span> ·
+                action: <span className="font-semibold text-emerald-700">{task.action}</span>
               </p>
-              <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+              <p className="mt-1 font-mono text-[11px] text-slate-400">
                 timeout: {task.timeout_ms} ms · on_fault: {task.on_fault}
               </p>
             </li>
@@ -231,13 +235,13 @@ export function ApplicationStudioView({
         </ol>
       </div>
 
-      <div className="flex min-h-0 flex-col bg-slate-900/40 p-4 lg:col-span-5">
-        <p className="mb-2 font-mono text-xs text-slate-300">
+      <div className="flex min-h-0 flex-col bg-white p-6 lg:col-span-5">
+        <p className="mb-3 font-mono text-xs font-medium text-slate-600">
           applications/main.yaml (Declarative Preview · schema v1)
         </p>
         <pre
           aria-label="applications/main.yaml preview"
-          className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-xs text-slate-200"
+          className="min-h-0 flex-1 overflow-auto rounded-2xl border border-slate-200 bg-slate-50/80 p-4 font-mono text-xs leading-6 text-slate-800"
         >
           {yamlPreview}
         </pre>

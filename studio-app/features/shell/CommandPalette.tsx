@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Terminal } from "lucide-react";
+import { Search } from "lucide-react";
 
 export interface PaletteCommand {
   readonly id: string;
@@ -32,22 +32,25 @@ export function CommandPalette({
     <div
       role="dialog"
       aria-label="Command Palette"
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/70 pt-24 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/25 pt-24 backdrop-blur-xs"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
     >
-      <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
-        <div className="flex items-center gap-2 border-b border-slate-800 px-3 py-2.5">
-          <Terminal className="h-4 w-4 text-slate-400" aria-hidden="true" />
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_24px_64px_rgba(15,23,42,0.16)]">
+        <div className="flex items-center gap-2.5 border-b border-slate-100 px-4 py-3">
+          <Search className="h-4 w-4 text-slate-400" aria-hidden="true" />
           <input
             aria-label="Filter commands"
             autoFocus
-            className="w-full bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
-            placeholder="Type a command (Builder, YAML, Diff, Auto-Layout, Template)..."
+            className="w-full bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            placeholder="Jump to workspace, tool, or action..."
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
           <button
             type="button"
-            className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300 hover:bg-slate-800"
+            className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
             onClick={onClose}
           >
             Esc
@@ -58,20 +61,24 @@ export function CommandPalette({
             <li key={cmd.id}>
               <button
                 type="button"
-                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-slate-200 hover:bg-slate-800"
+                className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100/90 hover:text-slate-950"
                 onClick={() => {
                   cmd.onRun();
                   setQuery("");
                   onClose();
                 }}
               >
-                <span>{cmd.label}</span>
-                <span className="text-xs text-slate-400">{cmd.group}</span>
+                <span className="font-medium">{cmd.label}</span>
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
+                  {cmd.group}
+                </span>
               </button>
             </li>
           ))}
           {filtered.length === 0 && (
-            <li className="px-3 py-4 text-center text-xs text-slate-400">No matching commands.</li>
+            <li className="px-3 py-6 text-center text-xs text-slate-400">
+              No matching commands.
+            </li>
           )}
         </ul>
       </div>

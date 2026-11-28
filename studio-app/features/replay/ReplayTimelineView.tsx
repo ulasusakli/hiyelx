@@ -402,21 +402,21 @@ export function ReplayTimelineView({
   return (
     <section
       aria-label="History SQLite Replay Timeline Player"
-      className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#090b0f] text-xs text-slate-100"
+      className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f6f8fb] text-xs text-slate-900"
     >
-      {/* Clean Minimal Top Context Strip */}
-      <div className="flex items-center justify-between border-b border-white/[0.07] bg-[#0d1016]/90 px-5 py-3 backdrop-blur-xl">
+      {/* Clean Minimal Light Context Strip */}
+      <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-6 py-3">
         <div className="flex items-center gap-3">
-          <History className="h-4 w-4 text-[#5ba4ff]" aria-hidden="true" />
-          <span className="font-semibold tracking-[0.06em] text-slate-100">HIYELX REPLAY</span>
-          <span className="text-slate-600">/</span>
-          <span className="font-mono text-[11px] text-slate-400">history.sqlite3 · Read-Only</span>
+          <History className="h-4 w-4 text-blue-600" aria-hidden="true" />
+          <span className="font-semibold tracking-[0.04em] text-slate-900">HIYELX Replay</span>
+          <span className="text-slate-300">/</span>
+          <span className="font-mono text-[11px] text-slate-500">history.sqlite3 · Read-Only</span>
         </div>
 
         <div className="flex items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-[10.5px] text-slate-300">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-mono text-[10.5px] text-slate-600">
             <span
-              className={`h-1.5 w-1.5 rounded-full ${isLive ? "bg-emerald-400" : "bg-[#5ba4ff]"}`}
+              className={`h-1.5 w-1.5 rounded-full ${isLive ? "bg-emerald-500" : "bg-blue-600"}`}
             />
             {isLive ? `Host · ${connectedOrigin}` : "Sample SQLite Runs"}
           </span>
@@ -425,7 +425,7 @@ export function ReplayTimelineView({
             <button
               type="button"
               onClick={onRefreshRuns}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300 transition hover:bg-white/[0.07] hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
             >
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
               Refresh
@@ -435,15 +435,15 @@ export function ReplayTimelineView({
       </div>
 
       {/* Spacious Two-Column Layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-12">
-        {/* Left Floating Run List */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 p-6 lg:grid-cols-12">
+        {/* Left White Run List Card */}
         <aside
           aria-label="Persisted runtime runs"
-          className="flex min-h-0 flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#12151c]/80 p-4 lg:col-span-4"
+          className="flex min-h-0 flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs lg:col-span-4"
         >
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
             <span>Recorded Runs</span>
-            <span className="font-mono text-[10.5px] text-slate-500">{availableRuns.length}</span>
+            <span className="font-mono text-[10.5px] text-slate-400">{availableRuns.length}</span>
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
@@ -456,25 +456,25 @@ export function ReplayTimelineView({
                   type="button"
                   aria-pressed={selected}
                   onClick={() => handleSelectRun(run.run_id)}
-                  className={`flex flex-col gap-1.5 rounded-xl border p-3 text-left transition ${
+                  className={`flex flex-col gap-1.5 rounded-xl border p-3.5 text-left transition ${
                     selected
-                      ? "border-[#5ba4ff]/45 bg-[#5ba4ff]/[0.09]"
-                      : "border-white/[0.07] bg-white/[0.02] hover:border-white/[0.15]"
+                      ? "border-blue-500 bg-blue-50/50 ring-2 ring-blue-500/10"
+                      : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/60"
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-slate-100">{run.session_id}</span>
+                    <span className="font-semibold text-slate-900">{run.session_id}</span>
                     <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${
                         isFault
-                          ? "bg-rose-500/15 text-rose-300"
-                          : "bg-emerald-500/15 text-emerald-300"
+                          ? "border-rose-200 bg-rose-50 text-rose-700"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
                       }`}
                     >
                       {run.result ?? "active"}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between font-mono text-[10.5px] text-slate-400">
+                  <div className="flex items-center justify-between font-mono text-[10.5px] text-slate-500">
                     <span>{run.run_id.slice(0, 8)}</span>
                     <span>
                       {run.event_count} events · {run.duration_ms.toFixed(0)} ms
@@ -487,29 +487,28 @@ export function ReplayTimelineView({
         </aside>
 
         {/* Right Primary Timeline & State Reconstruction Surface */}
-        <div className="flex min-h-0 flex-col gap-4 rounded-2xl border border-white/[0.08] bg-[#12151c]/75 p-5 lg:col-span-8">
+        <div className="flex min-h-0 flex-col gap-5 rounded-2xl border border-slate-200/90 bg-white p-6 shadow-xs lg:col-span-8">
           {activeTimeline && currentFrame ? (
             <>
-              {/* Active Frame Hero Summary */}
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.07] pb-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-[#5ba4ff]">
+                    <span className="font-mono text-[11px] font-semibold text-blue-600">
                       seq #{currentFrame.sequence}
                     </span>
-                    <span className="text-slate-600">·</span>
-                    <span className="font-mono text-[11px] text-slate-400">
+                    <span className="text-slate-300">·</span>
+                    <span className="font-mono text-[11px] text-slate-500">
                       +{currentFrame.offset_ms.toFixed(1)} ms
                     </span>
                     {currentFrame.fault_code && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700">
                         <ShieldAlert className="h-3 w-3" aria-hidden="true" />
                         {currentFrame.fault_code}
                       </span>
                     )}
                   </div>
-                  <h2 className="text-sm font-medium text-slate-100">{currentFrame.summary}</h2>
-                  <p className="font-mono text-[11px] text-slate-400">
+                  <h2 className="text-sm font-semibold text-slate-900">{currentFrame.summary}</h2>
+                  <p className="font-mono text-[11px] text-slate-500">
                     {currentFrame.event_type} · {currentFrame.outcome}
                     {currentFrame.resource_identity ? ` · ${currentFrame.resource_identity}` : ""}
                   </p>
@@ -519,7 +518,7 @@ export function ReplayTimelineView({
                   <button
                     type="button"
                     onClick={handleSendCurrentToDiagnostics}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/25"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-600 hover:text-white"
                   >
                     <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
                     Inspect in Diagnostics
@@ -527,17 +526,16 @@ export function ReplayTimelineView({
                 )}
               </div>
 
-              {/* Reconstructed Resource State Snapshot at Frame T */}
               <div className="flex min-h-0 flex-1 flex-col gap-3">
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
                   <span>Reconstructed Resource State at +{currentFrame.offset_ms.toFixed(0)} ms</span>
-                  <span className="font-mono text-[10.5px] text-slate-500">
+                  <span className="font-mono text-[10.5px] text-slate-400">
                     {currentFrame.active_resources.length} resources
                   </span>
                 </div>
 
                 {currentFrame.active_resources.length === 0 ? (
-                  <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-white/[0.08] text-slate-500">
+                  <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 text-slate-400">
                     No resources active at sequence #{currentFrame.sequence}.
                   </div>
                 ) : (
@@ -545,10 +543,10 @@ export function ReplayTimelineView({
                     {currentFrame.active_resources.map((res) => (
                       <div
                         key={res.identity}
-                        className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-2.5"
+                        className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/60 px-4 py-3"
                       >
                         <div>
-                          <div className="font-mono text-[12px] font-medium text-slate-100">
+                          <div className="font-mono text-[12px] font-semibold text-slate-900">
                             {res.identity}
                           </div>
                           <div className="font-mono text-[10.5px] text-slate-500">
@@ -556,14 +554,14 @@ export function ReplayTimelineView({
                           </div>
                         </div>
                         <div className="flex items-center gap-2 font-mono text-[10.5px]">
-                          <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-slate-300">
+                          <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-slate-700">
                             {res.lifecycle_state ?? "unknown"}
                           </span>
                           <span
-                            className={`rounded-md px-2 py-0.5 ${
+                            className={`rounded-md border px-2 py-0.5 font-medium ${
                               res.health_status === "degraded"
-                                ? "bg-rose-500/15 text-rose-300"
-                                : "bg-emerald-500/15 text-emerald-300"
+                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                : "border-emerald-200 bg-emerald-50 text-emerald-700"
                             }`}
                           >
                             {res.health_status ?? "unknown"}
@@ -575,9 +573,7 @@ export function ReplayTimelineView({
                 )}
               </div>
 
-              {/* Interactive Event Marker Track & Transport Pill */}
-              <div className="flex flex-col gap-3 border-t border-white/[0.08] pt-4">
-                {/* Visual Event Dots */}
+              <div className="flex flex-col gap-3 border-t border-slate-100 pt-4">
                 <div className="flex items-center gap-1.5">
                   {frames.map((frame, idx) => {
                     const active = idx === safeIndex;
@@ -594,11 +590,11 @@ export function ReplayTimelineView({
                         className={`h-2 flex-1 rounded-full transition ${
                           active
                             ? isErr
-                              ? "bg-rose-400"
-                              : "bg-[#5ba4ff]"
+                              ? "bg-rose-500"
+                              : "bg-blue-600"
                             : isErr
-                              ? "bg-rose-500/45 hover:bg-rose-400/75"
-                              : "bg-white/[0.1] hover:bg-white/[0.22]"
+                              ? "bg-rose-300 hover:bg-rose-400"
+                              : "bg-slate-200 hover:bg-slate-300"
                         }`}
                       />
                     );
@@ -614,7 +610,7 @@ export function ReplayTimelineView({
                         if (safeIndex >= frames.length - 1) setFrameIndex(0);
                         setPlaying((p) => !p);
                       }}
-                      className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-[#090b0f] transition hover:bg-white"
+                      className="grid h-8 w-8 place-items-center rounded-lg bg-slate-900 text-white transition hover:bg-slate-800"
                     >
                       {playing ? (
                         <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -631,7 +627,7 @@ export function ReplayTimelineView({
                         setPlaying(false);
                         setFrameIndex((i) => Math.max(0, i - 1));
                       }}
-                      className="grid h-7 w-7 place-items-center rounded-lg text-slate-300 transition hover:bg-white/[0.07] disabled:opacity-30"
+                      className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 disabled:opacity-30"
                     >
                       <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -644,7 +640,7 @@ export function ReplayTimelineView({
                         setPlaying(false);
                         setFrameIndex((i) => Math.min(frames.length - 1, i + 1));
                       }}
-                      className="grid h-7 w-7 place-items-center rounded-lg text-slate-300 transition hover:bg-white/[0.07] disabled:opacity-30"
+                      className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 disabled:opacity-30"
                     >
                       <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -656,7 +652,7 @@ export function ReplayTimelineView({
                         setPlaying(false);
                         setFrameIndex(0);
                       }}
-                      className="grid h-7 w-7 place-items-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
+                      className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
                     >
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -672,10 +668,10 @@ export function ReplayTimelineView({
                         setPlaying(false);
                         setFrameIndex(Number(event.target.value));
                       }}
-                      className="mx-2 w-36 accent-[#5ba4ff]"
+                      className="mx-2 w-40 accent-blue-600"
                     />
 
-                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    <span className="font-mono text-[11px] font-medium text-slate-500 tabular-nums">
                       {currentFrame.offset_ms.toFixed(0)} / {totalDurationMs.toFixed(0)} ms
                     </span>
                   </div>
@@ -684,7 +680,7 @@ export function ReplayTimelineView({
                     <button
                       type="button"
                       onClick={handleCycleSpeed}
-                      className="rounded-lg px-2 py-1 font-mono text-[11px] text-slate-300 transition hover:bg-white/[0.07]"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-slate-700 transition hover:bg-slate-50"
                     >
                       {speedMult.toFixed(1)}×
                     </button>
@@ -692,7 +688,7 @@ export function ReplayTimelineView({
                       <button
                         type="button"
                         onClick={handleJumpToFault}
-                        className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-200 transition hover:bg-rose-500/20"
+                        className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-[11px] font-medium text-rose-700 transition hover:bg-rose-600 hover:text-white"
                       >
                         Jump to Fault ({activeTimeline.fault_count})
                       </button>
@@ -702,7 +698,7 @@ export function ReplayTimelineView({
               </div>
             </>
           ) : (
-            <div className="flex flex-1 items-center justify-center text-slate-500">
+            <div className="flex flex-1 items-center justify-center text-slate-400">
               Select a local history.sqlite3 run to inspect its timeline.
             </div>
           )}

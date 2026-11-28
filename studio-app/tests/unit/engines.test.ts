@@ -17,6 +17,7 @@ import {
   computeAutoLayout,
   parseRobotGraphYaml,
   projectDependsOn,
+  reconcileGraphFromComponents,
   validateDependencyDag,
 } from "@hiyelx/graph-engine";
 import {
@@ -194,5 +195,113 @@ describe("P4.2 shared engine packages", () => {
       expect(badServoLimits.diagnostics.some((d) => d.message.includes("min_angle_deg"))).toBe(true);
       expect(badServoLimits.diagnostics.some((d) => d.message.includes("max_torque_nm"))).toBe(true);
     }
+  });
+
+  it("reconciles visual graph and depends_on edges live from robot.yaml while preserving controllers and flow channels", () => {
+    const bundle = createStarterProjectSnapshot("canonical-mock-rover", "rover-1", "Rover 1");
+    const initialGraph = parseRobotGraphYaml(bundle.graphYaml);
+    const parsed = validateRobotConfigYaml(bundle.robotYaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // Simulate direct YAML edit: remove front_camera, add arm_lidar depending on base_imu.
+    const nextComponents = [
+      ...parsed.config.components.filter((c) => c.id !== "front_camera"),
+      {
+        id: "arm_lidar",
+        category: "spatial" as const,
+        model: "sim.range_sensor",
+        depends_on: ["base_imu"],
+        settings: { min_range_m: 0.05, max_range_m: 6.0, fov_deg: 20.0 },
+      },
+    ];
+
+    const reconciled = reconcileGraphFromComponents(
+      initialGraph,
+      bundle.layout.positions,
+      nextComponents,
+    );
+
+    const nodeIds = reconciled.graph.nodes.map((n) => n.id);
+    expect(nodeIds).toContain("arm_lidar");
+    expect(nodeIds).toContain("motion_controller");
+    expect(nodeIds).not.toContain("front_camera");
+
+    // Verify new YAML depends_on became a dependency edge & closed-loop feedback edge survived.
+    expect(
+      reconciled.graph.edges.some(
+        (e) => e.kind === "dependency" && e.source === "base_imu" && e.target === "arm_lidar",
+      ),
+    ).toBe(true);
+    expect(
+      reconciled.graph.edges.some(
+        (e) => e.kind === "feedback" && e.source === "drive_motor" && e.target === "motion_controller",
+      ),
+    ).toBe(true);
+    expect(reconciled.positions["arm_lidar"]).toBeDefined();
+  });
+
+  it("validates and round-trip patches schema_version 3 multi-part hiyelx.yaml directly in Studio", () => {
+    const v3Yaml = [
+      "# Multi-Part HIYELX Machine",
+      'schema_version: "3"',
+      "backend: sim",
+      "physics_engine: mujoco",
+      "topology:",
+      "  workspace: hiyelx-robotics",
+      "  location_path:",
+      "    - assembly-robotics-team",
+      "  machine_id: apex-cell-04",
+      '  machine_name: "Apex 6-DOF Assembly Cell #04"',
+      "parts:",
+      "  - id: main-controller",
+      "    role: main",
+      "    host: nuc-cell-04.local",
+      "    runtime:",
+      "      tick_rate_hz: 50.0",
+      "      heartbeat_timeout_ms: 500",
+      "      log_level: INFO",
+      "      history_retention_days: 14",
+      "    components:",
+      "      - id: cell_imu",
+      "        category: spatial",
+      "        model: sim.imu",
+      "        depends_on: []",
+      "        settings:",
+      "          sample_rate_hz: 100.0",
+      "      - id: ur5e_arm",
+      "        category: actuator",
+      "        model: arm.hiyelx.ur5e",
+      "        depends_on:",
+      "          - cell_imu",
+      "        settings:",
+      "          arm-model: ur5e",
+      "          simulate-time: true",
+      "          speed: 1.5",
+      "  - id: vision-edge-rpi",
+      "    role: sub_part",
+      "    parent_part: main-controller",
+      "    host: rpi-wrist-04.local",
+      "    components: []",
+      "",
+    ].join("\n");
+
+    const parsed = validateRobotConfigYaml(v3Yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.config.robot.name).toBe("Apex 6-DOF Assembly Cell #04");
+    expect(parsed.config.components.map((c) => c.id)).toEqual(["cell_imu", "ur5e_arm"]);
+
+    const patched = patchRobotConfigYamlRoundTrip(v3Yaml, {
+      ...parsed.config,
+      components: parsed.config.components.map((c) =>
+        c.id === "ur5e_arm" ? { ...c, settings: { ...c.settings, speed: 2.0 } } : c,
+      ),
+    });
+    expect(patched).toContain("# Multi-Part HIYELX Machine");
+    expect(patched).toContain('schema_version: "3"');
+    expect(patched).toContain("role: sub_part");
+    expect(patched).toContain("speed: 2");
+    expect(validateRobotConfigYaml(patched).ok).toBe(true);
   });
 });

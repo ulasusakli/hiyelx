@@ -157,6 +157,32 @@ export const historyRunsResponseSchema = z
   })
   .strict();
 
+export const motionPlanSummarySchema = z
+  .object({
+    plan_id: z.string().min(1),
+    robot_id: z.string().min(1),
+    created_at_utc: z.string().min(1),
+    seed: z.number().int(),
+    profile: z.string().min(1),
+    duration_s: z.number().nonnegative(),
+    frame_count: z.number().int().nonnegative(),
+    passed: z.boolean(),
+    status: z.string().min(1),
+    signature_sha256: z.string().min(1),
+    world_state_digest: z.string().min(1),
+    planner_algorithm: z.string().min(1),
+  })
+  .strict();
+
+export const motionPlansResponseSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    plans: z.array(motionPlanSummarySchema),
+  })
+  .strict();
+
+export type MotionPlanSummary = z.infer<typeof motionPlanSummarySchema>;
+
 export const replayTimelineFrameSchema = z
   .object({
     sequence: z.number().int().nonnegative(),
@@ -332,6 +358,11 @@ export class StudioApiClient {
   async fetchRunReplay(runId: string, signal?: AbortSignal): Promise<ReplayTimeline> {
     const validId = assertRunId(runId);
     return this.getJson(`/api/v1/history/runs/${validId}/replay`, replayTimelineSchema, signal);
+  }
+
+  async fetchMotionPlans(signal?: AbortSignal): Promise<readonly MotionPlanSummary[]> {
+    const doc = await this.getJson("/api/v1/motion/plans", motionPlansResponseSchema, signal);
+    return doc.plans;
   }
 
   /**

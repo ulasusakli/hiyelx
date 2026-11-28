@@ -252,6 +252,137 @@ export function serializeRobotGraphYaml(graph: RobotGraphDocument): string {
   return stringifyYaml(robotGraphDocumentSchema.parse(graph));
 }
 
+export interface ComponentSyncInput {
+  readonly id: string;
+  readonly category: RuntimeComponentCategory;
+  readonly model: string;
+  readonly depends_on: readonly string[];
+}
+
+function nodeKindForSyncCategory(category: RuntimeComponentCategory): StudioNodeKind {
+  if (category === "actuator") return "actuator";
+  if (category === "service") return "runtime_component";
+  return "sensor";
+}
+
+function formatComponentLabel(id: string): string {
+  return id
+    .split(/[_-]+/)
+    .filter((segment) => segment.length > 0)
+    .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
+    .join(" ");
+}
+
+/**
+ * Reconciles the visual RobotGraphDocument and canvas coordinates from validated
+ * `robot.yaml` components so direct YAML edits immediately update Robot Builder,
+ * Component Explorer, and Data Flow while preserving non-component structural nodes
+ * (e.g. controllers) and custom non-dependency data/command/feedback channels.
+ */
+export function reconcileGraphFromComponents(
+  prevGraph: RobotGraphDocument,
+  prevPositions: Readonly<Record<string, AutoLayoutPosition>>,
+  components: readonly ComponentSyncInput[],
+): {
+  readonly graph: RobotGraphDocument;
+  readonly positions: Record<string, AutoLayoutPosition>;
+} {
+  const existingByComponentId = new Map<string, GraphNode>();
+  const structuralNodes: GraphNode[] = [];
+  for (const node of prevGraph.nodes) {
+    if (node.component_id) {
+      existingByComponentId.set(node.component_id, node);
+    } else {
+      structuralNodes.push(node);
+    }
+  }
+
+  const nextNodes: GraphNode[] = [];
+  const nextPositions: Record<string, AutoLayoutPosition> = {};
+  const componentIdSet = new Set<string>();
+
+  for (const [index, comp] of components.entries()) {
+    componentIdSet.add(comp.id);
+    const existing = existingByComponentId.get(comp.id);
+    nextNodes.push({
+      id: comp.id,
+      kind: nodeKindForSyncCategory(comp.category),
+      label: existing?.label ?? formatComponentLabel(comp.id),
+      component_id: comp.id,
+      category: comp.category,
+      model: comp.model,
+    });
+    const prevPos = prevPositions[comp.id];
+    nextPositions[comp.id] = prevPos ?? {
+      x: 80 + (index % 3) * 290,
+      y: 90 + Math.floor(index / 3) * 185,
+    };
+  }
+
+  for (const [idx, node] of structuralNodes.entries()) {
+    if (componentIdSet.has(node.id)) continue;
+    nextNodes.push(node);
+    nextPositions[node.id] = prevPositions[node.id] ?? {
+      x: 370 + idx * 260,
+      y: 90,
+    };
+  }
+
+  const validNodeIds = new Set(nextNodes.map((n) => n.id));
+  const nextEdges: GraphEdge[] = [];
+  const seenEdgeIds = new Set<string>();
+
+  // 1. Project canonical lifecycle dependency edges directly from YAML `depends_on`.
+  for (const comp of components) {
+    for (const dep of comp.depends_on) {
+      if (dep === comp.id || !validNodeIds.has(dep)) continue;
+      let edgeId = `dep-${dep}-${comp.id}`;
+      let suffix = 2;
+      while (seenEdgeIds.has(edgeId)) {
+        edgeId = `dep-${dep}-${comp.id}-${suffix}`;
+        suffix += 1;
+      }
+      seenEdgeIds.add(edgeId);
+      nextEdges.push({
+        id: edgeId,
+        source: dep,
+        target: comp.id,
+        kind: "dependency",
+      });
+    }
+  }
+
+  // 2. Preserve existing non-dependency edges (data, command, feedback, physical_connection)
+  //    plus any dependency edges involving structural non-component nodes.
+  for (const edge of prevGraph.edges) {
+    if (!validNodeIds.has(edge.source) || !validNodeIds.has(edge.target)) continue;
+    if (
+      edge.kind === "dependency" &&
+      componentIdSet.has(edge.source) &&
+      componentIdSet.has(edge.target)
+    ) {
+      continue;
+    }
+    let edgeId = edge.id;
+    let suffix = 2;
+    while (seenEdgeIds.has(edgeId)) {
+      edgeId = `${edge.id}-${suffix}`;
+      suffix += 1;
+    }
+    seenEdgeIds.add(edgeId);
+    nextEdges.push({ ...edge, id: edgeId });
+  }
+
+  return {
+    graph: {
+      schema_version: SUPPORTED_GRAPH_SCHEMA_VERSION,
+      nodes: nextNodes,
+      edges: nextEdges,
+    },
+    positions: nextPositions,
+  };
+}
+
 export interface AutoLayoutPosition {
   readonly x: number;
   readonly y: number;

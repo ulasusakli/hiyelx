@@ -7,4 +7,5 @@ __pycache__/
 .DS_Store
 node_modules/
 studio-app/**/dist/
+studio-app/**/dist-cloud/
 studio-app/apps/desktop/src-tauri/target/

@@ -47,19 +47,19 @@ export function DiagnosticsView({
   return (
     <section
       aria-label="Diagnostics and Debugging"
-      className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-800 lg:grid-cols-12 lg:divide-x lg:divide-y-0"
+      className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200/80 bg-[#f6f8fb] text-slate-900 lg:grid-cols-12 lg:divide-x lg:divide-y-0"
     >
-      <div className="flex min-h-0 flex-col bg-slate-950 lg:col-span-7">
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/60 p-3">
+      <div className="flex min-h-0 flex-col bg-white lg:col-span-7">
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-200/80 bg-slate-50/80 p-3.5">
           <div className="relative min-w-[180px] flex-1">
             <Search
-              className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-500"
+              className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-slate-400"
               aria-hidden="true"
             />
             <input
               aria-label="Search structured logs"
               type="text"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pr-3 pl-8 text-xs text-slate-100 placeholder:text-slate-500"
+              className="w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-800 shadow-2xs placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/15 focus:outline-none"
               placeholder="Search message, source, fault code..."
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -69,17 +69,17 @@ export function DiagnosticsView({
           <input
             aria-label="Filter by correlation ID"
             type="text"
-            className="w-40 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-500"
+            className="w-40 rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-800 shadow-2xs placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             placeholder="Correlation-ID"
             value={correlationFilter}
             onChange={(event) => setCorrelationFilter(event.target.value)}
           />
 
-          <div className="inline-flex items-center gap-1">
+          <div className="inline-flex items-center gap-1.5">
             <Filter className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             <select
               aria-label="Filter by log level"
-              className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 font-mono text-xs text-slate-800 shadow-2xs focus:border-blue-500 focus:outline-none"
               value={levelFilter}
               onChange={(event) =>
                 setLevelFilter(event.target.value as "ALL" | StructuredLogRecord["level"])
@@ -94,89 +94,97 @@ export function DiagnosticsView({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-3 font-mono text-xs">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 font-mono text-xs">
           {filteredLogs.length === 0 ? (
-            <p className="py-10 text-center text-slate-400">
+            <p className="py-12 text-center text-slate-500">
               No structured logs match the active filters.
             </p>
           ) : (
-            <ul className="space-y-1.5">
-              {filteredLogs.map((entry) => (
-                <li
-                  key={`${entry.sequence_number}-${entry.correlation_id}-${entry.source}`}
-                  className="rounded-lg border border-slate-800 bg-slate-900/50 p-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-100">
-                      [{entry.level}] {entry.source}
-                    </span>
-                    <button
-                      type="button"
-                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-cyan-300 hover:bg-slate-700"
-                      onClick={() => setCorrelationFilter(entry.correlation_id)}
-                    >
-                      corr: {entry.correlation_id}
-                    </button>
-                  </div>
-                  <p className="mt-1 text-slate-300">{entry.message}</p>
-                  <p className="mt-1 text-[10px] text-slate-500">
-                    seq #{entry.sequence_number} · {entry.timestamp_utc}
-                    {entry.fault_code ? ` · fault: ${entry.fault_code}` : ""}
-                  </p>
-                </li>
-              ))}
+            <ul className="space-y-2">
+              {filteredLogs.map((entry) => {
+                const levelTone =
+                  entry.level === "ERROR"
+                    ? "border-rose-200 bg-rose-50/40"
+                    : entry.level === "WARNING"
+                      ? "border-amber-200 bg-amber-50/40"
+                      : "border-slate-200/80 bg-slate-50/60";
+                return (
+                  <li
+                    key={`${entry.sequence_number}-${entry.correlation_id}-${entry.source}`}
+                    className={`rounded-xl border p-3 ${levelTone}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">
+                        [{entry.level}] {entry.source}
+                      </span>
+                      <button
+                        type="button"
+                        className="rounded-md border border-blue-200/80 bg-blue-50 px-2 py-0.5 text-[11px] text-blue-700 transition hover:bg-blue-100"
+                        onClick={() => setCorrelationFilter(entry.correlation_id)}
+                      >
+                        corr: {entry.correlation_id}
+                      </button>
+                    </div>
+                    <p className="mt-1.5 text-slate-700">{entry.message}</p>
+                    <p className="mt-1 text-[10px] text-slate-400">
+                      seq #{entry.sequence_number} · {entry.timestamp_utc}
+                      {entry.fault_code ? ` · fault: ${entry.fault_code}` : ""}
+                    </p>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-col overflow-y-auto bg-slate-900/40 p-4 lg:col-span-5">
-        <div className="mb-3 border-b border-slate-800 pb-2">
-          <p className="text-[11px] font-bold tracking-wider text-cyan-400 uppercase">
-            Fault Explorer · M11
+      <div className="flex min-h-0 flex-col overflow-y-auto p-5 lg:col-span-5">
+        <div className="mb-4">
+          <p className="text-[11px] font-semibold tracking-wider text-blue-600 uppercase">
+            Fault Explorer
           </p>
-          <h2 className="mt-0.5 text-sm font-semibold text-slate-100">
+          <h2 className="mt-0.5 text-base font-semibold tracking-tight text-slate-900">
             Root-Cause Analysis Cards ({activeFaults.length})
           </h2>
         </div>
 
         {activeFaults.length === 0 ? (
-          <p className="text-xs text-slate-400">
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
             No active faults detected. Trigger a diagnostic fault sample in Monitor or connect a
             degraded Runtime session to inspect root-cause guidance.
-          </p>
+          </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {activeFaults.map(({ record, diagnosis }) => (
               <article
                 key={`${diagnosis.faultCode}-${record.correlation_id}`}
-                className="rounded-xl border border-rose-900/60 bg-slate-950 p-3 text-xs"
+                className="rounded-2xl border border-rose-200/90 bg-white p-4 text-xs shadow-2xs"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-200">
-                    <AlertOctagon className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-rose-800">
+                    <AlertOctagon className="h-4 w-4 text-rose-600" aria-hidden="true" />
                     {diagnosis.title}
                   </span>
                   <StatusBadge tone={diagnosis.severity === "error" ? "error" : "warning"}>
                     {diagnosis.faultCode}
                   </StatusBadge>
                 </div>
-                <p className="mt-1 font-mono text-[11px] text-slate-400">
+                <p className="mt-1.5 font-mono text-[11px] text-slate-500">
                   source: {record.source} · correlation: {record.correlation_id}
                 </p>
 
-                <div className="mt-2.5">
-                  <p className="font-semibold text-slate-300">Likely causes</p>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-400">
+                <div className="mt-3 rounded-xl bg-slate-50 p-3">
+                  <p className="font-semibold text-slate-700">Likely causes</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-600">
                     {diagnosis.likelyCauses.map((cause, idx) => (
                       <li key={idx}>{cause}</li>
                     ))}
                   </ul>
                 </div>
 
-                <div className="mt-2.5">
-                  <p className="font-semibold text-slate-300">Recommended checks</p>
-                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-emerald-300/90">
+                <div className="mt-2.5 rounded-xl bg-emerald-50/60 p-3">
+                  <p className="font-semibold text-emerald-900">Recommended checks</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-emerald-800">
                     {diagnosis.recommendedChecks.map((check, idx) => (
                       <li key={idx}>{check}</li>
                     ))}

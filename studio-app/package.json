@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --config apps/desktop/vite.config.ts",
     "build": "tsc --noEmit && vite build --config apps/desktop/vite.config.ts",
+    "build:cloud": "VITE_HIYELX_MODE=cloud tsc --noEmit && VITE_HIYELX_MODE=cloud vite build --config apps/desktop/vite.config.ts --outDir dist-cloud",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -17,6 +18,7 @@
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "three": "^0.187.0",
     "yaml": "^2.7.1",
     "zod": "^3.24.4",
     "zustand": "^5.0.4"
@@ -28,6 +30,7 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.4.1",
     "jsdom": "^26.1.0",
     "tailwindcss": "^4.1.7",

@@ -1,13 +1,17 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
 afterEach(() => {
   cleanup();
   useStudioUiStore.setState({
-    activeView: "builder",
+    activeView: "projects",
     activeProfile: "sim",
     selectedNodeId: null,
     activeEdgeKind: "dependency",
@@ -15,32 +19,84 @@ afterEach(() => {
   });
 });
 
-describe("P4.3–P4.5 Studio RDE Workbench", () => {
-  it("renders canonical-mock-rover workspace, adds a component, preserves YAML comments, and shows diff", () => {
+function enterCanonicalRoverMachine() {
+  render(<StudioApp />);
+  expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Canonical AMR Rover #01" }));
+  expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
+  expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
+}
+
+describe("HIYELX Studio Web Console & RDE Workbench", () => {
+  it("opens on the clean Fleet Console, lists machines without nested project layer, filters/renames/duplicates/deletes, and jumps to Replay", () => {
     render(<StudioApp />);
 
-    expect(screen.getByText("HIYELX Canonical Rover")).toBeInTheDocument();
+    expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
+    expect(screen.getByText("Apex 6-DOF Assembly Cell #04")).toBeInTheDocument();
+    expect(screen.getByText("Pilot Manipulator Cell #02")).toBeInTheDocument();
+    expect(screen.getByText("Canonical AMR Rover #01")).toBeInTheDocument();
+    expect(screen.getByText("Optical Gimbal Rig #01")).toBeInTheDocument();
+
+    // Filter to Mobile robots only
+    fireEvent.click(screen.getByRole("button", { name: "Mobile" }));
+    expect(screen.getByText("Canonical AMR Rover #01")).toBeInTheDocument();
+    expect(screen.queryByText("Apex 6-DOF Assembly Cell #04")).not.toBeInTheDocument();
+
+    // Back to All, Rename & Duplicate a machine
+    fireEvent.click(screen.getByRole("button", { name: /All Machines/ }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Duplicate Apex 6-DOF Assembly Cell #04" }),
+    );
+    expect(screen.getByText("Assembly Arm 6-DOF Copy")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit machine Optical Gimbal Rig #01" }));
+    fireEvent.change(screen.getByLabelText("Rename Optical Gimbal Rig #01"), {
+      target: { value: "Laser Tracking Gimbal #01" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm machine rename" }));
+    expect(screen.getByText("Laser Tracking Gimbal #01")).toBeInTheDocument();
+
+    // Delete duplicated machine
+    fireEvent.click(screen.getByRole("button", { name: "Delete machine Assembly Arm 6-DOF Copy" }));
+    expect(screen.queryByText("Assembly Arm 6-DOF Copy")).not.toBeInTheDocument();
+
+    // Open Replay directly from the bottom history.sqlite3 strip
+    fireEvent.click(screen.getByRole("button", { name: /Open Replay/ }));
+    expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
+  });
+
+  it("adds a component via Component Registry modal, preserves YAML comments round-trip, and displays Diff", () => {
+    enterCanonicalRoverMachine();
+
+    // Switch to Robot Builder via Right Icon Rail
+    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
     expect(screen.getByText("Lifecycle depends_on DAG valid")).toBeInTheDocument();
     expect(screen.getByText("Saved")).toBeDisabled();
 
-    // Add a mock.motor from Robot Builder palette
-    fireEvent.click(screen.getByRole("button", { name: "mock.motor" }));
+    // Open Component Registry Modal, filter Simulation, select Mock Reference Motor & add
+    fireEvent.click(screen.getByRole("button", { name: "Add Component" }));
+    fireEvent.click(screen.getByRole("button", { name: /Simulation \(/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Mock Reference Motor/ }));
+    fireEvent.change(screen.getByLabelText("New component ID"), {
+      target: { value: "aux_drive_motor" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Component to Machine" }));
     expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeEnabled();
 
-    // Switch to Config & YAML view and verify comment round-trip preservation + new component
-    fireEvent.click(screen.getByRole("button", { name: "Config & YAML" }));
+    // Switch to Code mode via Right Icon Rail -> verify comment round-trip preservation + new component
+    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
     const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     expect(editor.value).toContain("# HIYELX Canonical Simulation Rover");
-    expect(editor.value).toContain("mock_motor_1");
+    expect(editor.value).toContain("aux_drive_motor");
 
-    // Switch to Diff view and verify added lines appear
-    fireEvent.click(screen.getByRole("button", { name: "Diff" }));
+    // Inspect Diff inside Code mode repository tree
+    fireEvent.click(screen.getByRole("button", { name: /diff\.patch/ }));
     expect(screen.getByText(/changed lines/)).toBeInTheDocument();
   });
 
   it("pauses visual write-back and disables Save when user enters invalid YAML without overwriting text", () => {
-    render(<StudioApp />);
-    fireEvent.click(screen.getByRole("button", { name: "Config & YAML" }));
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
 
     const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     const brokenYaml = 'schema_version: "99"\nrobot:\n  id: broken\n  name: Broken\ncomponents: []\n';
@@ -51,37 +107,81 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
     expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeDisabled();
   });
 
-  it("switches starter templates and navigates via Command Palette", () => {
+  it("creates starter machines from Hub and navigates via Command Palette", () => {
     render(<StudioApp />);
-    fireEvent.click(screen.getByRole("button", { name: "single-sim-motor" }));
-    expect(screen.getByText("HIYELX single-sim-motor")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "+ single-sim-motor" }));
+    expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
     expect(screen.getByRole("dialog", { name: "Command Palette" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Switch to Configuration Editor/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Machine Configuration · Code/ }));
     expect(screen.getByLabelText("robot.yaml editor")).toBeInTheDocument();
   });
 
-  it("filters manifests in Component Explorer (M04) and adds a component into Robot Builder & robot.yaml", () => {
-    render(<StudioApp />);
-    fireEvent.click(screen.getByRole("button", { name: "Components" }));
+  it("synchronizes live YAML edits into Robot Builder Flowchart & Component Tree, edits JSON settings, and connects data edges", () => {
+    enterCanonicalRoverMachine();
 
-    expect(screen.getByLabelText("Component and Driver Explorer")).toBeInTheDocument();
-    const capSelect = screen.getByLabelText("Filter by capability");
-    fireEvent.change(capSelect, { target: { value: "can_stream_frames" } });
-    expect(screen.getByText("mock.camera")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add to Robot Builder" }));
-    expect(screen.getByLabelText("Visual Robot Builder")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeEnabled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Config & YAML" }));
+    // 1. Direct YAML edit in Code mode: add a new sim.range_sensor depending on base_imu
+    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
     const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
-    expect(editor.value).toContain("mock_camera_1");
+    const editedYaml =
+      editor.value +
+      [
+        '  - id: "arm_lidar"',
+        '    category: "spatial"',
+        '    model: "sim.range_sensor"',
+        "    depends_on:",
+        '      - "base_imu"',
+        "    settings:",
+        "      min_range_m: 0.05",
+        "      max_range_m: 4.0",
+        "      fov_deg: 15.0",
+        "",
+      ].join("\n");
+    fireEvent.change(editor, { target: { value: editedYaml } });
+
+    // 2. Switch to Robot Builder: arm_lidar immediately materialized in Flowchart & Tree
+    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select flowchart component arm_lidar" }));
+
+    // Edit JSON Config Code Block -> update max_range_m to 8.5 and apply
+    const jsonEditor = screen.getByLabelText("Component JSON config editor") as HTMLTextAreaElement;
+    expect(jsonEditor.value).toContain('"max_range_m": 4');
+    fireEvent.change(jsonEditor, {
+      target: {
+        value: JSON.stringify({ min_range_m: 0.05, max_range_m: 8.5, fov_deg: 15.0 }, null, 2),
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply JSON Config" }));
+
+    // Connect a custom data flow edge directly via Flowchart Output -> Input ports
+    fireEvent.click(screen.getByRole("button", { name: "Start link from arm_lidar" }));
+    fireEvent.change(screen.getByLabelText("Flowchart link type"), {
+      target: { value: "data" },
+    });
+    fireEvent.change(screen.getByLabelText("Flowchart link topic"), {
+      target: { value: "/lidar/obstacle" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect input port of drive_motor" }));
+    expect(screen.getByLabelText("Active flowchart links")).toHaveTextContent("/lidar/obstacle");
+
+    // Verify JSON config write-back updated robot.yaml round-trip with comments preserved
+    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    const updatedEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
+    expect(updatedEditor.value).toContain("# HIYELX Canonical Simulation Rover");
+    expect(updatedEditor.value).toContain("max_range_m: 8.5");
+
+    // Verify component deletion from Component Tree
+    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete component arm_lidar from tree" }));
+    expect(
+      screen.queryByRole("button", { name: "Select flowchart component arm_lidar" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("streams telemetry samples into Monitor (M10) and correlates fault cards in Diagnostics (M11)", () => {
-    render(<StudioApp />);
+  it("streams telemetry samples into Monitor and correlates fault cards in Diagnostics", () => {
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     fireEvent.click(screen.getByRole("button", { name: "Monitor" }));
     expect(screen.getByLabelText("Live Telemetry Monitor")).toBeInTheDocument();
 
@@ -96,35 +196,30 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
   });
 
   it("rejects non-loopback launch URLs in Monitor live connection panel", () => {
-    render(<StudioApp />);
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     fireEvent.click(screen.getByRole("button", { name: "Monitor" }));
 
     const input = screen.getByLabelText("Local Studio Host launch URL") as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "http://0.0.0.0:43123/live#capability=" + "A".repeat(43) } });
+    fireEvent.change(input, {
+      target: { value: "http://0.0.0.0:43123/live#capability=" + "A".repeat(43) },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Connect 127.0.0.1" }));
 
     expect(input.value).toBe("");
     expect(screen.getByRole("alert")).toHaveTextContent(/invalid_origin/);
   });
 
-  it("manages Data Flow (M06), Application Studio (M07), and opt-in Terminal in DevEnv (M08)", () => {
-    render(<StudioApp />);
+  it("manages Application Studio and opt-in Terminal in DevEnv", () => {
+    enterCanonicalRoverMachine();
 
-    // M06 Data Flow Designer
-    fireEvent.click(screen.getByRole("button", { name: "Data Flow" }));
-    expect(screen.getByLabelText("Connection and Data Flow Designer")).toBeInTheDocument();
-    expect(screen.getByText(/Closed-loop feedback active/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Add Channel" }));
-    expect(screen.getByText("robot/topic")).toBeInTheDocument();
-
-    // M07 Application Studio
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     fireEvent.click(screen.getByRole("button", { name: "Applications" }));
     expect(screen.getByLabelText("Application Studio")).toBeInTheDocument();
     expect(screen.getByText("Workflow valid")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add Workflow Task" }));
     expect(screen.getByLabelText("applications/main.yaml preview")).toHaveTextContent("task_4");
 
-    // M08 Developer Environment & Policy-Gated Terminal
     fireEvent.click(screen.getByRole("button", { name: "DevEnv" }));
     expect(screen.getByLabelText("Developer Environment")).toBeInTheDocument();
     expect(screen.getByText("Terminal locked (opt-in required)")).toBeInTheDocument();
@@ -136,83 +231,42 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
     );
   });
 
-  it("creates a 4-DOF arm simulation project via the 3-step Project Creation Wizard", () => {
-    render(<StudioApp />);
+  it("operates Motion Lab: 3D Gizmo IK, Teach & Jog waypoints, 50 Hz trajectory, and branded Python code", () => {
+    enterCanonicalRoverMachine();
 
-    fireEvent.click(screen.getByRole("button", { name: "New Project Wizard" }));
-    expect(screen.getByRole("dialog", { name: "New Project Wizard" })).toBeInTheDocument();
-
-    // Step 1: pick 4-dof-arm and proceed
-    fireEvent.click(screen.getByRole("button", { name: /4-DOF Manipulator Arm/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-
-    // Step 2: set name & select MuJoCo physics
-    const nameInput = screen.getByLabelText("Project Name") as HTMLInputElement;
-    fireEvent.change(nameInput, { target: { value: "Lab 4DOF Arm" } });
-    fireEvent.click(screen.getByRole("button", { name: /MuJoCo Full Physics/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-
-    // Step 3: review CLI command & create
-    expect(screen.getByText(/hiyelx init "Lab 4DOF Arm" --template 4-dof-arm --physics mujoco/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Create Project" }));
-
-    expect(screen.queryByRole("dialog", { name: "New Project Wizard" })).not.toBeInTheDocument();
-    expect(screen.getByText("Lab 4DOF Arm")).toBeInTheDocument();
-    expect(screen.getByText("Lifecycle depends_on DAG valid")).toBeInTheDocument();
-
-    // Verify generated YAML has backend: sim, physics_engine: mujoco, and base_yaw sim.servo
-    fireEvent.click(screen.getByRole("button", { name: "Config & YAML" }));
-    const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
-    expect(editor.value).toContain("backend: sim");
-    expect(editor.value).toContain("physics_engine: mujoco");
-    expect(editor.value).toContain("base_yaw");
-    expect(editor.value).toContain("sim.servo");
-  });
-
-  it("operates Kinematics & Motion Lab: 3D Gizmo IK, Teach & Jog waypoints, 50 Hz trajectory, and branded Python code", () => {
-    render(<StudioApp />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Kinematics" }));
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
     expect(screen.getByLabelText("3D Robot Kinematic Preview")).toBeInTheDocument();
 
-    // Jog a joint and record a second waypoint
     const yawSlider = screen.getByLabelText("base_yaw") as HTMLInputElement;
     fireEvent.change(yawSlider, { target: { value: "2.1" } });
     fireEvent.click(screen.getByRole("button", { name: /Record Waypoint/ }));
-
-    // Nudge 3D Gizmo X+ and verify live solve
     fireEvent.click(screen.getByRole("button", { name: "Gizmo x plus" }));
 
-    // Plan 50 Hz trajectory and verify Pre-Flight Safety Gates + Scrubber
     fireEvent.click(screen.getByRole("button", { name: "Plan 50 Hz Trajectory" }));
     expect(screen.getByText(/50 Hz Trajectory Ready/)).toBeInTheDocument();
     expect(screen.getByTestId("preflight-gates")).toBeInTheDocument();
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
-    // Branded Python code uses HIYELX APIs without third-party engine leaks
     const codePreview = screen.getByLabelText("Generated HIYELX motion Python code");
     expect(codePreview).toHaveTextContent("HIYELXSolver.from_project");
     expect(codePreview).toHaveTextContent("planner.analyze(trajectory)");
   });
 
-  it("runs Live 3D Simulation Stage with minimal spatial inspector, physics toggle, Read-Only lock, Fault Injection -> safe_stop(), and Diagnostics link", () => {
-    render(<StudioApp />);
+  it("runs Live 3D Simulation Stage with minimal spatial inspector, Read-Only lock, Fault Injection -> safe_stop(), and Diagnostics link", () => {
+    enterCanonicalRoverMachine();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sim Stage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Simulate" }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
 
-    // Add obstacle via floating rail & step 20 ms via transport pill
     fireEvent.click(screen.getByRole("button", { name: /Add Obstacle \(1\)/ }));
     expect(screen.getByRole("button", { name: /Add Obstacle \(2\)/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Step 20 ms" }));
     expect(screen.getByText(/steps = 1/)).toBeInTheDocument();
 
-    // Open collapsible Telemetry drawer
     fireEvent.click(screen.getByRole("button", { name: /Telemetry/ }));
     expect(screen.getByLabelText("Live simulation telemetry charts")).toBeInTheDocument();
 
-    // Switch to Physics tab -> select MuJoCo backend and Top (XY) camera
     fireEvent.click(screen.getByRole("tab", { name: "Physics" }));
     fireEvent.change(screen.getByLabelText("Simulation physics engine"), {
       target: { value: "mujoco" },
@@ -220,39 +274,127 @@ describe("P4.3–P4.5 Studio RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Üst (XY)" }));
     expect(screen.getByText("HIYELX MuJoCo")).toBeInTheDocument();
 
-    // Switch to Faults tab -> locked by default (Read-Only Lock)
     fireEvent.click(screen.getByRole("tab", { name: "Faults" }));
     const torqueBtn = screen.getByRole("button", { name: /Inject Torque Saturation/ });
     expect(torqueBtn).toBeDisabled();
 
-    // Unlock simulation controls and inject torque saturation -> triggers safe_stop()
     fireEvent.click(screen.getByRole("button", { name: /Read-Only Locked/ }));
     expect(torqueBtn).toBeEnabled();
     fireEvent.click(torqueBtn);
     expect(screen.getByText("SAFE-STOP ACTIVE")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("TORQUE_SATURATION");
 
-    // Verify fault automatically propagated to Diagnostics (M11)
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
   });
 
   it("replays persisted history.sqlite3 runs, jumps to fault frames, and correlates to Diagnostics", () => {
-    render(<StudioApp />);
+    enterCanonicalRoverMachine();
 
-    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
     expect(screen.getByText("arm-6dof-sim")).toBeInTheDocument();
 
-    // Jump directly to the fault frame and verify reconstructed degraded resource state
     fireEvent.click(screen.getByRole("button", { name: /Jump to Fault/ }));
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
     expect(screen.getByText("shoulder_servo")).toBeInTheDocument();
     expect(screen.getByText("failed")).toBeInTheDocument();
 
-    // Correlate directly into Diagnostics view
     fireEvent.click(screen.getByRole("button", { name: "Inspect in Diagnostics" }));
     expect(screen.getByLabelText("Diagnostics and Debugging")).toBeInTheDocument();
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+  });
+
+  it("operates Motion Arena: Auto Pick & Place, intermediate via-point insertion, Control Theory Lab, and Robotics-AI Policy Bridge", () => {
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Auto Pick & Place/ }));
+    expect(screen.getByText(/7 adım/)).toBeInTheDocument();
+    expect(screen.getByText(/50 Hz Trajectory Ready/)).toBeInTheDocument();
+
+    const viaButtons = screen.getAllByRole("button", { name: /\+ Via/ });
+    fireEvent.click(viaButtons[0]!);
+    expect(screen.getByText("Hareket Sırası & Ara Noktalar (8 adım)")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Plan 50 Hz Trajectory" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Control Theory" }));
+    expect(screen.getByLabelText("Closed-loop tracking response chart")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Receding-Horizon MPC Preview/ }));
+    expect(screen.getByText(/Closed-Loop Response/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Robotics AI" }));
+    expect(screen.getByText(/HIYELX Physical-AI Policy Safety Shield/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Export Episode JSON/ })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Planner & SDK" }));
+    fireEvent.click(screen.getByRole("button", { name: "Front" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Obstacle" }));
+    expect(screen.getByLabelText("Generated HIYELX motion Python code")).toHaveTextContent(
+      "plan_collision_free_path",
+    );
+  });
+
+  it("hands off a planned 50 Hz motion trajectory directly into 3D Simulation with conveyors and accelerated dynamic objects", () => {
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Auto Pick & Place/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Send to 3D Simulation/ }));
+
+    expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
+    expect(screen.getByText(/Motion Plan Active/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Conveyor$/ }));
+    expect(screen.getByText("Conveyor Belts (2)")).toBeInTheDocument();
+    const speedSlider = screen.getByLabelText("Main Infeed Conveyor speed") as HTMLInputElement;
+    fireEvent.change(speedSlider, { target: { value: "0.22" } });
+    const accelSlider = screen.getByLabelText(
+      "Main Infeed Conveyor acceleration",
+    ) as HTMLInputElement;
+    fireEvent.change(accelSlider, { target: { value: "0.08" } });
+    expect(speedSlider.value).toBe("0.22");
+    expect(accelSlider.value).toBe("0.08");
+
+    fireEvent.click(screen.getByRole("button", { name: /\+ Box/ }));
+    expect(screen.getByText("Dynamic Objects (4)")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Workpiece conveyor binding"), {
+      target: { value: "__free__" },
+    });
+    const vxInput = screen.getByLabelText("Workpiece vx") as HTMLInputElement;
+    const axInput = screen.getByLabelText("Workpiece ax") as HTMLInputElement;
+    fireEvent.change(vxInput, { target: { value: "0.15" } });
+    fireEvent.change(axInput, { target: { value: "0.05" } });
+    expect(vxInput.value).toBe("0.15");
+    expect(axInput.value).toBe("0.05");
+
+    fireEvent.click(screen.getByRole("button", { name: "Step 20 ms" }));
+    expect(screen.getByText(/steps = 1/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Edit Motion Plan/ }));
+    expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
+  });
+
+  it("runs 6-stage TOPP-RA hybrid pipeline with signed MotionPlanSnapshot, phase plane chart, and HiyelxMotionService SDK", () => {
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+
+    fireEvent.change(screen.getByLabelText("Motion profile"), { target: { value: "toppra" } });
+    fireEvent.change(screen.getByLabelText("Planner deterministic seed"), {
+      target: { value: "77" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Auto Pick & Place/ }));
+
+    expect(screen.getByTestId("six-stage-pipeline")).toBeInTheDocument();
+    expect(screen.getByText(/MotionPlanSnapshot · plan-/)).toBeInTheDocument();
+    expect(screen.getByLabelText("TOPP-RA phase plane chart")).toBeInTheDocument();
+    expect(screen.getByTestId("profile-comparison")).toBeInTheDocument();
+
+    const sdkCode = screen.getByLabelText("Generated HIYELX motion Python code");
+    expect(sdkCode).toHaveTextContent("HiyelxMotionService");
+    expect(sdkCode).toHaveTextContent("WorldState");
+    expect(sdkCode).toHaveTextContent("service.plan_move(");
+    expect(sdkCode).toHaveTextContent("seed=77");
   });
 });
