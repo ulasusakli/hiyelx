@@ -1,4 +1,4 @@
-name: Quality gate
+name: Quality Gate
 
 on:
   push:
@@ -9,50 +9,14 @@ permissions:
   contents: read
 
 jobs:
-  quality:
+  python-linux:
+    name: Python Quality Gate (Ubuntu)
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
 
-      - name: Install uv and Python
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          python-version: "3.12"
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --locked --dev
-
-      - name: Ruff
-        run: uv run ruff check .
-
-      - name: Pyright
-        run: uv run pyright
-
-      - name: pytest
-        run: uv run pytest
-
-      - name: v1.0 quickstart CLI smoke
-        run: |
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
-          uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
-
-      - name: Clean installed wheel smoke
-        run: uv run python scripts/verify_clean_install.py
-
-  macos-runtime-portability:
-    runs-on: macos-15-intel
-    timeout-minutes: 20
-    env:
-      TMPDIR: /tmp
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Install uv and Python
+      - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@v10.2.0
         with:
           python-version: "3.12"
@@ -61,12 +25,52 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked --dev
 
-      - name: Focused v1.0 runtime, kinematics, simulation, and Studio portability tests
+      - name: Ruff lint
+        run: uv run ruff check src tests scripts
+
+      - name: Pyright strict typecheck
+        run: uv run pyright
+
+      - name: Pytest suite
+        run: uv run pytest
+
+      - name: Quickstart CLI smoke
+        run: |
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
+          uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
+
+      - name: Clean installed wheel verification
+        run: uv run python scripts/verify_clean_install.py
+
+  python-macos:
+    name: Runtime & Studio Portability (macOS)
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      TMPDIR: /tmp
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --locked --dev
+
+      - name: Focused runtime, kinematics, motion, config v3, and Studio tests
         run: >-
           uv run pytest
           tests/unit/presets/test_sim_presets.py
           tests/unit/kinematics/test_kinematics_solver.py
           tests/unit/motion/test_motion_planner.py
+          tests/unit/motion/test_motion_service_pipeline.py
+          tests/unit/test_config_v3_and_deploy.py
           tests/unit/simulation/test_preview.py
           tests/unit/simulation/test_simulation_backends.py
           tests/unit/runtime/test_history.py
@@ -76,6 +80,7 @@ jobs:
           tests/unit/studio/test_host.py
           tests/unit/studio/test_replay.py
           tests/unit/studio/test_telemetry_stream.py
+          tests/unit/studio/test_web_console.py
           tests/unit/project/test_init_templates.py
           tests/unit/project/test_project_engine.py
           tests/unit/manifests/test_manifest_engine.py
@@ -88,17 +93,18 @@ jobs:
           tests/studio/test_p1_preservation.py
           tests/unit/test_verify_clean_install.py
 
-      - name: v1.0 quickstart CLI smoke
+      - name: Quickstart CLI smoke
         run: |
           tmp_dir="$(mktemp -d /tmp/hiyelx-qs.XXXXXX)"
           trap 'rm -rf "$tmp_dir"' EXIT
           uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
           uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
 
-      - name: Clean installed wheel RTO-3 journey
+      - name: Clean installed wheel verification
         run: uv run python scripts/verify_clean_install.py
 
   studio-app:
+    name: HIYELX Studio (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -116,7 +122,7 @@ jobs:
         with:
           version: 11
 
-      - name: Setup Node.js
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -132,5 +138,5 @@ jobs:
       - name: Studio Vitest suite
         run: pnpm test
 
-      - name: Studio production build
-        run: pnpm build
+      - name: Build local & cloud Studio bundles
+        run: pnpm build && pnpm build:cloud

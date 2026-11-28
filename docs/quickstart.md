@@ -1,209 +1,125 @@
-# HIYELX Tutorial — Zero to Simulation in 10 Minutes
+# Quickstart — Zero to Simulation in 10 Minutes
 
-This guide walks you from a clean macOS or Linux machine to your first simulated robot, 50 Hz trajectory, fault verification, and `history.sqlite3` replay — step by step, with no physical hardware or cloud account needed.
-
----
-
-## Step 0 — Install Prerequisites (1 min)
-
-HIYELX uses **Python 3.12+** managed automatically by [`uv`](https://docs.astral.sh/uv/).
-
-```bash
-# macOS / Linux — install uv
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-*(Optional — only needed if you want to run the full TypeScript HIYELX Studio app)*: install **Node.js 20+** and `pnpm`:
-
-```bash
-npm install -g pnpm
-```
+Go from a clean macOS or Linux machine to a validated simulated robot, 50 Hz TOPP-RA trajectory, fault-verified `safe_stop()`, `history.sqlite3` replay, and 3D HIYELX Studio — with zero physical hardware or cloud account required.
 
 ---
 
-## Step 1 — Download & Install HIYELX (2 min)
+## 1. Prerequisites
+
+- **Python 3.12+** managed by [`uv`](https://docs.astral.sh/uv/):
+  ```bash
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  ```
+- *(Optional, for HIYELX Studio)* **Node.js 20+** and `pnpm`:
+  ```bash
+  npm install -g pnpm
+  ```
+
+---
+
+## 2. Clone & Install
 
 ```bash
 git clone https://github.com/ulasusakli/hiyelx.git
 cd hiyelx
 uv sync --all-groups
-```
-
-Verify the CLI works:
-
-```bash
 uv run hiyelx --help
 ```
 
 ---
 
-## Step 2 — Create Your First Robot Project (1 min)
-
-Generate a complete 6-DOF robot arm simulation project with one command:
+## 3. Create & Validate a Simulated Robot
 
 ```bash
 uv run hiyelx init my-arm --template 6-dof-arm --physics kinematic
-```
-
-Validate the generated configuration:
-
-```bash
 uv run hiyelx validate-config my-arm/hiyelx.yaml
+# Output: configuration=valid
 ```
 
-You should see:
+Available starter templates: `4-dof-arm`, `6-dof-arm`, `diff-drive`, `gimbal`, `blank`.
 
-```text
-configuration=valid
-```
-
-What `hiyelx init` created inside `my-arm/`:
-- `hiyelx.yaml` — robot topology, joints, sensors, and simulation backend
-- `models/robot.urdf` — kinematic chain geometry
-- `programs/main.py` — starter motion program
+Generated structure:
+- `hiyelx.yaml` — topology, actuators, sensors, and simulation backend
+- `models/robot.urdf` — kinematic chain geometry including terminal `flange_to_tool0`
+- `programs/main.py` — starter motion script
 - `tests/test_motion.py` — automated motion test template
 
 ---
 
-## Step 3 — Run the Built-In Simulation Demo (1 min)
-
-Run the deterministic loopback motor demo to verify your local runtime:
-
-```bash
-uv run hiyelx demo sim-motor
-```
-
----
-
-## Step 4 — Plan a 50 Hz Motion & Test `safe_stop()` in Python (2 min)
-
-Run this short script right from the repository root (using your new `my-arm` project):
+## 4. Plan a 50 Hz Trajectory & Verify `safe_stop()`
 
 ```bash
 uv run python - <<'EOF'
 from hiyelx.config.v2 import load_robot_config
 from hiyelx.kinematics import HIYELXSolver, JointTarget
-from hiyelx.motion import HIYELXMotionPlanner
+from hiyelx.motion import HiyelxMotionService, MotionConstraints
 from hiyelx.simulation import (
     FaultInjectionSpec,
     SimulationFaultTriggeredError,
     create_simulation_backend,
 )
 
-# 1. Solve kinematics & plan a 50 Hz S-curve trajectory
+# 1. Plan & verify a SHA-256 signed 50 Hz TOPP-RA trajectory
 solver = HIYELXSolver.from_project("my-arm/hiyelx.yaml")
-planner = HIYELXMotionPlanner(solver)
+service = HiyelxMotionService(solver, dt_s=0.02)
 
-start_q = {
-    "joint_1": 0.2,
-    "joint_2": 0.5,
-    "joint_3": 0.8,
-    "joint_4": 0.1,
-    "joint_5": 0.6,
-    "joint_6": 0.0,
-}
-goal_q = {
-    "joint_1": 0.8,
-    "joint_2": 0.7,
-    "joint_3": 1.1,
-    "joint_4": 0.3,
-    "joint_5": 0.9,
-    "joint_6": 0.4,
-}
+start_q = JointTarget({"joint_1": 0.0, "joint_2": 0.42, "joint_3": 1.05, "joint_4": 0.0, "joint_5": 0.78, "joint_6": 0.0})
+goal_q = JointTarget({"joint_1": 0.65, "joint_2": 0.55, "joint_3": 0.90, "joint_4": 0.25, "joint_5": 0.60, "joint_6": 0.30})
 
-trajectory = planner.plan_path(
-    [JointTarget(start_q), JointTarget(goal_q)],
-    profile="s_curve",
-    max_speed=0.6,
-)
-report = planner.analyze(trajectory)
-assert report.passed
-print(f"Trajectory ready: {len(trajectory.points)} points ({trajectory.duration_s:.2f}s)")
+snapshot = service.plan_move(start_q, goal_q, constraints=MotionConstraints(seed=42), profile="toppra")
+assert snapshot.verify_signature() and snapshot.report.passed
+print(f"Plan verified: {len(snapshot.trajectory.points)} pts ({snapshot.trajectory.duration_s:.2f}s)")
 
-# 2. Step the 50 Hz simulation backend & verify Fault Injection -> safe_stop()
-config = load_robot_config("my-arm/hiyelx.yaml")
-backend = create_simulation_backend(config)
+# 2. Step the 50 Hz simulator & verify Fault Injection -> safe_stop()
+backend = create_simulation_backend(load_robot_config("my-arm/hiyelx.yaml"))
 backend.step(0.02)
-
 backend.inject_fault(FaultInjectionSpec(kind="torque_saturation", torque_multiplier=1.6))
 try:
     backend.step(0.02)
 except SimulationFaultTriggeredError as err:
     print(f"Fault caught: {err.fault_kind}")
 
-state = backend.read_state()
-assert state.safe_stopped
-print(f"Fault verified: safe_stopped={state.safe_stopped}")
+assert backend.read_state().safe_stopped
+print("safe_stop=verified")
 EOF
-```
-
-Expected output:
-
-```text
-Trajectory ready: ... points (...s)
-Fault caught: torque_saturation
-Fault verified: safe_stopped=True
 ```
 
 ---
 
-## Step 5 — Record a Local Run & Open HIYELX Studio (3 min)
+## 5. Record a Local Run & Launch HIYELX Studio
 
-### 5A. Record a Local Runtime Session to `history.sqlite3`
-
-Open **Terminal 1**:
+### Record a local session to `history.sqlite3`
 
 ```bash
+# Terminal 1
 uv run hiyelx runtime start examples/configs/sim-motor.yaml --session my-first-run
-```
 
-Open **Terminal 2**:
-
-```bash
+# Terminal 2
 uv run hiyelx runtime status --session my-first-run
 uv run hiyelx runtime runs list
 uv run hiyelx runtime stop --session my-first-run
 ```
 
-Your run is now safely stored in local SQLite (`history.sqlite3`).
-
-### 5B. Open HIYELX Studio
-
-To open the full **HIYELX Studio** workbench (Robot Builder, Kinematics Lab, 3D Sim Stage, and History Replay):
+### Launch HIYELX Studio locally (`127.0.0.1` loopback)
 
 ```bash
-cd studio-app
-pnpm install --frozen-lockfile
-pnpm dev
+cd studio-app && pnpm install --frozen-lockfile && pnpm build && cd ..
+uv run hiyelx studio --web
 ```
 
-Inside Studio:
-1. **New Project Wizard:** Create a `4-dof-arm` or `6-dof-arm` project in 3 clicks.
-2. **Kinematics:** Drag the 3D gizmo, plan a 50 Hz trajectory, and check Pre-Flight gates.
-3. **Sim Stage:** Click **Play**, toggle **Telemetry**, add obstacles, and unlock **Read-Only Locked** to test Fault Injection → `safe_stop()`.
-4. **Replay:** Scrub through recorded `history.sqlite3` runs, click **Jump to Fault**, and inspect reconstructed resource states.
+Opens **HIYELX Studio** directly in your browser on `http://127.0.0.1:<port>/app/` (zero login barrier, auto-authenticated via ephemeral capability token):
 
-*(Tip: To connect Studio live to your local `StudioHost`, run `uv run hiyelx studio` and paste its `http://127.0.0.1:<port>/live#capability=...` URL into the **Monitor** tab.)*
+1. **Fleet Console:** Manage `Workspace → Location (Team) → Machine`.
+2. **Configure (`Connection · Robot Builder · Code`):** Wire components, apply Templates (`★` Favorites), author the per-machine Working Environment, and edit `hiyelx.yaml` / `robot.yaml`.
+3. **Motion:** Explore 5 Sample Motion Routes, drag the 3D TCP target, inspect RGB `TF` frames, and verify Pre-Flight gates.
+4. **Simulate:** Execute 50 Hz plans in the CAD WebGL2 stage and trigger Fault Injection → `safe_stop()`.
+5. **Observe:** Scrub recorded `history.sqlite3` sessions in Replay and inspect Diagnostics.
 
 ---
 
-## Optional: Enable MuJoCo or PyBullet Physics
+## Optional Physics Backends & Cleanup
 
-Switch `physics_engine: kinematic` to `mujoco` or `pybullet` in `my-arm/hiyelx.yaml` after installing the optional adapter:
+Switch `physics_engine: kinematic` to `mujoco` or `pybullet` after installing the optional extra (`uv pip install -e ".[mujoco]"` or `". [pybullet]"`).
 
-```bash
-uv pip install -e ".[mujoco]"     # or ".[pybullet]"
-```
-
-No application code changes are required.
-
----
-
-## Troubleshooting
-
-- **macOS `AF_UNIX` path length error when running `pytest`:** Run with `TMPDIR=/tmp uv run pytest`.
-- **Clean up your tutorial folder:** `rm -rf my-arm`.
-- **Verify full repository health:**
-  ```bash
-  uv run ruff check . && uv run pyright && TMPDIR=/tmp uv run pytest
-  ```
+- **macOS `pytest` socket length note:** Run with `TMPDIR=/tmp uv run pytest`.
+- **Clean up tutorial folder:** `rm -rf my-arm`.

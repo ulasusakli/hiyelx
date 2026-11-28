@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: HIYELX Documentation
+    url: https://github.com/ulasusakli/hiyelx/blob/main/docs/README.md
+    about: Architecture specs, quickstart, ADRs, and v0.8 → v2.0 project plan.
+  - name: Security Policy
+    url: https://github.com/ulasusakli/hiyelx/blob/main/SECURITY.md
+    about: Report security or local-host boundary issues privately.

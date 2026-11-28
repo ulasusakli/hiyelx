@@ -1,0 +1,37 @@
+name: Milestone Task / Feature Request
+description: Propose or track a scoped work item aligned with the v0.8 → v2.0 Project Plan
+title: "[Task]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: milestone
+    attributes:
+      label: Target Milestone
+      options:
+        - v1.0 (Local-First RDE Public Release)
+        - v1.5 (Hardware & Field Deployment)
+        - v2.0 (Pre-Seed Platform & Cloud Control Plane)
+    validations:
+      required: true
+
+  - type: input
+    id: wbs
+    attributes:
+      label: WBS / Phase Reference
+      placeholder: "e.g. P1.2 — MuJoCo Live Telemetry Bridge (see docs/PROJECT_PLAN.md)"
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Objective & Bounded Scope
+      description: What capability is being added or changed, and what is explicitly out of scope?
+    validations:
+      required: true
+
+  - type: textarea
+    id: exit_criteria
+    attributes:
+      label: Exit Criteria & Verification
+      description: Concrete acceptance tests and quality-gate checks proving completion.
+    validations:
+      required: true

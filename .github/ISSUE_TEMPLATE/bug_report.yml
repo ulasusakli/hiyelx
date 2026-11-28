@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a reproducible bug in HIYELX Runtime, Motion, Simulation, or Studio
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subsystem
+      options:
+        - Core Runtime / HAL
+        - Config v2/v3 / CLI
+        - Kinematics & Motion
+        - 3D Simulation / Physics
+        - HIYELX Studio UI
+        - Driver SDK / Hardware
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug and expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Commands, `hiyelx.yaml` snippet, or Studio steps to reproduce.
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "e.g. macOS 15 arm64, Python 3.12, Node 24, commit SHA"
+    validations:
+      required: true
