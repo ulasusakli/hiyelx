@@ -565,10 +565,21 @@ export function buildKinematicChainFromRobotConfig(
     };
   }
 
-  // 2. Articulated discrete joint actuators (sim.servo, motor.dynamixel.*, sim.bldc, mock.motor)
+  // 2. Articulated discrete joint actuators (exclude wheeled traction motors so diff-drive bases
+  //    never mutate into a vertical 2-joint stick arm!)
+  const isWheelActuator = (id: string, model: string): boolean => {
+    const lower = id.toLowerCase();
+    return (
+      lower.includes("wheel") ||
+      lower.includes("traction") ||
+      lower.includes("drive_motor") ||
+      (model === "sim.bldc" && (lower.includes("left") || lower.includes("right")))
+    );
+  };
   const jointComps = config.components.filter(
     (c) =>
       c.category === "actuator" &&
+      !isWheelActuator(c.id, c.model) &&
       (c.model === "sim.servo" ||
         c.model.startsWith("motor.dynamixel") ||
         c.model === "sim.bldc" ||
@@ -576,8 +587,25 @@ export function buildKinematicChainFromRobotConfig(
   );
   if (jointComps.length < 2) return null;
 
+  const isPanTiltGimbal =
+    jointComps.length === 2 &&
+    !resolvedGripper &&
+    (jointComps.some((c) => /pan|tilt|gimbal/i.test(c.id)) ||
+      /gimbal/i.test(config.robot.id) ||
+      /gimbal/i.test(config.robot.name));
+
+  // Match canonical URDF geometry from PRESET_KINEMATIC_CHAINS so 6-DOF, 4-DOF, and 2-Axis Gimbal
+  // machines maintain bit-for-bit Python URDF parity while respecting live YAML joint limits!
+  const referencePreset: KinematicChainSpec | null = isPanTiltGimbal
+    ? PRESET_KINEMATIC_CHAINS["gimbal"]!
+    : jointComps.length === 6
+      ? PRESET_KINEMATIC_CHAINS["6-dof-arm"]!
+      : jointComps.length === 4
+        ? PRESET_KINEMATIC_CHAINS["4-dof-arm"]!
+        : null;
+
   const degToRad = Math.PI / 180;
-  const defaultOrigins: readonly (readonly [number, number, number])[] = [
+  const fallbackOrigins: readonly (readonly [number, number, number])[] = [
     [0, 0, 0.125],
     [0, 0.044, 0.06],
     [0, -0.038, 0.24],
@@ -585,30 +613,32 @@ export function buildKinematicChainFromRobotConfig(
     [0, 0, 0.115],
     [0, 0, 0.065],
   ];
-  const defaultHomeAngles = [0.0, 0.42, 1.02, 0.0, 0.78, 0.0];
+  const fallbackHomeAngles = [0.0, 0.42, 1.02, 0.0, 0.78, 0.0];
 
   const joints: JointSpec[] = jointComps.map((comp, idx) => {
+    const refJoint = referencePreset?.joints[idx] ?? null;
     const minDeg = readNum(comp.settings, "min_angle_deg", -150);
     const maxDeg = readNum(comp.settings, "max_angle_deg", 150);
     const maxSpeedDeg = readNum(comp.settings, "max_speed_deg_per_s", 240);
     const maxVelFromRad = readNum(comp.settings, "max_velocity_rad_s", Number.NaN);
-    const maxTorque = readNum(comp.settings, "max_torque_nm", 1.4);
+    const maxTorque = readNum(comp.settings, "max_torque_nm", refJoint?.limit.maxEffortNm ?? 1.4);
     const maxVelRad = Number.isFinite(maxVelFromRad)
       ? Math.max(0.5, maxVelFromRad)
       : Math.max(0.5, maxSpeedDeg * degToRad);
     const lowerRad = Number((minDeg * degToRad).toFixed(4));
     const upperRad = Number((maxDeg * degToRad).toFixed(4));
-    const idealHome = defaultHomeAngles[idx] ?? 0.0;
+    const idealHome = refJoint?.homeRad ?? fallbackHomeAngles[idx] ?? 0.0;
     const clampedHome = Number(
       Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
     );
     return {
       name: comp.id,
-      parentLink: idx === 0 ? "base_link" : `link_${idx}`,
-      childLink: idx === jointComps.length - 1 ? "ee_link" : `link_${idx + 1}`,
-      originXyz: defaultOrigins[idx] ?? ([0, 0, 0.12] as const),
-      originRpy: [0, 0, 0] as const,
-      axisXyz: inferAxisFromJointName(comp.id, idx),
+      parentLink: refJoint?.parentLink ?? (idx === 0 ? "base_link" : `link_${idx}`),
+      childLink:
+        refJoint?.childLink ?? (idx === jointComps.length - 1 ? "ee_link" : `link_${idx + 1}`),
+      originXyz: refJoint?.originXyz ?? fallbackOrigins[idx] ?? ([0, 0, 0.12] as const),
+      originRpy: refJoint?.originRpy ?? ([0, 0, 0] as const),
+      axisXyz: refJoint?.axisXyz ?? inferAxisFromJointName(comp.id, idx),
       homeRad: clampedHome,
       limit: {
         lowerRad,
@@ -616,7 +646,7 @@ export function buildKinematicChainFromRobotConfig(
         maxVelocityRadS: Number(maxVelRad.toFixed(4)),
         maxAccelerationRadS2: Number((maxVelRad * 2.0).toFixed(4)),
         maxEffortNm: maxTorque,
-        maxJerkRadS3: 25.0,
+        maxJerkRadS3: refJoint?.limit.maxJerkRadS3 ?? 25.0,
       },
     };
   });
@@ -626,9 +656,9 @@ export function buildKinematicChainFromRobotConfig(
     id: `active:${config.robot.id}`,
     label: `HIYELX Robotics · ${cleanDiscreteName} (${joints.length}-DOF Active YAML)`,
     baseLink: "base_link",
-    toolOffsetXyz: [0, 0, 0.07],
+    toolOffsetXyz: referencePreset?.toolOffsetXyz ?? ([0, 0, 0.07] as const),
     joints,
-    gripper: resolvedGripper,
+    gripper: isPanTiltGimbal ? null : resolvedGripper,
   };
 }
 

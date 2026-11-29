@@ -417,7 +417,8 @@ export interface WorkspacePlatformState {
   readonly favoriteTemplateIds?: readonly string[];
 }
 
-const STORAGE_KEY = "hiyelx.studio.workspace.v2";
+const LEGACY_STORAGE_KEY_V2 = "hiyelx.studio.workspace.v2";
+const STORAGE_KEY = "hiyelx.studio.workspace.v3";
 
 export function resolveStudioRuntimeEnv(): StudioRuntimeEnv {
   const envRecord = (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
@@ -1261,7 +1262,16 @@ export function createDefaultWorkspacePlatformState(
         { id: "folder-actuators", name: "Arm Actuators" },
         { id: "folder-sensors", name: "Safety & Perception" },
       ],
-      componentFolders: {},
+      componentFolders: {
+        joint_1: "folder-actuators",
+        joint_2: "folder-actuators",
+        joint_3: "folder-actuators",
+        joint_4: "folder-actuators",
+        joint_5: "folder-actuators",
+        joint_6: "folder-actuators",
+        tool_gripper: "folder-actuators",
+        wrist_imu: "folder-sensors",
+      },
       createdAt: now,
       parts: [
         {
@@ -1285,7 +1295,7 @@ export function createDefaultWorkspacePlatformState(
               prefix: "arm",
               disabled: false,
               variables: { can_interface: "can0", max_speed_scale: 0.75 },
-              overrides: { arm_end_gripper: { max_force_n: 32.0 } },
+              overrides: { tool_gripper: { max_force_n: 36.0 } },
             },
           ],
           services: [
@@ -1322,10 +1332,10 @@ export function createDefaultWorkspacePlatformState(
           triggers: [
             {
               id: "trig-torque-guard",
-              name: "Joint Torque Saturation Safe-Stop",
+              name: "Shoulder Joint Torque Saturation Safe-Stop",
               enabled: true,
               event: "sensor_threshold",
-              sourceComponent: "shoulder_pitch",
+              sourceComponent: "joint_2",
               metric: "torque_ratio",
               operator: "gt",
               threshold: 0.92,
@@ -1403,6 +1413,17 @@ export function createDefaultWorkspacePlatformState(
       agentVersion: "hiyelx-agent 1.0.0",
       offlineCachePolicy: "unlimited-local-first",
       activePartId: "main-controller",
+      folders: [
+        { id: "folder-4dof-actuators", name: "4-DOF Arm Actuators" },
+        { id: "folder-4dof-tooling", name: "End-of-Arm Tooling" },
+      ],
+      componentFolders: {
+        base_yaw: "folder-4dof-actuators",
+        shoulder_pitch: "folder-4dof-actuators",
+        elbow_pitch: "folder-4dof-actuators",
+        wrist_pitch: "folder-4dof-actuators",
+        end_gripper: "folder-4dof-tooling",
+      },
       createdAt: now,
       parts: [
         {
@@ -1418,6 +1439,55 @@ export function createDefaultWorkspacePlatformState(
           tickRateHz: 50,
           heartbeatTimeoutMs: 500,
           fragmentAttachments: [],
+          services: [
+            {
+              id: "motion_service",
+              name: "HIYELX Motion Service (TOPP-RA)",
+              serviceType: "hiyelx.motion.v1",
+              model: "toppra-birrt",
+              enabled: true,
+              dependsOn: [],
+              settings: { default_profile: "toppra", seed: 42, enable_chomp_smoothing: true },
+            },
+            {
+              id: "history_capture",
+              name: "Local SQLite Data Capture",
+              serviceType: "hiyelx.data_capture.v1",
+              model: "sqlite-wal",
+              enabled: true,
+              dependsOn: [],
+              settings: { store: "history.sqlite3", retention_days: 7 },
+            },
+          ],
+          triggers: [
+            {
+              id: "trig-pilot-shoulder-torque",
+              name: "Shoulder Torque > 90% Safe-Stop",
+              enabled: true,
+              event: "sensor_threshold",
+              sourceComponent: "shoulder_pitch",
+              metric: "torque_ratio",
+              operator: "gt",
+              threshold: 0.9,
+              action: "safe_stop",
+              actionTarget: null,
+              cooldownSeconds: 2.0,
+            },
+          ],
+          jobs: [
+            {
+              id: "job-pilot-bench-calib",
+              name: "Bench Kinematics & Zero-Offset Check",
+              enabled: true,
+              scheduleType: "on_startup",
+              intervalSeconds: null,
+              cron: null,
+              taskKind: "calibration",
+              target: "applications/bench_calib.yaml",
+              timeoutSeconds: 60,
+              requirePreflightPass: true,
+            },
+          ],
         },
       ],
     },
@@ -1434,6 +1504,16 @@ export function createDefaultWorkspacePlatformState(
       agentVersion: "hiyelx-agent 1.0.0",
       offlineCachePolicy: "unlimited-local-first",
       activePartId: "main-controller",
+      folders: [
+        { id: "folder-rover-drive", name: "Drivetrain & Odometry" },
+        { id: "folder-rover-perception", name: "Perception & Spatial" },
+      ],
+      componentFolders: {
+        wheel_encoder: "folder-rover-drive",
+        drive_motor: "folder-rover-drive",
+        base_imu: "folder-rover-perception",
+        front_camera: "folder-rover-perception",
+      },
       createdAt: now,
       parts: [
         {
@@ -1460,6 +1540,55 @@ export function createDefaultWorkspacePlatformState(
               overrides: {},
             },
           ],
+          services: [
+            {
+              id: "navigation_service",
+              name: "HIYELX 2D Hybrid A* Navigation",
+              serviceType: "hiyelx.navigation.v1",
+              model: "hybrid-astar-2d",
+              enabled: true,
+              dependsOn: ["base_imu"],
+              settings: { footprint_radius_m: 0.28, max_linear_mps: 1.2 },
+            },
+            {
+              id: "history_capture",
+              name: "Local SQLite Data Capture",
+              serviceType: "hiyelx.data_capture.v1",
+              model: "sqlite-wal",
+              enabled: true,
+              dependsOn: [],
+              settings: { store: "history.sqlite3", retention_days: 7 },
+            },
+          ],
+          triggers: [
+            {
+              id: "trig-rover-imu-tilt",
+              name: "Chassis Tilt / Impact Safe-Stop",
+              enabled: true,
+              event: "sensor_threshold",
+              sourceComponent: "base_imu",
+              metric: "tilt_deg",
+              operator: "gt",
+              threshold: 25.0,
+              action: "safe_stop",
+              actionTarget: null,
+              cooldownSeconds: 2.0,
+            },
+          ],
+          jobs: [
+            {
+              id: "job-rover-odometry-check",
+              name: "Odometry & IMU Bias Calibration",
+              enabled: true,
+              scheduleType: "on_startup",
+              intervalSeconds: null,
+              cron: null,
+              taskKind: "calibration",
+              target: "applications/odometry_check.yaml",
+              timeoutSeconds: 45,
+              requirePreflightPass: true,
+            },
+          ],
         },
       ],
     },
@@ -1476,6 +1605,16 @@ export function createDefaultWorkspacePlatformState(
       agentVersion: "hiyelx-agent 1.0.0",
       offlineCachePolicy: "unlimited-local-first",
       activePartId: "main-controller",
+      folders: [
+        { id: "folder-gimbal-actuators", name: "Pan / Tilt Actuators" },
+        { id: "folder-gimbal-optics", name: "Optics & Stabilization" },
+      ],
+      componentFolders: {
+        pan_servo: "folder-gimbal-actuators",
+        tilt_servo: "folder-gimbal-actuators",
+        base_imu: "folder-gimbal-optics",
+        inspection_cam: "folder-gimbal-optics",
+      },
       createdAt: now,
       parts: [
         {
@@ -1491,6 +1630,55 @@ export function createDefaultWorkspacePlatformState(
           tickRateHz: 100,
           heartbeatTimeoutMs: 250,
           fragmentAttachments: [],
+          services: [
+            {
+              id: "vision_detector",
+              name: "HIYELX Vision Pose & Object Detector",
+              serviceType: "hiyelx.vision.v1",
+              model: "local-onnx-pose",
+              enabled: true,
+              dependsOn: ["inspection_cam"],
+              settings: { confidence_threshold: 0.78, fps_limit: 30 },
+            },
+            {
+              id: "history_capture",
+              name: "Local SQLite Data Capture",
+              serviceType: "hiyelx.data_capture.v1",
+              model: "sqlite-wal",
+              enabled: true,
+              dependsOn: [],
+              settings: { store: "history.sqlite3", retention_days: 7 },
+            },
+          ],
+          triggers: [
+            {
+              id: "trig-gimbal-tilt-guard",
+              name: "Gimbal Tilt Limit Guard",
+              enabled: true,
+              event: "sensor_threshold",
+              sourceComponent: "tilt_servo",
+              metric: "torque_ratio",
+              operator: "gt",
+              threshold: 0.88,
+              action: "safe_stop",
+              actionTarget: null,
+              cooldownSeconds: 1.5,
+            },
+          ],
+          jobs: [
+            {
+              id: "job-gimbal-horizon-calib",
+              name: "Optical Horizon & Intrinsics Calibration",
+              enabled: true,
+              scheduleType: "manual",
+              intervalSeconds: null,
+              cron: null,
+              taskKind: "calibration",
+              target: "applications/gimbal_horizon.yaml",
+              timeoutSeconds: 60,
+              requirePreflightPass: true,
+            },
+          ],
         },
       ],
     },
@@ -1706,7 +1894,36 @@ export function loadWorkspacePlatformState(
 ): WorkspacePlatformState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createDefaultWorkspacePlatformState(runtimeEnv);
+    if (!raw) {
+      const fresh = createDefaultWorkspacePlatformState(runtimeEnv);
+      // Preserve a user-customized local account when upgrading seeded template machines from v2 -> v3
+      const legacyRaw = window.localStorage.getItem(LEGACY_STORAGE_KEY_V2);
+      if (legacyRaw && runtimeEnv.mode === "local") {
+        const legacy = JSON.parse(legacyRaw) as Partial<WorkspacePlatformState>;
+        const legacyProfile = legacy.session?.profile;
+        if (
+          legacyProfile &&
+          legacyProfile.fullName !== "Ulas Usakli" &&
+          legacyProfile.email !== "founder@hiyelx.com"
+        ) {
+          return {
+            ...fresh,
+            session: { ...fresh.session, profile: legacyProfile },
+            registeredAccounts: legacy.registeredAccounts ?? [],
+            workspaces: fresh.workspaces.map((ws) => ({
+              ...ws,
+              billing: { ...ws.billing, billingEmail: legacyProfile.email },
+              members: ws.members.map((m) =>
+                m.userId === fresh.session.profile?.userId
+                  ? { ...m, userId: legacyProfile.userId, fullName: legacyProfile.fullName, email: legacyProfile.email }
+                  : m,
+              ),
+            })),
+          };
+        }
+      }
+      return fresh;
+    }
     const parsed = JSON.parse(raw) as Partial<WorkspacePlatformState>;
     if (!parsed.workspaces || parsed.workspaces.length === 0 || !parsed.activeWorkspaceId) {
       return createDefaultWorkspacePlatformState(runtimeEnv);
@@ -2683,35 +2900,35 @@ export const HIYELX_ROBOT_TEMPLATES: readonly RobotTemplateSpec[] = [
         category: "actuator",
         model: "sim.servo",
         dependsOn: ["joint_1"],
-        settings: { profile: "XL430", min_angle_deg: -140, max_angle_deg: 140, max_speed_deg_per_s: 220, max_torque_nm: 1.8 },
+        settings: { profile: "XL430", min_angle_deg: -100, max_angle_deg: 100, max_speed_deg_per_s: 180, max_torque_nm: 1.8 },
       },
       {
         suggestedId: "joint_3",
         category: "actuator",
         model: "sim.servo",
         dependsOn: ["joint_2"],
-        settings: { profile: "XL430", min_angle_deg: -150, max_angle_deg: 150, max_speed_deg_per_s: 220, max_torque_nm: 1.5 },
+        settings: { profile: "XL430", min_angle_deg: -135, max_angle_deg: 135, max_speed_deg_per_s: 180, max_torque_nm: 1.6 },
       },
       {
         suggestedId: "joint_4",
         category: "actuator",
         model: "sim.servo",
         dependsOn: ["joint_3"],
-        settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 260, max_torque_nm: 1.4 },
+        settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 200, max_torque_nm: 1.4 },
       },
       {
         suggestedId: "joint_5",
         category: "actuator",
         model: "sim.servo",
         dependsOn: ["joint_4"],
-        settings: { profile: "XL430", min_angle_deg: -140, max_angle_deg: 140, max_speed_deg_per_s: 260, max_torque_nm: 1.4 },
+        settings: { profile: "XL430", min_angle_deg: -125, max_angle_deg: 125, max_speed_deg_per_s: 200, max_torque_nm: 1.4 },
       },
       {
         suggestedId: "joint_6",
         category: "actuator",
         model: "sim.servo",
         dependsOn: ["joint_5"],
-        settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 300, max_torque_nm: 1.2 },
+        settings: { profile: "XL430", min_angle_deg: -180, max_angle_deg: 180, max_speed_deg_per_s: 240, max_torque_nm: 1.2 },
       },
       {
         suggestedId: "tool_gripper",

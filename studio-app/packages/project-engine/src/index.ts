@@ -262,6 +262,8 @@ export function createStarterProjectSnapshot(
       robotYaml: [
         "# HIYELX Canonical Simulation Rover",
         'schema_version: "2"',
+        'backend: "sim"',
+        'physics_engine: "kinematic"',
         "robot:",
         `  id: "${projectId}"`,
         `  name: "${projectName}"`,
@@ -483,7 +485,7 @@ export function createV1ProjectSnapshot(options: {
     readonly id: string;
     readonly label: string;
     readonly nodeKind: "actuator" | "sensor";
-    readonly category: "actuator" | "feedback" | "spatial";
+    readonly category: "actuator" | "feedback" | "spatial" | "vision";
     readonly model: string;
     readonly depends_on: readonly string[];
     readonly settings: Readonly<Record<string, unknown>>;
@@ -539,15 +541,29 @@ export function createV1ProjectSnapshot(options: {
       },
     ];
   } else if (template === "6-dof-arm") {
-    const joints = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"];
-    rows = joints.map((jid, idx) => ({
-      id: jid,
-      label: `Joint ${idx + 1} (XL430)`,
+    // Floor-safe industrial 6-DOF joint envelope matching Python init_templates.py & URDF Z-Y-Y-Z-Y-Z chain.
+    const jointSpecs = [
+      { id: "joint_1", label: "Joint 1 · Base Yaw", min: -170, max: 170, speed: 240, torque: 1.8 },
+      { id: "joint_2", label: "Joint 2 · Shoulder Pitch", min: -100, max: 100, speed: 180, torque: 1.8 },
+      { id: "joint_3", label: "Joint 3 · Elbow Pitch", min: -135, max: 135, speed: 180, torque: 1.6 },
+      { id: "joint_4", label: "Joint 4 · Forearm Roll", min: -170, max: 170, speed: 200, torque: 1.4 },
+      { id: "joint_5", label: "Joint 5 · Wrist Pitch", min: -125, max: 125, speed: 200, torque: 1.4 },
+      { id: "joint_6", label: "Joint 6 · Tool Roll", min: -180, max: 180, speed: 240, torque: 1.2 },
+    ] as const;
+    rows = jointSpecs.map((spec, idx) => ({
+      id: spec.id,
+      label: spec.label,
       nodeKind: "actuator" as const,
       category: "actuator" as const,
       model: "sim.servo",
-      depends_on: idx === 0 ? [] : [joints[idx - 1]!],
-      settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 240, max_torque_nm: 1.4 },
+      depends_on: idx === 0 ? [] : [jointSpecs[idx - 1]!.id],
+      settings: {
+        profile: "XL430",
+        min_angle_deg: spec.min,
+        max_angle_deg: spec.max,
+        max_speed_deg_per_s: spec.speed,
+        max_torque_nm: spec.torque,
+      },
     }));
     rows.push(
       {
@@ -565,7 +581,7 @@ export function createV1ProjectSnapshot(options: {
         nodeKind: "actuator",
         category: "actuator",
         model: "sim.gripper",
-        depends_on: ["wrist_imu"],
+        depends_on: ["joint_6"],
         settings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 40.0 },
       },
     );
@@ -655,6 +671,15 @@ export function createV1ProjectSnapshot(options: {
         depends_on: ["pan_servo"],
         settings: { profile: "XL430", min_angle_deg: -60, max_angle_deg: 60, max_speed_deg_per_s: 300, max_torque_nm: 1.4 },
       },
+      {
+        id: "inspection_cam",
+        label: "Optical RGB-D Camera",
+        nodeKind: "sensor",
+        category: "vision",
+        model: "mock.camera",
+        depends_on: ["tilt_servo"],
+        settings: { width: 1280, height: 720, fps: 60 },
+      },
     ];
   }
 
@@ -724,6 +749,7 @@ export function createV1ProjectSnapshot(options: {
       { id: "data-imu-pan", source: "base_imu", target: "pan_servo", kind: "data", topic: "stabilizer/imu_quat" },
       { id: "data-imu-tilt", source: "base_imu", target: "tilt_servo", kind: "data", topic: "stabilizer/imu_quat" },
       { id: "fb-tilt-imu", source: "tilt_servo", target: "base_imu", kind: "feedback", topic: "gimbal/tilt_state" },
+      { id: "data-cam-tilt", source: "inspection_cam", target: "tilt_servo", kind: "data", topic: "optics/target_centroid" },
     );
   }
 

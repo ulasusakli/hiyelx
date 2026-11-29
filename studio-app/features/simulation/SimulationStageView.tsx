@@ -170,7 +170,7 @@ export function SimulationStageView({
   const [streamHz, setStreamHz] = useState<(typeof STREAM_HZ_OPTIONS)[number]>(20);
   const [speedMult, setSpeedMult] = useState<(typeof SPEED_OPTIONS)[number]>(1.0);
   const [scenarioId, setScenarioId] = useState<ScenarioId>(() =>
-    motionHandoff ? "motion_handoff" : "conveyor_pick",
+    motionHandoff ? "motion_handoff" : chain.gripper ? "conveyor_pick" : "obstacle_scan",
   );
 
   // Auto-select Motion Handoff mode & reset clock whenever a fresh trajectory arrives from Motion
@@ -225,6 +225,9 @@ export function SimulationStageView({
   useEffect(() => {
     setJoints(getDefaultJointPositions(chain));
     setGripperApertureM(chain.gripper?.maxApertureM ?? 0.06);
+    if (!motionHandoff) {
+      setScenarioId(chain.gripper ? "conveyor_pick" : "obstacle_scan");
+    }
     setGraspedPartId(null);
     setPlacedPartIds(new Set());
     setSimTimeS(0);

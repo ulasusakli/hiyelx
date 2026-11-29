@@ -222,10 +222,20 @@ function StudioWorkbench() {
   });
 
   // Per-Machine Working Environment (Conveyors, Products, Obstacles, Drop Zone) & Motion -> Simulate Handoff
+  // Each seeded template machine starts with a realistic workcell matched to its physical robot type.
   const [environmentsByProject, setEnvironmentsByProject] = useState<
     Readonly<Record<string, SharedSimulationScene>>
   >(() => ({
-    [initialProject.id]: createDefaultSharedScene(),
+    "assembly-arm-6dof":
+      findEnvironmentTemplate("env-tpl-conveyor-pick")?.buildScene(0.8) ??
+      createDefaultSharedScene(0.8),
+    "lab-manipulator-4dof":
+      findEnvironmentTemplate("env-tpl-dual-palletize")?.buildScene(0.57) ??
+      createDefaultSharedScene(0.57),
+    "hiyelx-rover-01": createDefaultSharedScene(0.57),
+    "optical-gimbal-2axis":
+      findEnvironmentTemplate("env-tpl-vision-bench")?.buildScene(0.32) ??
+      createDefaultSharedScene(0.32),
   }));
   const sharedScene: SharedSimulationScene = useMemo(
     () => environmentsByProject[activeProjectId] ?? createDefaultSharedScene(),

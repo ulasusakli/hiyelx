@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { validateRobotConfigYaml } from "@hiyelx/config-engine";
-import { createStarterProjectSnapshot } from "@hiyelx/project-engine";
+import { parseRobotGraphYaml, validateDependencyDag } from "@hiyelx/graph-engine";
+import {
+  analyzePose,
+  buildKinematicChainFromRobotConfig,
+  getDefaultJointPositions,
+} from "@hiyelx/kinematics-engine";
+import {
+  createStarterProjectSnapshot,
+  createV1ProjectSnapshot,
+} from "@hiyelx/project-engine";
+import { createDefaultProjectLibrary } from "../../features/projects/projectLibrary.ts";
 import {
   ASSISTED_SETUP_RECIPES,
   HIYELX_COMPONENT_PROFILES,
@@ -297,5 +307,134 @@ describe("@hiyelx/workspace-engine", () => {
     const state = createDefaultWorkspacePlatformState();
     expect(state.favoriteTemplateIds).toContain("tpl-hiyelx-apex-6dof");
     expect(state.favoriteTemplateIds).toContain("env-tpl-conveyor-pick");
+  });
+
+  it("audits all 4 seeded template machines in HIYELX Local Workspace for valid YAML/DAG, zero dangling folder/trigger refs, and exact kinematics parity", () => {
+    const state = createDefaultWorkspacePlatformState({
+      mode: "local",
+      authOrigin: "https://auth.hiyelx.com",
+      appOrigin: "https://app.hiyelx.com",
+    });
+    const library = createDefaultProjectLibrary();
+    const projectById = new Map(library.map((p) => [p.id, p]));
+    const machines = Object.values(state.machines);
+    expect(machines).toHaveLength(4);
+
+    for (const machine of machines) {
+      const proj = projectById.get(machine.projectId);
+      expect(proj, `Missing project for ${machine.id}`).toBeDefined();
+      if (!proj) continue;
+
+      const parsed = validateRobotConfigYaml(proj.robotYaml);
+      expect(parsed.ok, `Invalid robotYaml for ${machine.id}`).toBe(true);
+      if (!parsed.ok) continue;
+
+      expect(parsed.config.backend).toBe("sim");
+      expect(parsed.config.physics_engine).toBe("kinematic");
+
+      const graph = parseRobotGraphYaml(proj.graphYaml);
+      expect(validateDependencyDag(graph).ok).toBe(true);
+
+      const compIds = new Set(parsed.config.components.map((c) => c.id));
+      expect(machine.folders?.length ?? 0).toBeGreaterThanOrEqual(2);
+      const folderIds = new Set((machine.folders ?? []).map((f) => f.id));
+
+      // Every component in robot.yaml is organized cleanly into a real folder (zero empty/orphan refs)
+      for (const compId of compIds) {
+        const assignedFolder = machine.componentFolders?.[compId];
+        expect(assignedFolder, `Unassigned folder for ${machine.id}:${compId}`).toBeDefined();
+        expect(folderIds.has(assignedFolder!)).toBe(true);
+      }
+      for (const mappedId of Object.keys(machine.componentFolders ?? {})) {
+        expect(compIds.has(mappedId), `Stale folder ref ${mappedId} on ${machine.id}`).toBe(true);
+      }
+
+      // Main part has services, triggers, and jobs with zero dangling sourceComponent references
+      const mainPart = machine.parts.find((p) => p.role === "main");
+      expect(mainPart).toBeDefined();
+      expect(mainPart?.services?.length ?? 0).toBeGreaterThanOrEqual(2);
+      expect(mainPart?.triggers?.length ?? 0).toBeGreaterThanOrEqual(1);
+      expect(mainPart?.jobs?.length ?? 0).toBeGreaterThanOrEqual(1);
+      for (const trig of mainPart?.triggers ?? []) {
+        if (trig.sourceComponent) {
+          expect(
+            compIds.has(trig.sourceComponent),
+            `Broken trigger sourceComponent ${trig.sourceComponent} on ${machine.id}`,
+          ).toBe(true);
+        }
+      }
+      for (const svc of mainPart?.services ?? []) {
+        for (const dep of svc.dependsOn) {
+          expect(
+            compIds.has(dep),
+            `Broken service dep ${dep} on ${machine.id}`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    // 1. 6-DOF Assembly Arm: floor-safe limits, tool_gripper depends on joint_6, exact URDF origins & non-singular ready pose
+    const arm6Parsed = validateRobotConfigYaml(projectById.get("assembly-arm-6dof")!.robotYaml);
+    expect(arm6Parsed.ok).toBe(true);
+    if (arm6Parsed.ok) {
+      const gripper6 = arm6Parsed.config.components.find((c) => c.id === "tool_gripper");
+      expect(gripper6?.depends_on).toEqual(["joint_6"]);
+      const chain6 = buildKinematicChainFromRobotConfig(arm6Parsed.config);
+      expect(chain6).not.toBeNull();
+      if (chain6) {
+        expect(chain6.joints[0]?.originXyz).toEqual([0, 0, 0.135]);
+        expect(chain6.joints[1]?.originXyz).toEqual([0, 0.052, 0.065]);
+        expect(chain6.toolOffsetXyz).toEqual([0, 0, 0.075]);
+        const diag6 = analyzePose(chain6, getDefaultJointPositions(chain6));
+        expect(diag6.manipulability).toBeGreaterThan(0.001);
+        expect(diag6.clearance.colliding).toBe(false);
+        expect(diag6.minLimitMarginRad).toBeGreaterThan(0.5);
+      }
+    }
+
+    // 2. 4-DOF Pilot Arm: exact 4-DOF URDF origins & healthy ready-pose limit margins
+    const arm4Parsed = validateRobotConfigYaml(projectById.get("lab-manipulator-4dof")!.robotYaml);
+    expect(arm4Parsed.ok).toBe(true);
+    if (arm4Parsed.ok) {
+      const chain4 = buildKinematicChainFromRobotConfig(arm4Parsed.config);
+      expect(chain4).not.toBeNull();
+      if (chain4) {
+        expect(chain4.joints[0]?.originXyz).toEqual([0, 0, 0.095]);
+        expect(chain4.joints[2]?.originXyz).toEqual([0, -0.026, 0.195]);
+        expect(chain4.toolOffsetXyz).toEqual([0, 0, 0.068]);
+        const diag4 = analyzePose(chain4, getDefaultJointPositions(chain4));
+        expect(diag4.manipulability).toBeGreaterThan(0.001);
+        expect(diag4.clearance.colliding).toBe(false);
+        expect(diag4.minLimitMarginRad).toBeGreaterThan(0.25);
+      }
+    }
+
+    // 3. 2-Axis Optical Gimbal: includes inspection_cam & builds symmetric zero-lateral-offset gimbal chain
+    const gimbalParsed = validateRobotConfigYaml(projectById.get("optical-gimbal-2axis")!.robotYaml);
+    expect(gimbalParsed.ok).toBe(true);
+    if (gimbalParsed.ok) {
+      expect(gimbalParsed.config.components.some((c) => c.id === "inspection_cam")).toBe(true);
+      const chainG = buildKinematicChainFromRobotConfig(gimbalParsed.config);
+      expect(chainG).not.toBeNull();
+      if (chainG) {
+        expect(chainG.joints).toHaveLength(2);
+        expect(chainG.gripper).toBeNull();
+        expect(chainG.joints.every((j) => j.originXyz[1] === 0)).toBe(true);
+        expect(chainG.toolOffsetXyz).toEqual([0, 0, 0.055]);
+      }
+    }
+
+    // 4. Differential-drive wheeled base must NOT turn into a broken vertical 2-joint stick arm
+    const diffDrive = createV1ProjectSnapshot({
+      template: "diff-drive",
+      projectId: "amr-diff-test",
+      projectName: "AMR Diff Test",
+      physicsEngine: "kinematic",
+    });
+    const diffParsed = validateRobotConfigYaml(diffDrive.robotYaml);
+    expect(diffParsed.ok).toBe(true);
+    if (diffParsed.ok) {
+      expect(buildKinematicChainFromRobotConfig(diffParsed.config)).toBeNull();
+    }
   });
 });

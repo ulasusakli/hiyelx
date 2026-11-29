@@ -187,13 +187,15 @@ function buildIndustrialRobotRig(
   const shellMeshes: THREE.Mesh[] = [];
   const jointNodes: JointRigNode[] = [];
   const upY = new THREE.Vector3(0, 1, 0);
+  const isOpticalGimbal = !chain.gripper && chain.joints.length === 2;
 
-  // 1. Machined Heavy Base Pedestal bolted to floor (z = 0 up to Joint 0 origin)
+  // 1. Machined Base Pedestal bolted to floor (z = 0 up to Joint 0 origin)
   const firstOrigin = chain.joints[0]?.originXyz ?? ([0, 0, 0.12] as const);
   const pedestalH = Math.max(0.04, firstOrigin[2]);
+  const baseScale = isOpticalGimbal ? 0.72 : 1.0;
 
   const anchorFlange = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.094, 0.104, 0.018, 36),
+    new THREE.CylinderGeometry(0.094 * baseScale, 0.104 * baseScale, 0.018, 36),
     mats.darkGraphite,
   );
   anchorFlange.rotation.x = Math.PI / 2;
@@ -202,29 +204,35 @@ function buildIndustrialRobotRig(
   anchorFlange.receiveShadow = true;
   root.add(anchorFlange);
 
-  // 8 stainless M8 socket-head anchor bolts around base flange
-  const boltGeo = new THREE.CylinderGeometry(0.0042, 0.0042, 0.007, 6);
+  // Stainless M8 socket-head anchor bolts around base flange
+  const boltGeo = new THREE.CylinderGeometry(0.0042 * baseScale, 0.0042 * baseScale, 0.007, 6);
   for (let b = 0; b < 8; b += 1) {
     const theta = (b / 8) * Math.PI * 2;
     const bolt = new THREE.Mesh(boltGeo, mats.brushedTitanium);
     bolt.rotation.x = Math.PI / 2;
-    bolt.position.set(Math.cos(theta) * 0.082, Math.sin(theta) * 0.082, 0.02);
+    bolt.position.set(
+      Math.cos(theta) * 0.082 * baseScale,
+      Math.sin(theta) * 0.082 * baseScale,
+      0.02,
+    );
     root.add(bolt);
   }
 
-  // Rear power / EtherCAT umbilical junction box
-  const junctionBox = new THREE.Mesh(
-    new RoundedBoxGeometry(0.046, 0.056, 0.042, 3, 0.006),
-    mats.darkGraphite,
-  );
-  junctionBox.position.set(-0.072, 0, 0.036);
-  junctionBox.castShadow = true;
-  root.add(junctionBox);
+  // Rear power / umbilical junction box (arm pedestals only)
+  if (!isOpticalGimbal) {
+    const junctionBox = new THREE.Mesh(
+      new RoundedBoxGeometry(0.046, 0.056, 0.042, 3, 0.006),
+      mats.darkGraphite,
+    );
+    junctionBox.position.set(-0.072, 0, 0.036);
+    junctionBox.castShadow = true;
+    root.add(junctionBox);
+  }
 
   // Ceramic-white pedestal riser column
   const riserH = Math.max(0.025, pedestalH - 0.022);
   const baseRiser = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.056, 0.068, riserH, 32),
+    new THREE.CylinderGeometry(0.056 * baseScale, 0.068 * baseScale, riserH, 32),
     mats.ceramicShell,
   );
   baseRiser.rotation.x = Math.PI / 2;
@@ -236,10 +244,10 @@ function buildIndustrialRobotRig(
 
   // Signature HIYELX Cobalt status bezel ring on pedestal collar
   const baseHalo = new THREE.Mesh(
-    new THREE.TorusGeometry(0.058, 0.004, 14, 36),
+    new THREE.TorusGeometry(0.058 * baseScale, 0.0036, 14, 36),
     mats.accentCobalt,
   );
-  baseHalo.position.z = Math.max(0.03, pedestalH - 0.014);
+  baseHalo.position.z = Math.max(0.028, pedestalH - 0.012);
   root.add(baseHalo);
   accentMeshes.push(baseHalo);
 
@@ -350,7 +358,47 @@ function buildIndustrialRobotRig(
     const nextVec = new THREE.Vector3(nextOrigin[0], nextOrigin[1], nextOrigin[2]);
     const spanLen = nextVec.length();
 
-    if (spanLen > 0.008) {
+    if (isOpticalGimbal && i === 0 && spanLen > 0.01) {
+      // Dedicated CNC Aluminum U-Yoke Fork for 2-Axis Optical Gimbal (Pan -> Tilt)
+      const yokeWidth = 0.096;
+      const yokeBase = new THREE.Mesh(
+        new RoundedBoxGeometry(0.036, yokeWidth, 0.014, 3, 0.0035),
+        mats.ceramicShell,
+      );
+      yokeBase.position.set(0, 0, 0.01);
+      yokeBase.castShadow = true;
+      spinGroup.add(yokeBase);
+      jShellMeshes.push(yokeBase);
+      shellMeshes.push(yokeBase);
+
+      for (const ySign of [-1, 1] as const) {
+        const armH = spanLen + 0.012;
+        const forkArm = new THREE.Mesh(
+          new RoundedBoxGeometry(0.024, 0.014, armH, 3, 0.0035),
+          mats.ceramicShell,
+        );
+        forkArm.position.set(0, ySign * (yokeWidth * 0.5 - 0.007), armH * 0.5 + 0.006);
+        forkArm.castShadow = true;
+        spinGroup.add(forkArm);
+        jShellMeshes.push(forkArm);
+        shellMeshes.push(forkArm);
+
+        const bearingBoss = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.014, 0.014, 0.018, 22),
+          mats.brushedTitanium,
+        );
+        bearingBoss.position.set(0, ySign * (yokeWidth * 0.5 - 0.006), spanLen);
+        spinGroup.add(bearingBoss);
+      }
+    } else if (isOpticalGimbal && i === 1) {
+      // Compact Tilt Cradle Shaft inside U-Yoke
+      const cradleShaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.009, 0.009, 0.086, 20),
+        mats.brushedTitanium,
+      );
+      cradleShaft.position.set(0, 0, 0);
+      spinGroup.add(cradleShaft);
+    } else if (spanLen > 0.008) {
       const linkGroup = new THREE.Group();
       const linkDir = nextVec.clone().normalize();
       linkGroup.quaternion.setFromUnitVectors(upY, linkDir);

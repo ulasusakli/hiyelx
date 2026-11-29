@@ -20,7 +20,7 @@ export interface StoredStudioProject {
   readonly updatedAt: string;
 }
 
-const STORAGE_KEY = "hiyelx.studio.projects.v1";
+const STORAGE_KEY = "hiyelx.studio.projects.v2";
 
 export function classifyProjectCategory(template: string | null | undefined): ProjectCategory {
   if (template === "6-dof-arm" || template === "4-dof-arm" || template === "gimbal") {
@@ -72,7 +72,7 @@ export function createDefaultProjectLibrary(): readonly StoredStudioProject[] {
     projectId: "lab-manipulator-4dof",
     projectName: "Lab Manipulator 4-DOF",
     template: "4-dof-arm",
-    physicsEngine: "mujoco",
+    physicsEngine: "kinematic",
   });
   const rover = createStarterProjectSnapshot(
     "canonical-mock-rover",
@@ -83,7 +83,7 @@ export function createDefaultProjectLibrary(): readonly StoredStudioProject[] {
     projectId: "optical-gimbal-2axis",
     projectName: "Optical Gimbal 2-Axis",
     template: "gimbal",
-    physicsEngine: "pybullet",
+    physicsEngine: "kinematic",
   });
 
   return [
