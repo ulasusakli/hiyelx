@@ -28,16 +28,17 @@ Workspace (Organization)
 
 ## 2. Three-Mode Machine Configuration Studio
 
-Opening a machine enters `MachineConfigurationStudio` with a compact **Right-Side Vertical Icon Rail**:
+Opening a machine enters `MachineConfigurationStudio` with a unified top 3-tab switcher (**`Connection` · `Builder` · `Code`**):
 
-1. **`Connection` (Default View):** Interactive local-first connection flowchart (`HIYELX Studio 127.0.0.1` → `Direct Local Link` → `Main Part` → `Sub/Remote Parts`, alongside inactive post-seed Cloud node) + inspector for backend (`sim`/`hardware`), physics engine, tick rate, and offline CLI bootstrap.
-2. **`Robot Builder`:**
-   - **Machine-Rooted Organization Tree:** Components & Custom Folders, **Working Environment**, Blocks (`Services`, `Triggers`, `Jobs`, `Assisted Setup`, `Code`), and Advanced (`Maintenance Window`, `Sub-Parts`, `Remote Parts`).
-   - **Interactive Component Flowchart:** Port-to-port linking (`depends_on`, `data`, `command`, `feedback`), live Kahn DAG check, Undo/Redo, Show/Hide Links, and 1-click transition to Motion / Simulate.
-   - **Right-Docked Component Drawer:** Spacious dark-IDE JSON Config editor, `depends_on` pills, Delete action, and **Publisher Documentation / README + 1-click Examples**.
+1. **`Connection` (Default View):** Sim-first 4-column interactive SVG topology canvas (`HIYELX Studio` → `Simulation Runtime` / `Local Network` → `Main Part` → `Sub / Remote Parts`) with HIYELX engine pills (**HIYELX Pulse** kinematic & **HIYELX Forge** 3D contact physics), auto-assigned `sim://` hosts in Simulation mode, and hardware host/CLI controls revealed only in Real Hardware mode.
+2. **`Builder`:**
+   - **Streamlined Organization Tree:** Top `+ Add Component` + `Templates` actions, VS Code-style inline folder creation & confirmation-guarded deletion, native drag-and-drop components across folders, **Working Environment**, and collapsible **Automation** (`Services`, `Triggers`, `Jobs`).
+   - **Interactive Component Flowchart:** Smooth draggable nodes with 16px grid snap, `Auto-Layout`, zoom (`65%–135%`), live rubber-band port-to-port linking (`Depends On` vs `Channel`), direct canvas edge delete pills, and Kahn DAG cycle checks.
+   - **Universal 4-Section Component Drawer:** Deterministic top-to-bottom layout across every component type — `01 · Parameters` (grouped schema-driven inputs + `+ Add Field`), `02 · {id}.settings.json` (dark IDE JSON editor synced 2-way), `03 · Connections & Links` (inline Link Editor without jumping away), and `04 · Tree Folder` — alongside **Documentation & Examples**.
+   - **Automation Inspector:** Full CRUD cards for `Services`, `Triggers`, and `Jobs` with component-aware metric suggestions, bidirectional `Trigger → Job` linking, 1-click industrial safety presets, and simulated `Test` / Pre-Flight-gated `Run` verification.
    - **Component & Template Registry (`ComponentCatalogModal`):** Filterable by `All`, `★ Favorites`, `HIYELX Official`, `Simulation`, and `Community` (`tpl-*`, `env-tpl-*`).
-   - **Per-Machine Working Environment (3 Modes):** `Add Component` (templates, conveyors, workpieces, obstacles, drop zone), `Assisted Setup` (1-click industrial workcell recipes), and `Write Code` (`environment/environment.yaml`), live-synced across Builder, Motion, and Simulate.
-3. **`Code`:** Per-machine file tree (`hiyelx.yaml`, `hiyelx.json`, `robot/robot.yaml`, `robot/graph.yaml`, `environment/environment.yaml`, `sdk/machine_sdk.py`, `.hiyelx/diff.patch`). Saving `robot/robot.yaml` validates fail-closed (v2 & v3) and immediately updates Motion and 3D Simulation.
+   - **Per-Machine Working Environment:** Templates, conveyors, workpieces, obstacles, drop zone, and `environment/environment.yaml` live-synced across Builder, Motion, and Simulate.
+3. **`Code`:** Simplified 3-group file explorer (**Source · Editable**: `robot.yaml` with live unsaved dot; **Generated · Read-Only**: `hiyelx.yaml`, `hiyelx.json`, `graph.yaml`, `environment.yaml`, `machine_sdk.py`; **Review**: `diff.patch` with `+N/-M` counters) inside a unified `#0d1117` dark IDE with inline `Find`, `Revert to Saved`, `Edit Scene ↗`, fail-closed Schema Validator, and status bar.
 
 ---
 

@@ -18,7 +18,10 @@ Current foundation entering Founder Account project management (`v0.8` → `v1.0
 
 ### HIYELX Studio & 3D Simulation
 - **Clean 3-Tier Fleet Hierarchy:** `Workspace (Organization) → Flat Location (Team) → Bespoke Machine` with dual Local-First (`127.0.0.1`) and Web/Cloud (`auth.hiyelx.com` / `app.hiyelx.com`) build modes from one codebase.
-- **3-Mode Machine Configuration Studio:** Right-side icon rail (`Connection · Robot Builder · Code`) with port-to-port flowchart linking, Undo/Redo, spacious JSON + Publisher README drawer, Official/Simulation/Community Templates (`tpl-*`, `env-tpl-*`) with `★` Favorites, and per-machine **Working Environment** (`environment/environment.yaml`).
+- **Unified 3-Mode Machine Configuration Studio (`Connection · Builder · Code`):**
+  - **Connection:** Sim-first 4-column interactive SVG topology canvas (`HIYELX Pulse` / `HIYELX Forge` engines, automatic `sim://` hosts, contextual Hardware mode controls).
+  - **Builder:** Smooth draggable flowchart with 16px grid snap, zoom, direct canvas edge deletion, simplified `Depends On` / `Channel` linking, VS Code-style folder tree with safe delete confirmation & drag-and-drop, universal 4-section component inspector (`01 · Parameters` → `02 · JSON` → `03 · Connections & Links` → `04 · Tree Folder`), and full `Automation` CRUD (`Services`, `Triggers`, `Jobs` with presets, bidirectional links & test/dry-run).
+  - **Code:** Simplified 3-group explorer (`Source`, `Generated`, `Review`) in a unified `#0d1117` dark IDE with inline `Find`, live unsaved/`+N/-M` diff indicators, `Revert to Saved`, `Edit Scene ↗`, and status bar.
 - **Industrial CAD WebGL2 3D Stage:** Native Z-up URDF SE(3) parent-child kinematic tree, offline `RoomEnvironment` PBR studio reflections, `RoundedBoxGeometry` industrial links, rotating harmonic-drive angle-index ticks, SE(3)-attached ISO-9409 parallel gripper, toggleable RGB `TF` coordinate frames, velocity-graded trajectory ribbon, and 5 Sample Motion Routes.
 - **Observability & Replay:** `127.0.0.1` capability-token `StudioHost`, 15–30 Hz SSE live telemetry stream, Diagnostics, and read-only `history.sqlite3` Replay Timeline.
 
