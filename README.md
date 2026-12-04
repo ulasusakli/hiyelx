@@ -1,52 +1,33 @@
+<div align="center">
+
 # HIYELX
 
 **Local-first, simulation-first robotics development environment (RDE) and deterministic runtime.**
 
-`v0.8 Baseline` · `Contract v1.0` · `Python 3.12+` · `TypeScript Studio` · `Apache-2.0`
+[![CI](https://github.com/ulasusakli/hiyelx/actions/workflows/ci.yml/badge.svg)](https://github.com/ulasusakli/hiyelx/actions/workflows/ci.yml)
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-2563eb)
+![TypeScript Studio](https://img.shields.io/badge/studio-TypeScript%20%2B%20React-0f172a)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10b981)](LICENSE)
 
-> **Change the hardware, not the application.**
+*Change the hardware, not the application.*
 
-HIYELX lets robotics teams configure, plan, simulate, fault-test, and replay robots locally — with **zero cloud requirement** and **zero vendor lock-in**. Solvers, planners, physics engines, and hardware drivers stay behind explicit HIYELX abstractions so the same `hiyelx.yaml` and Python application run identically across kinematic simulation, rigid-body physics, and real hardware.
+[Quickstart](#quickstart) · [How It Works](#how-it-works) · [HIYELX Studio](#hiyelx-studio) · [Architecture](#architecture) · [Roadmap](#roadmap) · [Docs](#documentation)
 
----
-
-## What Ships Today
-
-| Layer | Capabilities | Entry Points |
-|---|---|---|
-| **Runtime & HAL** | Kahn DAG startup & reverse shutdown, loopback gRPC boundary, operation deadlines, ordered `safe_stop()`, local Unix-socket process control, SQLite WAL `history.sqlite3` | `hiyelx runtime`, `hiyelx.runtime`, `hiyelx.components` |
-| **Config & Topology** | Fail-closed `robot.yaml` (v2) & multi-part `hiyelx.yaml` (v3: Parts, Fragments, Services, Triggers, Jobs), 6 simulation presets (`SimServo`, `SimBLDC`, `SimGripper`, `SimIMU`, `SimEncoder`, `SimRangeSensor`) | `hiyelx init`, `hiyelx validate-config`, `hiyelx deploy` |
-| **Kinematics & Motion** | `HIYELXSolver` (URDF + `tool0`, SE(3) multi-seed DLS IK), 6-stage `HiyelxMotionService` (`FrameTree`, `WorldState`, `BiRRT-Connect`, `CHOMP`, 50 Hz **TOPP-RA**, SHA-256 `MotionPlanSnapshot`), 2D Hybrid A* | `hiyelx motion`, `hiyelx.kinematics`, `hiyelx.motion` |
-| **Simulation & Faults** | Pluggable `SimulationBackend` (50 Hz built-in kinematic engine + optional `MuJoCo` / `PyBullet` adapters), per-machine Working Environment (`environment.yaml`), deterministic Fault Injection → `safe_stop()` | `hiyelx.simulation`, `hiyelx[mujoco]`, `hiyelx[pybullet]` |
-| **HIYELX Studio** | 3-tier fleet (`Workspace → Location → Machine`), unified 3-mode Configure (**Connection** · **Builder** · **Code**), schema-driven parameter & JSON inspector, Automation CRUD (`Services`, `Triggers`, `Jobs`), dark IDE workspace, CAD WebGL2 3D stage, 15–30 Hz SSE Monitor & Replay | `hiyelx studio --web`, `studio-app/` |
-| **Driver SDK** | External motor-driver scaffolding, explicit `ModelRegistry` registration, software compliance harness, clean-wheel verification | `hiyelx scaffold motor-driver`, `hiyelx.sdk` |
+</div>
 
 ---
 
-## Architecture
+## Why HIYELX
 
-```text
-HIYELX Studio (studio-app/ & hiyelx.studio)
-   │  127.0.0.1 loopback · capability token · 15–30 Hz SSE · Replay API
-   ▼
-HIYELX Core Runtime & SDK (src/hiyelx/)
-   ├── config / project     robot.yaml (v2), hiyelx.yaml (v3), URDF templates, DAG validator
-   ├── kinematics / motion  HIYELXSolver (SE(3) + tool0), BiRRT-Connect, CHOMP, 50 Hz TOPP-RA
-   ├── simulation / presets SimulationBackend, Sim presets, Fault Injection → safe_stop()
-   ├── runtime              Kahn DAG lifecycle, rollback, Unix-socket owner, history.sqlite3
-   └── sdk                  Explicit driver registration & compliance harness
-   ▼
-Hardware & Physics Abstraction Layer (HAL)
-   Kinematic (built-in) · MuJoCo · PyBullet · gRPC (proto/hiyelx/v1) · Hardware Drivers
-```
-
-Studio configures, plans, simulates, and observes. **Runtime is the sole execution and hardware authority.**
+- **Local-first, zero cloud lock-in:** Runs completely offline over `127.0.0.1` loopback with local SQLite (`history.sqlite3`) replay — no required SaaS account or control plane.
+- **Hardware-independent HAL:** The same `robot.yaml` / `hiyelx.yaml` topology and Python application code run across built-in 50 Hz kinematic simulation, optional rigid-body physics (`MuJoCo` / `PyBullet`), and physical hardware drivers.
+- **Deterministic & fail-closed:** Strict schema validation, Kahn DAG startup and reverse shutdown, operation deadlines, ordered `safe_stop()`, and pre-flight checks before execution.
 
 ---
 
 ## Quickstart
 
-Go from a clean macOS or Linux machine to a validated robot, simulation demo, and local Studio in four steps. Full guide: [`docs/quickstart.md`](docs/quickstart.md).
+Go from a clean macOS or Linux machine to a validated robot, simulation demo, and local 3D Studio in four commands. Full walkthrough: [`docs/quickstart.md`](docs/quickstart.md).
 
 ```bash
 # 1. Clone and install Python 3.12+ environment via uv
@@ -66,7 +47,7 @@ cd studio-app && pnpm install --frozen-lockfile && pnpm build && cd ..
 uv run hiyelx studio --web
 ```
 
-Optional solver and physics extras install without changing application code:
+Install optional solver or rigid-body physics adapters without changing application code:
 
 ```bash
 uv pip install -e ".[kinematics]"   # Pinocchio / Pink / SciPy
@@ -76,7 +57,125 @@ uv pip install -e ".[pybullet]"     # PyBullet rigid-body physics
 
 ---
 
+## How It Works
+
+Define your robot topology declaratively once in **`robot.yaml`** (or multi-part **`hiyelx.yaml` v3**):
+
+```yaml
+schema_version: "2"
+
+robot:
+  id: "hiyelx-rover-01"
+  name: "HIYELX Simulation Rover"
+  version: "0.1.0"
+
+runtime:
+  tick_rate_hz: 50.0
+
+components:
+  - id: "wheel_encoder"
+    category: "feedback"
+    model: "mock.encoder"
+    settings: { resolution: 4096 }
+
+  - id: "drive_motor"
+    category: "actuator"
+    model: "mock.motor"
+    depends_on: ["wheel_encoder"]
+    settings: { max_rpm: 300.0 }
+```
+
+Drive the exact same configuration from Python across simulation and hardware:
+
+```python
+import asyncio
+from pathlib import Path
+
+from hiyelx.config.v2 import load_robot_config
+from hiyelx.core import ComponentRegistry
+from hiyelx.kinematics import HIYELXSolver
+from hiyelx.motion import HiyelxMotionService, MotionConstraints, RuntimeMotionExecutor
+from hiyelx.presets.sim import register_sim_presets
+from hiyelx.runtime import RuntimeManager
+
+
+async def main() -> None:
+    config = load_robot_config(Path("robot/robot.yaml"))
+    registry = ComponentRegistry()
+    register_sim_presets(registry)
+
+    manager = RuntimeManager(config, registry)
+    await manager.start()
+    try:
+        solver = HIYELXSolver.from_project(Path("robot/robot.yaml"))
+        motion = HiyelxMotionService(solver)
+        q0 = solver.chain.default_joint_positions()
+        snapshot = motion.plan_move(
+            q0,
+            q0,
+            constraints=MotionConstraints(max_speed_scale=0.75, seed=42),
+            profile="toppra",
+        )
+        await RuntimeMotionExecutor(manager).execute_snapshot(snapshot)
+    finally:
+        await manager.safe_stop()
+        await manager.shutdown()
+
+
+asyncio.run(main())
+```
+
+---
+
+## HIYELX Studio
+
+One TypeScript/React codebase (`studio-app/`) serves both offline Local Mode (`127.0.0.1`) and optional Cloud Mode (`app.hiyelx.com`), organized cleanly as `Workspace → Location (Team) → Machine`:
+
+| Workspace | What You Do |
+|---|---|
+| **Configure · `Connection`** | Sim-first 4-column interactive topology (`HIYELX Pulse` kinematic / `HIYELX Forge` physics, automatic `sim://` hosts) with hardware host & CLI controls revealed only in Hardware mode |
+| **Configure · `Builder`** | Draggable DAG flowchart (`Depends On` / `Channel`), VS Code-style folder tree with drag-and-drop, universal 4-section component inspector (`Parameters → JSON → Links → Folder`), Working Environment, and `Automation` CRUD (`Services`, `Triggers`, `Jobs`) |
+| **Configure · `Code`** | Unified dark IDE with 3-group explorer (`Source`, `Generated`, `Review`), live `Find`, `Revert to Saved`, `+N/-M` unified diff, and fail-closed Schema Validator |
+| **Motion & Simulate** | SE(3) `tool0` IK, 6-stage `BiRRT-Connect → CHOMP → 50 Hz TOPP-RA` pipeline, 5 sample industrial routes, CAD-grade WebGL2 3D stage, and Fault Injection → `safe_stop()` |
+| **Observe & Replay** | 15–30 Hz loopback SSE live telemetry, diagnostics, and read-only `history.sqlite3` timeline replay |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    Studio["HIYELX Studio (studio-app/ · Local 127.0.0.1 & Cloud)"]
+    API["Loopback HTTP + SSE + Replay API (capability token)"]
+    subgraph Core["HIYELX Core Runtime & SDK (src/hiyelx/)"]
+        Config["Config & Project\nrobot.yaml v2 · hiyelx.yaml v3 · DAG Validator"]
+        Motion["Kinematics & Motion\nHIYELXSolver (SE3 + tool0) · BiRRT · CHOMP · TOPP-RA"]
+        Runtime["Deterministic Runtime\nKahn DAG · Deadlines · safe_stop() · history.sqlite3"]
+        SDK["Driver SDK\nModelRegistry · Scaffold · Compliance Harness"]
+    end
+    HAL["Hardware & Physics Abstraction Layer (HAL)\nKinematic (built-in) · MuJoCo · PyBullet · gRPC · Hardware Drivers"]
+
+    Studio --> API --> Core --> HAL
+```
+
+> Studio configures, plans, simulates, and observes. **Runtime is the sole execution and hardware authority.**
+
+---
+
+## Core Stack
+
+| Layer | Key Modules | CLI / Entry Points |
+|---|---|---|
+| **Runtime & HAL** | Resource lifecycle, Kahn DAG startup/rollback, loopback gRPC (`proto/hiyelx/v1`), Unix-socket owner, SQLite WAL | `hiyelx runtime`, `hiyelx.runtime`, `hiyelx.components` |
+| **Config & Presets** | Fail-closed v2/v3 schemas, multi-part manifests, `SimServo`, `SimBLDC`, `SimGripper`, `SimIMU`, `SimEncoder`, `SimRangeSensor` | `hiyelx init`, `hiyelx validate-config`, `hiyelx deploy` |
+| **Kinematics & Motion** | `HIYELXSolver`, `FrameTree`, `WorldState`, `HiyelxMotionService`, `MotionPlanSnapshot`, 2D Hybrid A* `plan_on_map` | `hiyelx motion`, `hiyelx.kinematics`, `hiyelx.motion` |
+| **Simulation & Drivers** | Pluggable `SimulationBackend`, fault injection, external motor-driver scaffolding & compliance suite | `hiyelx.simulation`, `hiyelx scaffold motor-driver` |
+
+---
+
 ## Quality Gate
+
+Every change is verified locally before merge:
 
 ```bash
 # Python lint, strict typecheck, and test suite
@@ -87,15 +186,15 @@ TMPDIR=/tmp uv run pytest
 # Isolated non-editable wheel verification
 TMPDIR=/tmp uv run python scripts/verify_clean_install.py
 
-# HIYELX Studio strict typecheck, tests, and local + cloud builds
+# HIYELX Studio strict typecheck, unit/component tests, and local + cloud builds
 cd studio-app && pnpm typecheck && pnpm test && pnpm build && pnpm build:cloud
 ```
 
 ---
 
-## Roadmap (`v0.8` → `v2.0`)
+## Roadmap
 
-| Milestone | Scope | Status |
+| Milestone | Focus | Status |
 |---|---|---|
 | **`v0.8`** | Local-first Runtime, 6-stage Motion Pipeline, unified `Connection · Builder · Code` Studio, CAD 3D Stage, Config v2/v3 | **Current** |
 | **`v1.0`** | Public Local-First RDE Release — Live `HIYELX Forge` (MuJoCo) 3D Physics Sync, Hardened Wheel & CI Release | **Next** |
@@ -106,13 +205,19 @@ cd studio-app && pnpm typecheck && pnpm test && pnpm build && pnpm build:cloud
 
 ## Documentation
 
-- [`docs/quickstart.md`](docs/quickstart.md) — Zero-to-Simulation in 10 minutes
-- [`docs/README.md`](docs/README.md) — Full documentation map
-- [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md) — Milestones, exit gates, and plan (`v0.8` → `v2.0`)
-- [`docs/architecture/system-architecture.md`](docs/architecture/system-architecture.md) · [`motion-and-simulation.md`](docs/architecture/motion-and-simulation.md) · [`studio-and-workspace.md`](docs/architecture/studio-and-workspace.md) — System, Motion/Sim, and Studio architecture
-- [`docs/decisions/README.md`](docs/decisions/README.md) — Architecture Decision Records (`ADR 0001`–`0004`)
-- [`docs/development/driver-sdk.md`](docs/development/driver-sdk.md) — External driver SDK & compliance checklist
-- [`PRESEED.md`](PRESEED.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md)
+| Guide | Description |
+|---|---|
+| [`docs/quickstart.md`](docs/quickstart.md) | Zero-to-simulation walkthrough in 10 minutes |
+| [`docs/README.md`](docs/README.md) | Full documentation map |
+| [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md) | Milestone plan, WBS, exit gates, and roadmap (`v0.8` → `v2.0`) |
+| [`docs/architecture/system-architecture.md`](docs/architecture/system-architecture.md) | Core runtime, HAL, Config v2/v3, and `127.0.0.1` security contract |
+| [`docs/architecture/motion-and-simulation.md`](docs/architecture/motion-and-simulation.md) | 6-stage motion pipeline, SE(3) URDF 3D stage, physics backends & faults |
+| [`docs/architecture/studio-and-workspace.md`](docs/architecture/studio-and-workspace.md) | Workspace/Location/Machine model and unified `Connection · Builder · Code` Studio |
+| [`docs/decisions/README.md`](docs/decisions/README.md) | Architecture Decision Records (`ADR 0001`–`0004`) |
+| [`docs/development/driver-sdk.md`](docs/development/driver-sdk.md) | External driver SDK & porting checklist |
+| [`PRESEED.md`](PRESEED.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md) | Operating principles, contributing rules, security policy, and changelog |
+
+---
 
 ## License
 
