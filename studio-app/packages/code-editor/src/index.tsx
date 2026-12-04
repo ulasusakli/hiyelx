@@ -5,10 +5,13 @@ export interface YamlCodeEditorProps {
   readonly onChange: (nextValue: string) => void;
   readonly readOnly?: boolean;
   readonly testMode?: boolean;
+  readonly theme?: "light" | "dark";
+  readonly ariaLabel?: string;
+  readonly highlightedLines?: ReadonlySet<number>;
 }
 
 /**
- * Local-first, zero-CDN Light Mode YAML/code editor with synchronized line numbers
+ * Local-first, zero-CDN YAML/code editor with synchronized line numbers
  * and soft 2-space indentation. Works identically in browsers (under strict CSP)
  * and jsdom test environments.
  */
@@ -16,11 +19,15 @@ export function YamlCodeEditor({
   value,
   onChange,
   readOnly = false,
+  theme = "light",
+  ariaLabel = "robot.yaml editor",
+  highlightedLines,
 }: YamlCodeEditorProps) {
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const lineCount = useMemo(() => Math.max(1, value.split("\n").length), [value]);
+  const isDark = theme === "dark";
 
   function handleScroll() {
     if (gutterRef.current && textareaRef.current) {
@@ -45,20 +52,47 @@ export function YamlCodeEditor({
   }
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-white text-slate-900">
+    <div
+      className={`flex h-full w-full overflow-hidden ${
+        isDark ? "bg-[#0d1117] text-slate-100" : "bg-white text-slate-900"
+      }`}
+    >
       <div
         ref={gutterRef}
         aria-hidden="true"
-        className="w-12 shrink-0 select-none overflow-hidden border-r border-slate-200/80 bg-slate-50/90 py-3.5 pr-3 text-right font-mono text-xs leading-6 text-slate-400"
+        className={`w-12 shrink-0 select-none overflow-hidden border-r py-3.5 pr-3 text-right font-mono text-xs leading-6 ${
+          isDark
+            ? "border-slate-800/80 bg-[#0d1117] text-slate-500"
+            : "border-slate-200/80 bg-slate-50/90 text-slate-400"
+        }`}
       >
-        {Array.from({ length: lineCount }, (_, index) => (
-          <div key={index + 1}>{index + 1}</div>
-        ))}
+        {Array.from({ length: lineCount }, (_, index) => {
+          const lineNumber = index + 1;
+          const matched = highlightedLines?.has(lineNumber) ?? false;
+          return (
+            <div
+              key={lineNumber}
+              className={
+                matched
+                  ? isDark
+                    ? "font-semibold text-amber-300"
+                    : "font-semibold text-blue-600"
+                  : undefined
+              }
+            >
+              {lineNumber}
+            </div>
+          );
+        })}
       </div>
       <textarea
         ref={textareaRef}
-        aria-label="robot.yaml editor"
-        className="h-full w-full resize-none bg-white px-4 py-3.5 font-mono text-[13px] leading-6 text-slate-800 placeholder:text-slate-400 focus:outline-none"
+        aria-label={ariaLabel}
+        className={`h-full w-full resize-none px-4 py-3.5 font-mono text-[13px] leading-6 focus:outline-none ${
+          isDark
+            ? "bg-[#0d1117] text-slate-100 placeholder:text-slate-500 selection:bg-blue-500/35"
+            : "bg-white text-slate-800 placeholder:text-slate-400"
+        }`}
         readOnly={readOnly}
         spellCheck={false}
         autoCapitalize="off"

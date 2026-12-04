@@ -74,8 +74,8 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
   it("adds a component via Component Registry modal, preserves YAML comments round-trip, and displays Diff", () => {
     enterCanonicalRoverMachine();
 
-    // Switch to Robot Builder via Right Icon Rail
-    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    // Switch to Builder tab -> verify DAG & Saved state
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
     expect(screen.getByText("Lifecycle depends_on DAG valid")).toBeInTheDocument();
     expect(screen.getByText("Saved")).toBeDisabled();
 
@@ -89,8 +89,8 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add Component to Machine" }));
     expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeEnabled();
 
-    // Switch to Code mode via Right Icon Rail -> verify comment round-trip preservation + new component
-    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    // Switch to Code tab -> verify comment round-trip preservation + new component
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     expect(editor.value).toContain("# HIYELX Canonical Simulation Rover");
     expect(editor.value).toContain("aux_drive_motor");
@@ -102,7 +102,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
 
   it("pauses visual write-back and disables Save when user enters invalid YAML without overwriting text", () => {
     enterCanonicalRoverMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
 
     const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     const brokenYaml = 'schema_version: "99"\nrobot:\n  id: broken\n  name: Broken\ncomponents: []\n';
@@ -128,7 +128,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     enterCanonicalRoverMachine();
 
     // 1. Direct YAML edit in Code mode: add a new sim.range_sensor depending on base_imu
-    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     const editedYaml =
       editor.value +
@@ -147,7 +147,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.change(editor, { target: { value: editedYaml } });
 
     // 2. Switch to Robot Builder: arm_lidar immediately materialized in Flowchart & Tree
-    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
     fireEvent.click(screen.getByRole("button", { name: "Select flowchart component arm_lidar" }));
 
     // Edit JSON Config Code Block -> update max_range_m to 8.5 and apply
@@ -172,13 +172,13 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByLabelText("Active flowchart links")).toHaveTextContent("/lidar/obstacle");
 
     // Verify JSON config write-back updated robot.yaml round-trip with comments preserved
-    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     const updatedEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     expect(updatedEditor.value).toContain("# HIYELX Canonical Simulation Rover");
     expect(updatedEditor.value).toContain("max_range_m: 8.5");
 
     // Verify component deletion from Component Tree
-    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete component arm_lidar from tree" }));
     expect(
       screen.queryByRole("button", { name: "Select flowchart component arm_lidar" }),

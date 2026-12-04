@@ -215,6 +215,15 @@ export function ComponentCatalogModal({
   const idCollision = existingComponentIds.includes(trimmedId);
   const canInstall = trimmedId.length > 0 && !idCollision && parsedSettingsResult.ok;
 
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, open]);
+
   if (!open) return null;
 
   function toggleDependency(depId: string) {
@@ -263,16 +272,30 @@ export function ComponentCatalogModal({
   const activeTplTier = tierBadge(activeTemplate.sourceTier);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]">
+    <div
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Component Catalog Modal"
         className="flex h-[min(86vh,760px)] w-full max-w-[1060px] flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
       >
-        {/* Top Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-6 py-4">
+        {/* Top Modal Header with Apple-style Top-Left Close Button */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4">
           <div className="flex items-center gap-3">
+            <button
+              type="button"
+              aria-label="Close Component Catalog"
+              title="Close (Esc)"
+              onClick={onClose}
+              className="group flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-rose-400/70 bg-rose-500 text-rose-950/75 shadow-2xs transition hover:bg-rose-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-rose-400/50"
+            >
+              <X className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
+            </button>
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-white shadow-2xs">
               <Package className="h-4.5 w-4.5 text-blue-400" aria-hidden="true" />
             </div>

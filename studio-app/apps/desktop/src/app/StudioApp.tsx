@@ -1163,6 +1163,18 @@ function StudioWorkbench() {
     }));
   }
 
+  function handleUpdatePartService(
+    serviceId: string,
+    patch: Partial<Omit<PartServiceBlock, "id">>,
+  ) {
+    updateActivePart((part) => ({
+      ...part,
+      services: getPartServices(part).map((s) =>
+        s.id === serviceId ? { ...s, ...patch } : s,
+      ),
+    }));
+  }
+
   function handleTogglePartService(serviceId: string) {
     updateActivePart((part) => ({
       ...part,
@@ -1186,6 +1198,18 @@ function StudioWorkbench() {
     }));
   }
 
+  function handleUpdatePartTrigger(
+    triggerId: string,
+    patch: Partial<Omit<PartTriggerBlock, "id">>,
+  ) {
+    updateActivePart((part) => ({
+      ...part,
+      triggers: getPartTriggers(part).map((t) =>
+        t.id === triggerId ? { ...t, ...patch } : t,
+      ),
+    }));
+  }
+
   function handleTogglePartTrigger(triggerId: string) {
     updateActivePart((part) => ({
       ...part,
@@ -1206,6 +1230,18 @@ function StudioWorkbench() {
     updateActivePart((part) => ({
       ...part,
       jobs: [job, ...getPartJobs(part)],
+    }));
+  }
+
+  function handleUpdatePartJob(
+    jobId: string,
+    patch: Partial<Omit<PartJobBlock, "id">>,
+  ) {
+    updateActivePart((part) => ({
+      ...part,
+      jobs: getPartJobs(part).map((j) =>
+        j.id === jobId ? { ...j, ...patch } : j,
+      ),
     }));
   }
 
@@ -2472,6 +2508,21 @@ function StudioWorkbench() {
             location={activeLocation}
             locationBreadcrumb={activeLocationBreadcrumb}
             machine={activeMachineRecord}
+            workspaceRemoteMachines={Object.values(workspaceState.machines)
+              .filter(
+                (m) =>
+                  m.workspaceId === activeWorkspace.id && m.id !== activeMachineRecord.id,
+              )
+              .map((m) => {
+                const loc = workspaceState.locations.find((l) => l.id === m.locationId);
+                return {
+                  id: m.id,
+                  name: m.name,
+                  slug: m.slug,
+                  locationName: loc?.name ?? "Workspace",
+                  ref: `${activeWorkspace.slug}/${loc?.slug ?? "local"}/${m.slug}`,
+                };
+              })}
             projectName={manifest.project.name}
             robotConfig={validation.ok ? validation.config : null}
             robotYaml={workingRobotYaml}
@@ -2509,12 +2560,15 @@ function StudioWorkbench() {
             onDeleteFolder={handleDeleteFolder}
             onAssignComponentFolder={handleAssignComponentFolder}
             onAddService={handleAddPartService}
+            onUpdateService={handleUpdatePartService}
             onToggleService={handleTogglePartService}
             onRemoveService={handleRemovePartService}
             onAddTrigger={handleAddPartTrigger}
+            onUpdateTrigger={handleUpdatePartTrigger}
             onToggleTrigger={handleTogglePartTrigger}
             onRemoveTrigger={handleRemovePartTrigger}
             onAddJob={handleAddPartJob}
+            onUpdateJob={handleUpdatePartJob}
             onToggleJob={handleTogglePartJob}
             onRemoveJob={handleRemovePartJob}
             onApplyAssistedRecipe={handleApplyAssistedRecipe}

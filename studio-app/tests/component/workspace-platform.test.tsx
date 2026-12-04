@@ -179,28 +179,114 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     });
     fireEvent.click(screen.getByRole("button", { name: /Create Machine/ }));
 
-    // Opens directly into Machine Configuration Studio -> Connection Flowchart (NOT component dump)
+    // Opens directly into Machine Configuration Studio -> Connection Topology Canvas
     expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
     expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
+    expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
     expect(screen.getByText("HIYELX Cloud")).toBeInTheDocument();
     expect(screen.getByText("Not Active")).toBeInTheDocument();
     expect(screen.getByText("Direct Local Link")).toBeInTheDocument();
 
-    // Right-side vertical icon rail replaces the old top secondary navbar
-    expect(screen.getByLabelText("Configuration mode rail")).toBeInTheDocument();
+    // Single unified 3-tab switcher (Connection · Builder · Code); duplicate right rail removed
+    expect(screen.getByRole("tablist", { name: "Machine configuration mode switcher" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Configuration mode rail")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Machine Multi-Part Tree Bar")).not.toBeInTheDocument();
+  });
+
+  it("operates the Sim-First Connection Topology Canvas with HIYELX Pulse/Forge branding, auto sim:// hostnames, hidden sim timing, and inline Sub/Remote Part management", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
+    expect(screen.getByLabelText("Connection preflight status")).toHaveTextContent(
+      /hiyelx\.yaml v3 Valid/,
+    );
+    expect(screen.getByLabelText("Connection preflight status")).toHaveTextContent(
+      /Local-First · safe_stop\(\) Ready/,
+    );
+
+    // Simulation mode: HIYELX Pulse & HIYELX Forge branded engines, auto sim:// host, NO manual hostname or timing!
+    const pulseRadio = screen.getByRole("radio", { name: /HIYELX Pulse/ });
+    const forgeRadio = screen.getByRole("radio", { name: /HIYELX Forge/ });
+    expect(pulseRadio).toHaveAttribute("aria-checked", "true");
+    expect(forgeRadio).toHaveAttribute("aria-checked", "false");
+    expect(screen.queryByLabelText("Hostname / Local IP")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Timing \(/ })).not.toBeInTheDocument();
+    expect(screen.getAllByText(/sim:\/\/.*\.hiyelx\.local/).length).toBeGreaterThanOrEqual(1);
+
+    // Switch simulation engine to HIYELX Forge -> updates canvas badge immediately
+    fireEvent.click(forgeRadio);
+    expect(forgeRadio).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByLabelText("Connection Topology Canvas")).toHaveTextContent("HIYELX Forge");
+    fireEvent.click(pulseRadio);
+    expect(pulseRadio).toHaveAttribute("aria-checked", "true");
+
+    // Switch Execution Mode to Hardware -> reveals Hostname / Local IP, Timing, and Hardware CLI
+    const hardwareBtn = screen.getByRole("button", { name: "Hardware" });
+    fireEvent.click(hardwareBtn);
+    expect(hardwareBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("radiogroup", { name: "HIYELX Simulation Engine" })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Hostname / Local IP")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Timing \(/ })).toBeInTheDocument();
+    expect(screen.getByText("Hardware Runtime CLI")).toBeInTheDocument();
+
+    // Switch back to Simulation -> hides hardware fields again
+    const simBtn = screen.getByRole("button", { name: "Simulation" });
+    fireEvent.click(simBtn);
+    expect(simBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("radiogroup", { name: "HIYELX Simulation Engine" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Hostname / Local IP")).not.toBeInTheDocument();
+
+    // Inspect HIYELX Studio node -> external host form collapsed by default, opens on click
+    fireEvent.click(screen.getByRole("button", { name: "Inspect HIYELX Studio node" }));
+    expect(screen.getByText("Local Loopback Ready")).toBeInTheDocument();
+    expect(screen.queryByLabelText("StudioHost Launch URL")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Attach External Local Host" }));
+    expect(screen.getByLabelText("StudioHost Launch URL")).toBeInTheDocument();
+
+    // Inspect HIYELX Cloud node -> honest Local-First bypassed status
+    fireEvent.click(screen.getByRole("button", { name: "Inspect HIYELX Cloud node" }));
+    expect(screen.getByText("v2.0 Roadmap")).toBeInTheDocument();
+    expect(screen.getByText(/Local-First Active\./)).toBeInTheDocument();
+
+    // Attach a new Sub-Part in Simulation: ONLY Part Name required (no manual hostname or tick rate!)
+    fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
+    expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Hostname / Local IP")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Tick Rate (Hz)")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Part Name"), {
+      target: { value: "Gripper Tactile MCU" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Attach Sub-Part" }));
+
+    // Newly attached Sub-Part renders on the Connection canvas with auto sim:// address and detaches cleanly
+    expect(
+      screen.getByRole("button", { name: "Inspect Sub-Part Gripper Tactile MCU" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Detach Sub-Part" }));
+    expect(
+      screen.queryByRole("button", { name: "Inspect Sub-Part Gripper Tactile MCU" }),
+    ).not.toBeInTheDocument();
+
+    // Attach a Remote Part by picking an existing Workspace machine from dropdown
+    fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remote Part" }));
+    const targetMachineSelect = screen.getByLabelText("Target Machine") as HTMLSelectElement;
+    expect(targetMachineSelect.textContent).toContain("Canonical AMR Rover #01");
+    fireEvent.click(screen.getByRole("button", { name: "Link Remote Part" }));
+    expect(screen.getByRole("button", { name: "Detach Remote Part" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Detach Remote Part" }));
   });
 
   it("operates Robot Builder tree, direct port-to-port linking, Undo/Redo, Hide Links, spacious JSON + Publisher README drawer, Code file tree, and live Motion sync on Save", () => {
     render(<StudioApp />);
 
-    // Open Apex 6-DOF Assembly Cell #04 -> opens Connection Mode first with Motion shortcut
+    // Open Apex 6-DOF Assembly Cell #04 -> opens Connection Mode first
     fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
     expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Motion →/ })).toBeInTheDocument();
 
-    // Switch to Robot Builder via Right Vertical Icon Rail
-    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    // Switch to Builder via unified 3-tab switcher
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
     expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
     expect(screen.getByRole("tree", { name: "Machine organization tree" })).toBeInTheDocument();
     expect(screen.getByLabelText("Component Architecture Flowchart")).toBeInTheDocument();
@@ -292,7 +378,18 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       "joint_1 → ur5e_main_arm",
     );
 
-    // 5. Blocks: add Trigger & Job; Advanced: add Sub-Part & Remote Part
+    // 5. Decluttered Builder sidebar: Automation collapsed by default, NO duplicate Advanced/Sub-Parts/Remote Parts/Motion →
+    expect(screen.queryByRole("button", { name: /Sub-Parts/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remote Parts/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Maintenance Window/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Motion →/ })).not.toBeInTheDocument();
+    const automationToggle = screen.getByRole("button", { name: /^Automation/ });
+    expect(automationToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /Triggers/ })).not.toBeInTheDocument();
+
+    // Expand Automation -> add Trigger & Job
+    fireEvent.click(automationToggle);
+    expect(automationToggle).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByRole("button", { name: /Triggers/ }));
     fireEvent.change(screen.getByLabelText("Trigger name"), {
       target: { value: "Thermal Guard Stop" },
@@ -307,24 +404,30 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "+ Schedule Job" }));
     expect(screen.getByText("Hourly Encoder Check")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Sub-Parts/ }));
-    fireEvent.change(screen.getByLabelText("Sub-part name"), {
+    // Attach Sub-Part & Remote Part cleanly inside Connection tab (single responsibility!)
+    fireEvent.click(screen.getByRole("tab", { name: "Connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
+    fireEvent.change(screen.getByLabelText("Part Name"), {
       target: { value: "Force MCU Node" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "+ Add Sub-Part" }));
-    expect(screen.getByText("Force MCU Node")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Attach Sub-Part" }));
+    expect(screen.getByRole("button", { name: "Inspect Sub-Part Force MCU Node" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Remote Parts/ }));
-    fireEvent.change(screen.getByLabelText("Remote part name"), {
+    fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remote Part" }));
+    fireEvent.change(screen.getByLabelText("Target Machine"), {
+      target: { value: "__custom__" },
+    });
+    fireEvent.change(screen.getByLabelText("Part Name"), {
       target: { value: "Cell Conveyor PLC" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "+ Link Remote Part" }));
-    expect(screen.getByText("Cell Conveyor PLC")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Link Remote Part" }));
+    expect(screen.getByRole("button", { name: "Inspect Remote Part Cell Conveyor PLC" })).toBeInTheDocument();
 
-    // 6. Save robot.yaml -> jump directly from Builder to Motion -> verify HIYELX Robotics 6-DOF synced live!
+    // 6. Save robot.yaml -> open Motion via top navbar -> verify HIYELX Robotics 6-DOF synced live!
     fireEvent.click(screen.getByRole("button", { name: "Save robot.yaml" }));
     expect(screen.getByRole("button", { name: "Saved" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: /Motion →/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toHaveTextContent(
       /HIYELX Robotics · .*6-DOF Active YAML/,
@@ -332,7 +435,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
 
     // 7. Return to Configure -> Code Mode Repository Tree (hiyelx.yaml, hiyelx.json, robot.yaml, graph.yaml, machine_sdk.py)
     fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     expect(screen.getByRole("tree", { name: "Machine file organization tree" })).toBeInTheDocument();
 
     const robotEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
@@ -357,7 +460,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(codePreview).toHaveTextContent("HiyelxMotionService");
 
     // 8. Delete component cleanly from inside its opened Component Detail Drawer
-    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
     fireEvent.click(screen.getByRole("button", { name: "Select flowchart component ur5e_main_arm" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete component ur5e_main_arm" }));
     expect(
@@ -423,10 +526,10 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
 
     // Open Apex 6-DOF Assembly Cell #04 -> Robot Builder
     fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
-    fireEvent.click(screen.getByRole("button", { name: "Robot Builder mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
 
-    // 1. Open Robot Templates & Favorites -> inspect ABB IRB 120 ID, toggle ★ Favorite, apply to machine
-    fireEvent.click(screen.getByRole("button", { name: /Robot Templates & Favorites/ }));
+    // 1. Open Templates -> inspect ABB IRB 120 ID, toggle ★ Favorite, apply to machine
+    fireEvent.click(screen.getByRole("button", { name: "Templates" }));
     expect(screen.getByRole("dialog", { name: "Component Catalog Modal" })).toBeInTheDocument();
     expect(screen.getByText("Template ID: tpl-abb-irb120-6dof")).toBeInTheDocument();
     expect(
@@ -466,7 +569,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Apply Environment YAML" }));
 
     // 3. Verify environment/environment.yaml in Code Repository Tree
-    fireEvent.click(screen.getByRole("button", { name: "Code mode" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     fireEvent.click(screen.getByRole("button", { name: /environment\.yaml/ }));
     expect(screen.getByLabelText("Machine configuration code preview")).toHaveTextContent(
       "kind: hiyelx.working_environment",
@@ -488,6 +591,295 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
 
     // Switch to Environment tab inside Motion
     fireEvent.click(screen.getByRole("tab", { name: "Environment" }));
+    expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
+  });
+
+  it("supports professional Builder Flowchart zoom & direct edge deletion, structured Drawer Joint/Link controls, and full Automation Services/Triggers/Jobs CRUD", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
+
+    // 1. Flowchart Zoom controls + Direct Canvas Edge Deletion
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in flowchart" }));
+    expect(screen.getByRole("button", { name: "Reset flowchart zoom" })).toHaveTextContent("110%");
+    fireEvent.click(screen.getByRole("button", { name: "Reset flowchart zoom" }));
+    expect(screen.getByRole("button", { name: "Reset flowchart zoom" })).toHaveTextContent("100%");
+
+    // Delete an edge directly via its midpoint canvas action pill
+    const edgeDeleteBtn = screen.getByRole("button", {
+      name: "Delete edge joint_1 to joint_2",
+    });
+    fireEvent.click(edgeDeleteBtn);
+    expect(
+      screen.queryByRole("button", { name: "Delete edge joint_1 to joint_2" }),
+    ).not.toBeInTheDocument();
+
+    // 2. Upgraded Right Component Drawer: Joint Parameters & Upstream/Downstream Links
+    fireEvent.click(screen.getByRole("button", { name: "Select flowchart component joint_2" }));
+    expect(screen.getByLabelText("Component connections and joint links")).toBeInTheDocument();
+
+    // Re-link joint_1 -> joint_2 right inside the structured Drawer Connections Panel
+    fireEvent.change(screen.getByLabelText("Drawer link direction"), {
+      target: { value: "upstream" },
+    });
+    fireEvent.change(screen.getByLabelText("Drawer link peer component"), {
+      target: { value: "joint_1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Link" }));
+    expect(
+      screen.getByRole("button", { name: "Unlink joint_1 from joint_2" }),
+    ).toBeInTheDocument();
+
+    // Clicking a link row manages/edits it inline WITHOUT jumping away from joint_2!
+    fireEvent.click(screen.getByRole("button", { name: "Manage link joint_1 to joint_2" }));
+    expect(screen.getByLabelText("Edit link type")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Edit link type"), {
+      target: { value: "data" },
+    });
+    fireEvent.change(screen.getByLabelText("Edit link topic"), {
+      target: { value: "/arm/j1_sync" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Link" }));
+    expect(screen.getByLabelText("Component connections and joint links")).toHaveTextContent(
+      "/arm/j1_sync",
+    );
+
+    // 2b. VS Code-style inline folder creation & safe Delete Confirmation (does NOT delete immediately)
+    fireEvent.click(screen.getByRole("button", { name: "Create Folder" }));
+    fireEvent.change(screen.getByLabelText("New folder name"), {
+      target: { value: "End Effectors" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("button", { name: "Delete folder End Effectors" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete folder End Effectors" }));
+    expect(
+      screen.getByRole("alertdialog", { name: "Confirm delete folder End Effectors" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete folder End Effectors" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete folder End Effectors" }));
+    expect(
+      screen.queryByRole("button", { name: "Delete folder End Effectors" }),
+    ).not.toBeInTheDocument();
+
+    // 2c. Apple-style top-left Close button on Add Component modal
+    fireEvent.click(screen.getByRole("button", { name: "Add Component" }));
+    expect(screen.getByRole("dialog", { name: "Component Catalog Modal" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close Component Catalog" }));
+    expect(
+      screen.queryByRole("dialog", { name: "Component Catalog Modal" }),
+    ).not.toBeInTheDocument();
+
+    // 3. Automation Full CRUD: Services (Create Custom -> Edit -> Delete)
+    fireEvent.click(screen.getByRole("button", { name: /^Automation/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Services/ }));
+    expect(screen.getByLabelText("Runtime Services Panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "New Custom Service" }));
+    fireEvent.change(screen.getByLabelText("Service Name"), {
+      target: { value: "Pallet QC Vision" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create & Attach Service" }));
+    expect(screen.getByText("Pallet QC Vision")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit service Pallet QC Vision" }));
+    fireEvent.change(screen.getByLabelText("Service Name"), {
+      target: { value: "Pallet QC Vision v2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Service Changes" }));
+    expect(screen.getByText("Pallet QC Vision v2")).toBeInTheDocument();
+
+    // 4. Triggers Full CRUD + Quick Preset + Test Fire
+    fireEvent.click(screen.getByRole("button", { name: /Triggers/ }));
+    expect(screen.getByLabelText("Safety and Telemetry Triggers Panel")).toBeInTheDocument();
+
+    // 1-click industrial Quick Safety Preset + Simulated Test Fire
+    fireEvent.click(screen.getByRole("button", { name: "+ Over-Torque Guard" }));
+    expect(screen.getByText("Over-Torque Guard")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Test fire trigger Over-Torque Guard" }));
+    expect(screen.getAllByText(/Simulated Fire OK/).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.change(screen.getByLabelText("Trigger name"), {
+      target: { value: "Over-Torque Cutoff" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+ Add Trigger" }));
+    expect(screen.getByText("Over-Torque Cutoff")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit trigger Over-Torque Cutoff" }));
+    fireEvent.change(screen.getByLabelText("Trigger name"), {
+      target: { value: "Over-Torque Emergency Stop" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Trigger Changes" }));
+    expect(screen.getByText("Over-Torque Emergency Stop")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete trigger Over-Torque Emergency Stop" }),
+    );
+    expect(screen.queryByText("Over-Torque Emergency Stop")).not.toBeInTheDocument();
+
+    // 5. Scheduled Jobs Full CRUD + Quick Preset + Run Now + Bidirectional Trigger -> Job link
+    fireEvent.click(screen.getByRole("button", { name: /Jobs/ }));
+    expect(screen.getByLabelText("Scheduled Jobs Panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "+ Startup Pre-Flight" }));
+    expect(screen.getByText("Startup Pre-Flight Check")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Run job Startup Pre-Flight Check now" }));
+    expect(screen.getAllByText(/Dry-Run Passed/).length).toBeGreaterThanOrEqual(1);
+
+    // Link a Trigger with action=run_job -> target=Startup Pre-Flight Check -> verify bidirectional badge on Job card!
+    fireEvent.click(screen.getByRole("button", { name: /Triggers/ }));
+    fireEvent.change(screen.getByLabelText("Trigger name"), {
+      target: { value: "Post-Fault Recheck" },
+    });
+    fireEvent.change(screen.getByLabelText("Trigger event"), {
+      target: { value: "safe_stop_triggered" },
+    });
+    fireEvent.change(screen.getByLabelText("Trigger action"), {
+      target: { value: "run_job" },
+    });
+    const targetJobSelect = screen.getByLabelText("Trigger target job") as HTMLSelectElement;
+    const preflightOption = Array.from(targetJobSelect.options).find((o) =>
+      o.textContent?.includes("Startup Pre-Flight Check"),
+    );
+    expect(preflightOption).toBeDefined();
+    fireEvent.change(targetJobSelect, { target: { value: preflightOption!.value } });
+    fireEvent.click(screen.getByRole("button", { name: "+ Add Trigger" }));
+    expect(screen.getByText(/Run Job: Startup Pre-Flight Check/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Jobs/ }));
+    expect(screen.getByText("Triggered by:")).toBeInTheDocument();
+    expect(screen.getByText("Post-Fault Recheck")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Job name"), {
+      target: { value: "Morning Calibration" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "+ Schedule Job" }));
+    expect(screen.getByText("Morning Calibration")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit job Morning Calibration" }));
+    fireEvent.change(screen.getByLabelText("Job name"), {
+      target: { value: "Daily Precision Calibration" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Job Changes" }));
+    expect(screen.getByText("Daily Precision Calibration")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete job Daily Precision Calibration" }),
+    );
+    expect(screen.queryByText("Daily Precision Calibration")).not.toBeInTheDocument();
+  });
+
+  it("renders a consistent 4-section Configuration drawer order (Parameters -> JSON -> Connections -> Tree Folder) with 2-way sync for both joints and sensors", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
+
+    // 1. Inspect a joint component (joint_2)
+    fireEvent.click(screen.getByRole("button", { name: "Select flowchart component joint_2" }));
+
+    const paramsSection = screen.getByLabelText("Component structured parameters");
+    const jsonSection = screen.getByLabelText("Component JSON configuration block");
+    const linksSection = screen.getByLabelText("Component connections and joint links");
+    const folderSelect = screen.getByLabelText("Assign component to folder");
+
+    // Verify exact deterministic top-to-bottom section order (01 -> 02 -> 03 -> 04)
+    expect(
+      paramsSection.compareDocumentPosition(jsonSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      jsonSection.compareDocumentPosition(linksSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      linksSection.compareDocumentPosition(folderSelect) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // JSON editor must always be present and populated on joints (no flex-shrink collapse)
+    const jointJsonEditor = screen.getByLabelText(
+      "Component JSON config editor",
+    ) as HTMLTextAreaElement;
+    expect(jointJsonEditor.value).toContain("max_speed_deg_per_s");
+    expect(jsonSection).toHaveTextContent("02 · joint_2.settings.json");
+
+    // Editing a structured parameter in 01 · Parameters syncs immediately into 02 · Configuration JSON
+    const maxSpeedInput = screen.getByLabelText("Max Speed") as HTMLInputElement;
+    fireEvent.change(maxSpeedInput, { target: { value: "165" } });
+    expect(jointJsonEditor.value).toContain('"max_speed_deg_per_s": 165');
+
+    // 2. Switch to a non-joint sensor component (wrist_imu) -> exact same 4-section order & live sync
+    fireEvent.click(screen.getByRole("button", { name: "Select flowchart component wrist_imu" }));
+
+    const imuParams = screen.getByLabelText("Component structured parameters");
+    const imuJsonSection = screen.getByLabelText("Component JSON configuration block");
+    const imuLinks = screen.getByLabelText("Component connections and joint links");
+    const imuFolder = screen.getByLabelText("Assign component to folder");
+
+    expect(
+      imuParams.compareDocumentPosition(imuJsonSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      imuJsonSection.compareDocumentPosition(imuLinks) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      imuLinks.compareDocumentPosition(imuFolder) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const imuJsonEditor = screen.getByLabelText(
+      "Component JSON config editor",
+    ) as HTMLTextAreaElement;
+    expect(imuJsonSection).toHaveTextContent("02 · wrist_imu.settings.json");
+    expect(imuJsonEditor.value).toContain("sample_rate_hz");
+
+    const sampleRateInput = screen.getByLabelText("Sample Rate") as HTMLInputElement;
+    fireEvent.change(sampleRateInput, { target: { value: "250" } });
+    expect(imuJsonEditor.value).toContain('"sample_rate_hz": 250');
+  });
+
+  it("operates the simplified 3-group Code IDE workspace with Find, Revert, live Diff counters, Status Bar, and Edit Scene jump", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
+
+    // 1. Verify clean 3-group sidebar (Source · Editable, Generated · Read-Only, Review)
+    const fileTree = screen.getByRole("tree", { name: "Machine file organization tree" });
+    expect(fileTree).toHaveTextContent("Source · Editable");
+    expect(fileTree).toHaveTextContent("Generated · Read-Only");
+    expect(fileTree).toHaveTextContent("Review");
+
+    // 2. Verify IDE Status Bar and Inline Find on robot.yaml
+    const statusBar = screen.getByLabelText("Code editor status bar");
+    expect(statusBar).toHaveTextContent("YAML");
+    expect(statusBar).toHaveTextContent("Schema: Valid");
+
+    const findInput = screen.getByLabelText("Search in code file");
+    fireEvent.change(findInput, { target: { value: "joint_1" } });
+    expect(screen.getByText(/\d+ match(es)?/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear code search" }));
+
+    // 3. Edit robot.yaml -> verify live unsaved indicator, diff.patch +N/-M, and Revert to Saved
+    const editor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
+    const originalYaml = editor.value;
+    fireEvent.change(editor, {
+      target: { value: `${originalYaml}\n# operator inspection note\n` },
+    });
+    expect(screen.getByLabelText("Unsaved edits in robot.yaml")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /diff\.patch/ }));
+    expect(screen.getByLabelText("Configuration Diff")).toHaveTextContent("operator inspection note");
+
+    // Revert directly from Diff header -> working tree returns clean
+    fireEvent.click(screen.getByRole("button", { name: "Revert to Saved" }));
+    expect(screen.getByLabelText("Configuration Diff")).toHaveTextContent("Working tree clean");
+    expect(screen.queryByLabelText("Unsaved edits in robot.yaml")).not.toBeInTheDocument();
+
+    // 4. Inspect environment.yaml -> click Edit Scene -> jumps straight to Builder Working Environment
+    fireEvent.click(screen.getByRole("button", { name: /environment\.yaml/ }));
+    expect(screen.getByLabelText("Machine configuration code preview")).toHaveTextContent(
+      "kind: hiyelx.working_environment",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit Scene/ }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
   });
 });
