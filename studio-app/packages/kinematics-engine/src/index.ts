@@ -126,12 +126,19 @@ export interface IkSolveResult {
   readonly joints: JointPositions;
   readonly achievedPose: Pose;
   readonly positionErrorM: number;
+  readonly orientationErrorRad: number;
   readonly iterations: number;
   readonly solveTimeMs: number;
   readonly manipulability: number;
   readonly conditionNumber: number;
   readonly minClearanceMm: number;
   readonly reason: string | null;
+}
+
+export interface NamedPosePreset {
+  readonly id: "home" | "ready" | "overhead" | "inspect";
+  readonly label: string;
+  readonly joints: JointPositions;
 }
 
 export interface TrajectoryPoint {
@@ -1140,12 +1147,160 @@ function solveLinear3x3(a: number[][], b: number[]): readonly [number, number, n
   return [x[0]!, x[1]!, x[2]!];
 }
 
+function computeFullJacobian(chain: KinematicChainSpec, transforms: readonly Mat4[]): number[][] {
+  const n = chain.joints.length;
+  const ee = transforms[transforms.length - 1] ?? IDENTITY;
+  const jx: number[] = [];
+  const jy: number[] = [];
+  const jz: number[] = [];
+  const wx: number[] = [];
+  const wy: number[] = [];
+  const wz: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const spec = chain.joints[i]!;
+    const parentT = mat4Mul(transforms[i]!, transformXyzRpy(spec.originXyz, spec.originRpy));
+    const norm = Math.hypot(spec.axisXyz[0], spec.axisXyz[1], spec.axisXyz[2]) || 1;
+    const ax = spec.axisXyz[0] / norm;
+    const ay = spec.axisXyz[1] / norm;
+    const az = spec.axisXyz[2] / norm;
+    const zx = parentT[0][0] * ax + parentT[0][1] * ay + parentT[0][2] * az;
+    const zy = parentT[1][0] * ax + parentT[1][1] * ay + parentT[1][2] * az;
+    const zz = parentT[2][0] * ax + parentT[2][1] * ay + parentT[2][2] * az;
+    const rx = ee[0][3] - parentT[0][3];
+    const ry = ee[1][3] - parentT[1][3];
+    const rz = ee[2][3] - parentT[2][3];
+    jx.push(zy * rz - zz * ry);
+    jy.push(zz * rx - zx * rz);
+    jz.push(zx * ry - zy * rx);
+    wx.push(zx);
+    wy.push(zy);
+    wz.push(zz);
+  }
+  return [jx, jy, jz, wx, wy, wz];
+}
+
+function orientationErrorVector(current: Mat4, target: Mat4): {
+  readonly vec: readonly [number, number, number];
+  readonly angleRad: number;
+} {
+  let ex = 0;
+  let ey = 0;
+  let ez = 0;
+  let trace = 0;
+  for (let col = 0; col < 3; col += 1) {
+    const cx = current[0][col]!;
+    const cy = current[1][col]!;
+    const cz = current[2][col]!;
+    const tx = target[0][col]!;
+    const ty = target[1][col]!;
+    const tz = target[2][col]!;
+    ex += cy * tz - cz * ty;
+    ey += cz * tx - cx * tz;
+    ez += cx * ty - cy * tx;
+    trace += cx * tx + cy * ty + cz * tz;
+  }
+  const cosTheta = Math.max(-1, Math.min(1, (trace - 1) * 0.5));
+  return {
+    vec: [0.5 * ex, 0.5 * ey, 0.5 * ez],
+    angleRad: Math.acos(cosTheta),
+  };
+}
+
+function solveLinearNxN(a: number[][], b: number[]): number[] | null {
+  const dim = b.length;
+  const m = a.map((row, idx) => [...row, b[idx] ?? 0]);
+  for (let col = 0; col < dim; col += 1) {
+    let pivot = col;
+    for (let r = col + 1; r < dim; r += 1) {
+      if (Math.abs(m[r]![col]!) > Math.abs(m[pivot]![col]!)) pivot = r;
+    }
+    if (Math.abs(m[pivot]![col]!) < 1e-12) return null;
+    if (pivot !== col) {
+      const tmp = m[col]!;
+      m[col] = m[pivot]!;
+      m[pivot] = tmp;
+    }
+    const pivVal = m[col]![col]!;
+    for (let r = col + 1; r < dim; r += 1) {
+      const factor = m[r]![col]! / pivVal;
+      for (let c = col; c <= dim; c += 1) {
+        m[r]![c] = m[r]![c]! - factor * m[col]![c]!;
+      }
+    }
+  }
+  const x = new Array<number>(dim).fill(0);
+  for (let r = dim - 1; r >= 0; r -= 1) {
+    let rhs = m[r]![dim]!;
+    for (let c = r + 1; c < dim; c += 1) rhs -= m[r]![c]! * x[c]!;
+    x[r] = rhs / m[r]![r]!;
+  }
+  return x;
+}
+
+/**
+ * Computes a 6-DOF world target pose shifted along the end-effector's local Tool (TCP) frame.
+ * Example: `deltaToolXyz = [0, 0, -0.06]` retracts 60 mm along the Tool-Z axis while keeping
+ * the exact TCP (roll, pitch, yaw) orientation.
+ */
+export function computeToolRelativeTarget(
+  chain: KinematicChainSpec,
+  joints: JointPositions,
+  deltaToolXyz: readonly [number, number, number],
+): Pose {
+  const q = chain.joints.map((spec) => joints[spec.name] ?? 0);
+  const transforms = forwardTransforms(chain, q);
+  const ee = transforms[transforms.length - 1] ?? IDENTITY;
+  const shifted = mat4Mul(ee, transformXyzRpy(deltaToolXyz, [0, 0, 0]));
+  return mat4ToPose(shifted);
+}
+
+/** Returns standard named posture presets clamped to the active chain's exact joint limits. */
+export function getNamedPosePresets(chain: KinematicChainSpec): readonly NamedPosePreset[] {
+  const clamp = (val: number, lo: number, hi: number) =>
+    Number(Math.max(lo, Math.min(hi, val)).toFixed(4));
+  const buildFromFactors = (factors: readonly number[]): JointPositions => {
+    const out: Record<string, number> = {};
+    for (let i = 0; i < chain.joints.length; i += 1) {
+      const spec = chain.joints[i]!;
+      const lo = spec.limit.lowerRad;
+      const hi = spec.limit.upperRad;
+      const f = factors[i] ?? 0.5;
+      out[spec.name] = clamp(lo + f * (hi - lo), lo, hi);
+    }
+    return out;
+  };
+  const home = getDefaultJointPositions(chain);
+  const ready: Record<string, number> = {};
+  for (let i = 0; i < chain.joints.length; i += 1) {
+    const spec = chain.joints[i]!;
+    const base = home[spec.name] ?? 0;
+    const offset = i === 1 ? 0.18 : i === 2 ? -0.22 : i === 4 ? 0.15 : 0;
+    ready[spec.name] = clamp(base + offset, spec.limit.lowerRad, spec.limit.upperRad);
+  }
+  return [
+    { id: "home", label: "Home", joints: home },
+    { id: "ready", label: "Ready", joints: ready },
+    {
+      id: "overhead",
+      label: "Overhead",
+      joints: buildFromFactors([0.5, 0.36, 0.42, 0.5, 0.65, 0.5]),
+    },
+    {
+      id: "inspect",
+      label: "Inspect",
+      joints: buildFromFactors([0.62, 0.58, 0.64, 0.5, 0.58, 0.5]),
+    },
+  ];
+}
+
 export function solveIk(
   chain: KinematicChainSpec,
-  target: Pick<Pose, "x" | "y" | "z">,
+  target: Pick<Pose, "x" | "y" | "z"> & Partial<Pick<Pose, "roll" | "pitch" | "yaw">>,
   initialJoints?: JointPositions,
   options?: {
     readonly toleranceM?: number;
+    readonly orientationToleranceRad?: number;
+    readonly orientationWeight?: number;
     readonly maxIterations?: number;
     readonly damping?: number;
     readonly avoidCollision?: boolean;
@@ -1153,10 +1308,20 @@ export function solveIk(
 ): IkSolveResult {
   const startMs = typeof performance !== "undefined" ? performance.now() : Date.now();
   const tol = options?.toleranceM ?? 0.002;
-  const maxIter = options?.maxIterations ?? 80;
+  const rotTol = options?.orientationToleranceRad ?? 0.035; // ~2.0 deg
+  const hasOrientationTarget =
+    typeof target.roll === "number" &&
+    typeof target.pitch === "number" &&
+    typeof target.yaw === "number";
+  const solveOrientation = hasOrientationTarget && chain.joints.length >= 4;
+  const rotWeight = options?.orientationWeight ?? (chain.joints.length >= 6 ? 0.35 : 0.15);
+  const maxIter = options?.maxIterations ?? (solveOrientation ? 120 : 80);
   const damping = options?.damping ?? 0.05;
   const avoidCollision = options?.avoidCollision ?? true;
   const n = chain.joints.length;
+  const targetMat = solveOrientation
+    ? transformXyzRpy([target.x, target.y, target.z], [target.roll!, target.pitch!, target.yaw!])
+    : null;
 
   const primarySeed = chain.joints.map((spec) => {
     const raw =
@@ -1185,6 +1350,8 @@ export function solveIk(
   let bestJoints: Record<string, number> = {};
   let bestDiag: PoseDiagnostics | null = null;
   let bestErr = Number.POSITIVE_INFINITY;
+  let bestRotErr = 0;
+  let bestScore = Number.POSITIVE_INFINITY;
   let bestConverged = false;
 
   for (const seed of seeds) {
@@ -1196,31 +1363,76 @@ export function solveIk(
       const ex = target.x - ee[0][3];
       const ey = target.y - ee[1][3];
       const ez = target.z - ee[2][3];
-      if (Math.hypot(ex, ey, ez) <= tol) break;
+      const posDist = Math.hypot(ex, ey, ez);
 
-      const rows = computePositionJacobian(chain, transforms);
-      const jjt = [0, 1, 2].map((r) =>
-        [0, 1, 2].map((c) => {
-          let sum = r === c ? lamSq : 0;
-          for (let k = 0; k < n; k += 1) sum += rows[r]![k]! * rows[c]![k]!;
-          return sum;
-        }),
-      );
+      if (solveOrientation && targetMat) {
+        const rotErr = orientationErrorVector(ee, targetMat);
+        if (posDist <= tol && rotErr.angleRad <= rotTol) break;
 
-      const y = solveLinear3x3(jjt, [ex, ey, ez]);
-      if (y === null) break;
-
-      let stepSq = 0;
-      for (let k = 0; k < n; k += 1) {
-        const delta = Math.max(
-          -0.35,
-          Math.min(0.35, rows[0]![k]! * y[0] + rows[1]![k]! * y[1] + rows[2]![k]! * y[2]),
+        const fullJ = computeFullJacobian(chain, transforms);
+        const rows = [
+          fullJ[0]!,
+          fullJ[1]!,
+          fullJ[2]!,
+          fullJ[3]!.map((v) => v * rotWeight),
+          fullJ[4]!.map((v) => v * rotWeight),
+          fullJ[5]!.map((v) => v * rotWeight),
+        ];
+        const errVec = [
+          ex,
+          ey,
+          ez,
+          rotErr.vec[0] * rotWeight,
+          rotErr.vec[1] * rotWeight,
+          rotErr.vec[2] * rotWeight,
+        ];
+        const jjt = [0, 1, 2, 3, 4, 5].map((r) =>
+          [0, 1, 2, 3, 4, 5].map((c) => {
+            let sum = r === c ? lamSq : 0;
+            for (let k = 0; k < n; k += 1) sum += rows[r]![k]! * rows[c]![k]!;
+            return sum;
+          }),
         );
-        const lim = chain.joints[k]!.limit;
-        q[k] = Math.max(lim.lowerRad, Math.min(lim.upperRad, q[k]! + delta));
-        stepSq += delta * delta;
+        const y = solveLinearNxN(jjt, errVec);
+        if (y === null) break;
+
+        let stepSq = 0;
+        for (let k = 0; k < n; k += 1) {
+          let dq = 0;
+          for (let r = 0; r < 6; r += 1) dq += rows[r]![k]! * y[r]!;
+          const delta = Math.max(-0.35, Math.min(0.35, dq));
+          const lim = chain.joints[k]!.limit;
+          q[k] = Math.max(lim.lowerRad, Math.min(lim.upperRad, q[k]! + delta));
+          stepSq += delta * delta;
+        }
+        if (stepSq < 1e-12) break;
+      } else {
+        if (posDist <= tol) break;
+
+        const rows = computePositionJacobian(chain, transforms);
+        const jjt = [0, 1, 2].map((r) =>
+          [0, 1, 2].map((c) => {
+            let sum = r === c ? lamSq : 0;
+            for (let k = 0; k < n; k += 1) sum += rows[r]![k]! * rows[c]![k]!;
+            return sum;
+          }),
+        );
+
+        const y = solveLinear3x3(jjt, [ex, ey, ez]);
+        if (y === null) break;
+
+        let stepSq = 0;
+        for (let k = 0; k < n; k += 1) {
+          const delta = Math.max(
+            -0.35,
+            Math.min(0.35, rows[0]![k]! * y[0] + rows[1]![k]! * y[1] + rows[2]![k]! * y[2]),
+          );
+          const lim = chain.joints[k]!.limit;
+          q[k] = Math.max(lim.lowerRad, Math.min(lim.upperRad, q[k]! + delta));
+          stepSq += delta * delta;
+        }
+        if (stepSq < 1e-12) break;
       }
-      if (stepSq < 1e-12) break;
     }
 
     const candJoints: Record<string, number> = {};
@@ -1233,19 +1445,37 @@ export function solveIk(
       target.y - candDiag.pose.y,
       target.z - candDiag.pose.z,
     );
-    const candOk = candErr <= tol && (!avoidCollision || !candDiag.clearance.colliding);
+    const candRotErr =
+      solveOrientation && targetMat
+        ? orientationErrorVector(
+            forwardTransforms(
+              chain,
+              chain.joints.map((spec) => candJoints[spec.name] ?? 0),
+            ).at(-1) ?? IDENTITY,
+            targetMat,
+          ).angleRad
+        : 0;
+    const rotSatisfied =
+      !solveOrientation || chain.joints.length < 6 || candRotErr <= rotTol;
+    const candOk =
+      candErr <= tol && rotSatisfied && (!avoidCollision || !candDiag.clearance.colliding);
+    const candScore = candErr + (solveOrientation ? candRotErr * rotWeight * 0.25 : 0);
 
     if (candOk) {
       bestJoints = candJoints;
       bestDiag = candDiag;
       bestErr = candErr;
+      bestRotErr = candRotErr;
+      bestScore = candScore;
       bestConverged = true;
       break;
     }
-    if (candErr < bestErr) {
+    if (candScore < bestScore) {
       bestJoints = candJoints;
       bestDiag = candDiag;
       bestErr = candErr;
+      bestRotErr = candRotErr;
+      bestScore = candScore;
       bestConverged = false;
     }
   }
@@ -1253,6 +1483,7 @@ export function solveIk(
   const finalJoints = bestJoints;
   const diag = bestDiag ?? analyzePose(chain, finalJoints);
   const posErr = bestErr;
+  const rotErr = bestRotErr;
   const converged = bestConverged;
   const iterations = totalIterations;
   const endMs = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -1260,6 +1491,8 @@ export function solveIk(
   let reason: string | null = null;
   if (posErr > tol) {
     reason = `Pose unreachable (residual error ${(posErr * 1000).toFixed(1)} mm)`;
+  } else if (solveOrientation && chain.joints.length >= 6 && rotErr > rotTol) {
+    reason = `Orientation unreachable (residual ${((rotErr * 180) / Math.PI).toFixed(1)}°)`;
   } else if (avoidCollision && diag.clearance.colliding) {
     reason = `Self-collision detected (clearance ${diag.clearance.minClearanceMm.toFixed(1)} mm)`;
   }
@@ -1271,6 +1504,7 @@ export function solveIk(
     joints: finalJoints,
     achievedPose: diag.pose,
     positionErrorM: posErr,
+    orientationErrorRad: rotErr,
     iterations,
     solveTimeMs: Math.max(0.01, endMs - startMs),
     manipulability: diag.manipulability,

@@ -107,6 +107,7 @@ import {
   MachineConfigurationStudio,
   type MachineConfigMode,
 } from "../../../../features/configuration/MachineConfigurationStudio.tsx";
+import type { ForgeKernelStatus } from "../../../../features/configuration/simulationEngines.ts";
 import { DeploymentsView } from "../../../../features/deploy/DeploymentsView.tsx";
 import { DevEnvView } from "../../../../features/dev-env/DevEnvView.tsx";
 import { DiagnosticsView } from "../../../../features/diagnostics/DiagnosticsView.tsx";
@@ -250,6 +251,12 @@ function StudioWorkbench() {
   const [motionHandoff, setMotionHandoff] = useState<SharedMotionHandoff | null>(null);
   // Incremented on Save so Motion Lab & 3D Simulation immediately re-sync with saved robot.yaml
   const [savedConfigRevision, setSavedConfigRevision] = useState<number>(0);
+  const [builderPanelRequest, setBuilderPanelRequest] = useState<"environment" | null>(null);
+
+  function handleOpenBuilderEnvironment() {
+    setBuilderPanelRequest("environment");
+    setActiveView("configurator");
+  }
 
   // Bounded Undo / Redo History Stack for Robot Builder Flowchart & Config Actions
   interface BuilderHistorySnapshot {
@@ -300,6 +307,7 @@ function StudioWorkbench() {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
+  const [forgeKernelStatus, setForgeKernelStatus] = useState<ForgeKernelStatus | null>(null);
 
   // Auto-connect when launched directly by `hiyelx studio --web` at 127.0.0.1:<port>/app/#capability=...
   useEffect(() => {
@@ -2018,6 +2026,19 @@ function StudioWorkbench() {
         setStreamStatus("disconnected");
       }
       try {
+        const caps = await client.fetchSimulationCapabilities();
+        const forgeCap = caps.engines.find((e) => e.id === "mujoco");
+        if (forgeCap !== undefined) {
+          setForgeKernelStatus({
+            available: forgeCap.available,
+            version: forgeCap.version,
+            installCommand: forgeCap.install_command,
+          });
+        }
+      } catch {
+        // Older hosts without simulation capabilities endpoint stay functional.
+      }
+      try {
         const runs = await client.fetchHistoryRuns();
         setLiveHistoryRuns(runs);
         if (runs[0] !== undefined) {
@@ -2078,6 +2099,7 @@ function StudioWorkbench() {
     setConnectedOrigin(null);
     setLiveSessions([]);
     setSelectedLiveSession(null);
+    setForgeKernelStatus(null);
     setLiveHistoryRuns([]);
     setLiveReplayTimeline(null);
     setConnectionError(null);
@@ -2504,6 +2526,8 @@ function StudioWorkbench() {
         {!inFleetConsole && activeSection === "configure" && (
           <MachineConfigurationStudio
             initialMode={configModeForView(activeView)}
+            initialBuilderPanel={builderPanelRequest}
+            onClearInitialBuilderPanel={() => setBuilderPanelRequest(null)}
             workspace={activeWorkspace}
             location={activeLocation}
             locationBreadcrumb={activeLocationBreadcrumb}
@@ -2540,6 +2564,7 @@ function StudioWorkbench() {
             dagValidation={dagValidation}
             connectedOrigin={connectedOrigin}
             connectionError={connectionError}
+            forgeKernelStatus={forgeKernelStatus}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
             onUndo={handleUndoBuilder}
@@ -2585,11 +2610,12 @@ function StudioWorkbench() {
           <KinematicsLabView
             initialTemplate={manifest.project.template}
             robotConfig={validation.ok ? validation.config : null}
+            robotYaml={workingRobotYaml}
+            apiClient={apiClientRef.current}
             configRevision={savedConfigRevision}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
-            favoriteTemplateIds={workspaceState.favoriteTemplateIds ?? []}
-            onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
+            onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
             onSendToSimulation={(handoff) => {
               setMotionHandoff(handoff);
               setActiveView("simulation");
@@ -2601,12 +2627,16 @@ function StudioWorkbench() {
           <SimulationStageView
             projectTemplate={manifest.project.template}
             robotConfig={validation.ok ? validation.config : null}
+            robotYaml={workingRobotYaml}
             configRevision={savedConfigRevision}
             physicsEngine={validation.ok ? validation.config.physics_engine : "kinematic"}
+            apiClient={apiClientRef.current}
+            forgeKernelStatus={forgeKernelStatus}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
             motionHandoff={motionHandoff}
             onOpenMotion={() => setActiveView("kinematics")}
+            onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
             onChangePhysicsEngine={(engine: PhysicsEngine) => {
               if (!validation.ok) return;
               applyConfigUpdate({ ...validation.config, physics_engine: engine });

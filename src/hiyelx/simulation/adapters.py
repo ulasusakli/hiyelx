@@ -6,14 +6,20 @@ import importlib.util
 from pathlib import Path
 
 from hiyelx.config.v2.models import PhysicsEngine, RobotConfig
+from hiyelx.kinematics.urdf import KinematicChain
 from hiyelx.simulation.backend import (
+    ControllerConfig,
+    DynamicBodySpec,
     FaultInjectionSpec,
     KinematicSimulationBackend,
+    SceneConveyor,
+    SceneObstacle,
     SimulationBackend,
     SimulationBackendError,
     SimulationCommand,
     SimulationState,
 )
+from hiyelx.simulation.forge.backend import HIYELXForgeBackend, get_forge_kernel_info
 
 
 class OptionalPhysicsAdapterUnavailableError(SimulationBackendError):
@@ -39,23 +45,69 @@ def is_pybullet_available() -> bool:
 
 
 class MuJoCoSimulationBackend(SimulationBackend):
-    """HIYELX SimulationBackend adapter wrapping optional ``hiyelx[mujoco]``."""
+    """HIYELX Forge SimulationBackend adapter wrapping optional ``hiyelx[mujoco]``."""
 
     def __init__(
         self,
         config: RobotConfig,
         *,
         urdf_path: str | Path | None = None,
+        kinematic_chain: KinematicChain | None = None,
         allow_kinematic_fallback: bool = False,
+        obstacles: tuple[SceneObstacle, ...] = (),
+        conveyors: tuple[SceneConveyor, ...] = (),
+        dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
+        controller: ControllerConfig | None = None,
+        substep_dt: float = 0.002,
     ) -> None:
-        self._native_available = is_mujoco_available()
+        self._native_available, self._kernel_version = get_forge_kernel_info()
         if not self._native_available and not allow_kinematic_fallback:
             raise OptionalPhysicsAdapterUnavailableError("mujoco", "mujoco")
         self._urdf_path = Path(urdf_path) if urdf_path is not None else None
-        self._delegate = KinematicSimulationBackend(
-            config,
-            engine_label="hiyelx-mujoco" if self._native_available else "hiyelx-mujoco-fallback",
-        )
+        resolved_chain = kinematic_chain
+        if resolved_chain is None and self._urdf_path is not None and self._urdf_path.is_file():
+            try:
+                resolved_chain = KinematicChain.from_urdf_file(self._urdf_path)
+            except Exception:
+                resolved_chain = None
+        self._forge: HIYELXForgeBackend | None = None
+        self._fallback: KinematicSimulationBackend | None = None
+        if self._native_available:
+            self._forge = HIYELXForgeBackend(
+                config,
+                kinematic_chain=resolved_chain,
+                obstacles=obstacles,
+                conveyors=conveyors,
+                dynamic_bodies=dynamic_bodies,
+                controller=controller,
+                substep_dt=substep_dt,
+                engine_label="hiyelx-forge",
+            )
+            self._delegate: SimulationBackend = self._forge
+        else:
+            self._fallback = KinematicSimulationBackend(
+                config,
+                engine_label="hiyelx-forge-fallback",
+            )
+            for obs in obstacles:
+                self._fallback.add_obstacle(obs)
+            self._delegate = self._fallback
+
+    @property
+    def urdf_parity_active(self) -> bool:
+        return self._forge.urdf_parity_active if self._forge is not None else False
+
+    def set_controller(self, controller: ControllerConfig) -> None:
+        if self._forge is not None:
+            self._forge.set_controller(controller)
+
+    def add_conveyor(self, conveyor: SceneConveyor) -> None:
+        if self._forge is not None:
+            self._forge.add_conveyor(conveyor)
+
+    def remove_conveyor(self, conveyor_id: str) -> None:
+        if self._forge is not None:
+            self._forge.remove_conveyor(conveyor_id)
 
     @property
     def engine_name(self) -> str:
@@ -66,8 +118,36 @@ class MuJoCoSimulationBackend(SimulationBackend):
         return self._native_available
 
     @property
+    def kernel_version(self) -> str | None:
+        return self._kernel_version
+
+    @property
     def urdf_path(self) -> Path | None:
         return self._urdf_path
+
+    @property
+    def compiled_mjcf_xml(self) -> str | None:
+        return self._forge.compiled_mjcf_xml if self._forge is not None else None
+
+    def add_obstacle(self, obstacle: SceneObstacle) -> None:
+        if self._forge is not None:
+            self._forge.add_obstacle(obstacle)
+        elif self._fallback is not None:
+            self._fallback.add_obstacle(obstacle)
+
+    def remove_obstacle(self, obstacle_id: str) -> None:
+        if self._forge is not None:
+            self._forge.remove_obstacle(obstacle_id)
+        elif self._fallback is not None:
+            self._fallback.remove_obstacle(obstacle_id)
+
+    def add_dynamic_body(self, body: DynamicBodySpec) -> None:
+        if self._forge is not None:
+            self._forge.add_dynamic_body(body)
+
+    def remove_dynamic_body(self, body_id: str) -> None:
+        if self._forge is not None:
+            self._forge.remove_dynamic_body(body_id)
 
     def step(self, dt: float) -> SimulationState:
         return self._delegate.step(dt)

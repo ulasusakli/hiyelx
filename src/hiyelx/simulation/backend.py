@@ -19,6 +19,112 @@ FaultKind = Literal[
     "obstacle_collision",
 ]
 SimulationScenarioName = Literal["pick_and_place", "limit_sweep", "obstacle_scan", "fault_stress"]
+DynamicBodyShape = Literal["box", "cylinder", "sphere"]
+ForgeControllerKind = Literal["computed_torque", "pid_ff", "impedance"]
+
+
+@dataclass(frozen=True, slots=True)
+class SceneConveyor:
+    """Declarative industrial conveyor belt surface in a HIYELX physics scene."""
+
+    id: str
+    label: str
+    position_xyz: tuple[float, float, float]
+    size_xyz: tuple[float, float, float] = (0.60, 0.22, 0.06)
+    yaw_rad: float = 0.0
+    speed_mps: float = 0.14
+    running: bool = True
+    friction: float = 1.1
+
+    def __post_init__(self) -> None:
+        if not self.id.strip() or not self.label.strip():
+            raise InvalidSimulationStepError("conveyor id and label must not be blank")
+        if not all(isfinite(v) for v in self.position_xyz):
+            raise InvalidSimulationStepError("conveyor position_xyz must be finite")
+        if not all(isfinite(v) and v > 0.0 for v in self.size_xyz):
+            raise InvalidSimulationStepError("conveyor size_xyz dimensions must be positive")
+        if not isfinite(self.yaw_rad) or not isfinite(self.speed_mps):
+            raise InvalidSimulationStepError("conveyor yaw_rad and speed_mps must be finite")
+        if not isfinite(self.friction) or self.friction < 0.0:
+            raise InvalidSimulationStepError("conveyor friction must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class ControllerConfig:
+    """Joint-space closed-loop control law configuration for HIYELX Forge."""
+
+    architecture: ForgeControllerKind = "computed_torque"
+    kp_scale: float = 1.0
+    kd_scale: float = 1.0
+    ki: float = 0.0
+    gravity_compensation: bool = True
+    torque_bandwidth_hz: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not isfinite(self.kp_scale) or self.kp_scale <= 0.0:
+            raise InvalidSimulationStepError("kp_scale must be positive")
+        if not isfinite(self.kd_scale) or self.kd_scale < 0.0:
+            raise InvalidSimulationStepError("kd_scale must be non-negative")
+        if not isfinite(self.ki) or self.ki < 0.0:
+            raise InvalidSimulationStepError("ki must be non-negative")
+        if not isfinite(self.torque_bandwidth_hz) or self.torque_bandwidth_hz < 0.0:
+            raise InvalidSimulationStepError("torque_bandwidth_hz must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class WristForceTorque:
+    """6-axis force (N) and torque (Nm) measured at the robot tool0/flange site."""
+
+    force_xyz_n: tuple[float, float, float]
+    torque_xyz_nm: tuple[float, float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class DynamicBodySpec:
+    """Declarative free-floating rigid body (workpiece/payload) in a HIYELX physics scene."""
+
+    id: str
+    label: str
+    shape: DynamicBodyShape = "box"
+    position_xyz: tuple[float, float, float] = (0.35, 0.0, 0.25)
+    size_xyz: tuple[float, float, float] = (0.06, 0.06, 0.06)
+    mass_kg: float = 0.25
+    friction: float = 0.8
+
+    def __post_init__(self) -> None:
+        if not self.id.strip() or not self.label.strip():
+            raise InvalidSimulationStepError("dynamic body id and label must not be blank")
+        if not all(isfinite(v) for v in self.position_xyz):
+            raise InvalidSimulationStepError("dynamic body position_xyz must be finite")
+        if not all(isfinite(v) and v > 0.0 for v in self.size_xyz):
+            raise InvalidSimulationStepError("dynamic body size_xyz dimensions must be positive")
+        if not isfinite(self.mass_kg) or self.mass_kg <= 0.0:
+            raise InvalidSimulationStepError("dynamic body mass_kg must be positive")
+        if not isfinite(self.friction) or self.friction < 0.0:
+            raise InvalidSimulationStepError("dynamic body friction must be non-negative")
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationBodyPose:
+    """Immutable 6-DOF pose and spatial velocity of a dynamic rigid body."""
+
+    id: str
+    position_xyz: tuple[float, float, float]
+    quaternion_wxyz: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+    linear_vel_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    angular_vel_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class SimulationContact:
+    """Immutable contact point and contact force vector reported by rigid-body physics."""
+
+    body_a: str
+    body_b: str
+    position_xyz: tuple[float, float, float]
+    normal_xyz: tuple[float, float, float]
+    normal_force_n: float
+    tangential_force_n: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +240,13 @@ class SimulationState:
     last_fault_reason: str | None = None
     obstacles: tuple[SceneObstacle, ...] = ()
     min_obstacle_clearance_m: float | None = None
+    body_poses: tuple[SimulationBodyPose, ...] = ()
+    contacts: tuple[SimulationContact, ...] = ()
+    wrist_ft: WristForceTorque | None = None
+    tracking_rms_error_rad: float | None = None
+    stopping_time_ms: float | None = None
+    braking_overshoot_rad: float | None = None
+    real_time_factor: float | None = None
 
     def joint_by_name(self, name: str) -> SimulationJointState:
         for joint in self.joints:
@@ -146,6 +259,12 @@ class SimulationState:
             if sensor.name == name:
                 return sensor
         raise KeyError(f"unknown simulated sensor {name!r}")
+
+    def body_pose_by_id(self, body_id: str) -> SimulationBodyPose:
+        for pose in self.body_poses:
+            if pose.id == body_id:
+                return pose
+        raise KeyError(f"unknown simulated body {body_id!r}")
 
 
 class SimulationBackend(ABC):

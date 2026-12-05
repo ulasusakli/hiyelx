@@ -584,13 +584,15 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(modelSelect.selectedOptions[0]?.textContent).toContain("HIYELX Robotics");
     expect(modelSelect.selectedOptions[0]?.textContent).not.toMatch(/ABB|IRB120/i);
 
-    // Trigger 2x2 Palletizing sample route -> plans 50 Hz trajectory immediately
+    // Trigger 2x2 Palletizing template from Templates menu -> plans 50 Hz trajectory immediately
+    fireEvent.click(screen.getByRole("button", { name: "Motion templates" }));
     fireEvent.click(screen.getByRole("button", { name: /2×2 Palletizing/ }));
     expect(motionLab).toHaveTextContent(/50 Hz Trajectory Ready/);
-    expect(motionLab).toHaveTextContent(/6 adım/);
+    expect(motionLab).toHaveTextContent(/6 steps/);
 
-    // Switch to Environment tab inside Motion
-    fireEvent.click(screen.getByRole("tab", { name: "Environment" }));
+    // Jump from Motion's Working Cell summary directly into Builder -> Working Environment Studio
+    expect(screen.getByLabelText("Motion working cell summary")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Edit Cell in Builder/ }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
   });
 

@@ -106,6 +106,8 @@ export interface EvaluatedWorkpieceState {
   readonly spec: DynamicWorkpiece;
   readonly worldPos: readonly [number, number, number];
   readonly worldVel: readonly [number, number, number];
+  readonly worldQuatWxyz?: readonly [number, number, number, number];
+  readonly inContact?: boolean;
   readonly grasped: boolean;
   readonly placed: boolean;
 }

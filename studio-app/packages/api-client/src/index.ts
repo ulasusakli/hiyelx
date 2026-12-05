@@ -230,6 +230,330 @@ export type ReplayRunSummary = z.infer<typeof replayRunSummarySchema>;
 export type ReplayTimelineFrame = z.infer<typeof replayTimelineFrameSchema>;
 export type ReplayTimeline = z.infer<typeof replayTimelineSchema>;
 
+export const simulationEngineCapabilitySchema = z
+  .object({
+    id: z.enum(["kinematic", "mujoco", "pybullet"]),
+    brand_name: z.string().min(1),
+    available: z.boolean(),
+    version: z.string().nullable(),
+    install_command: z.string().nullable(),
+  })
+  .strict();
+
+export const simulationCapabilitiesResponseSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    default_engine: z.enum(["kinematic", "mujoco", "pybullet"]),
+    engines: z.array(simulationEngineCapabilitySchema),
+  })
+  .strict();
+
+export const forgeJointStateSchema = z
+  .object({
+    name: z.string().min(1),
+    position_rad: z.number(),
+    velocity_rad_s: z.number(),
+    torque_nm: z.number(),
+    max_torque_nm: z.number().positive(),
+    saturated: z.boolean(),
+  })
+  .strict();
+
+export const forgeSensorStateSchema = z
+  .object({
+    name: z.string().min(1),
+    model: z.string().min(1),
+    connected: z.boolean(),
+    reading: z.array(z.number()),
+  })
+  .strict();
+
+export const forgeBodyPoseSchema = z
+  .object({
+    id: z.string().min(1),
+    position_xyz: z.tuple([z.number(), z.number(), z.number()]),
+    quaternion_wxyz: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+    linear_vel_xyz: z.tuple([z.number(), z.number(), z.number()]),
+    angular_vel_xyz: z.tuple([z.number(), z.number(), z.number()]),
+  })
+  .strict();
+
+export const forgeContactSchema = z
+  .object({
+    body_a: z.string().min(1),
+    body_b: z.string().min(1),
+    position_xyz: z.tuple([z.number(), z.number(), z.number()]),
+    normal_xyz: z.tuple([z.number(), z.number(), z.number()]),
+    normal_force_n: z.number().nonnegative(),
+    tangential_force_n: z.number().nonnegative(),
+  })
+  .strict();
+
+export const forgeWristFtSchema = z
+  .object({
+    force_xyz_n: z.tuple([z.number(), z.number(), z.number()]),
+    torque_xyz_nm: z.tuple([z.number(), z.number(), z.number()]),
+  })
+  .strict();
+
+export const forgeSimulationStateSchema = z
+  .object({
+    sim_time_s: z.number().nonnegative(),
+    step_count: z.number().int().nonnegative(),
+    engine_name: z.string().min(1),
+    safe_stopped: z.boolean(),
+    last_fault_reason: z.string().nullable(),
+    active_faults: z.array(z.string()),
+    min_obstacle_clearance_m: z.number().nullable(),
+    tracking_rms_error_rad: z.number().nullable().optional(),
+    stopping_time_ms: z.number().nullable().optional(),
+    braking_overshoot_rad: z.number().nullable().optional(),
+    real_time_factor: z.number().nullable().optional(),
+    wrist_ft: forgeWristFtSchema.nullable().optional(),
+    joints: z.array(forgeJointStateSchema),
+    sensors: z.array(forgeSensorStateSchema),
+    body_poses: z.array(forgeBodyPoseSchema),
+    contacts: z.array(forgeContactSchema),
+  })
+  .strict();
+
+export const forgeVerificationReportSchema = z
+  .object({
+    passed: z.boolean(),
+    total_frames: z.number().int().nonnegative(),
+    executed_frames: z.number().int().nonnegative(),
+    rms_tracking_error_deg: z.number().nonnegative(),
+    max_tracking_error_deg: z.number().nonnegative(),
+    peak_torque_ratio_pct: z.number().nonnegative(),
+    max_contact_force_n: z.number().nonnegative(),
+    unintended_collisions: z.number().int().nonnegative(),
+    safe_stopped: z.boolean(),
+    stopping_time_ms: z.number().nullable(),
+    braking_overshoot_rad: z.number().nullable(),
+    real_time_factor: z.number().nonnegative(),
+    controller_architecture: z.enum(["computed_torque", "pid_ff", "impedance"]),
+    failure_reasons: z.array(z.string()),
+  })
+  .strict();
+
+export const forgeSessionResponseSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    session_id: z.string().min(1),
+    native_physics_active: z.boolean(),
+    kernel_version: z.string().nullable(),
+    state: forgeSimulationStateSchema,
+    verification: forgeVerificationReportSchema.optional(),
+  })
+  .strict();
+
+export type SimulationEngineCapability = z.infer<typeof simulationEngineCapabilitySchema>;
+export type SimulationCapabilitiesResponse = z.infer<typeof simulationCapabilitiesResponseSchema>;
+export type ForgeJointState = z.infer<typeof forgeJointStateSchema>;
+export type ForgeBodyPose = z.infer<typeof forgeBodyPoseSchema>;
+export type ForgeContact = z.infer<typeof forgeContactSchema>;
+export type ForgeWristFt = z.infer<typeof forgeWristFtSchema>;
+export type ForgeSimulationState = z.infer<typeof forgeSimulationStateSchema>;
+export type ForgeVerificationReport = z.infer<typeof forgeVerificationReportSchema>;
+export type ForgeSessionResponse = z.infer<typeof forgeSessionResponseSchema>;
+
+export interface ForgeControllerPayload {
+  readonly architecture: "computed_torque" | "pid_ff" | "impedance";
+  readonly kp_scale?: number;
+  readonly kd_scale?: number;
+  readonly ki?: number;
+  readonly gravity_compensation?: boolean;
+  readonly torque_bandwidth_hz?: number;
+}
+
+export interface ForgeDynamicBodyPayload {
+  readonly id: string;
+  readonly label: string;
+  readonly shape: "box" | "cylinder" | "sphere";
+  readonly position_xyz: readonly [number, number, number];
+  readonly size_xyz: readonly [number, number, number];
+  readonly mass_kg?: number;
+  readonly friction?: number;
+}
+
+export type ForgeCommandPayload =
+  | {
+      readonly action: "init";
+      readonly session_id: string;
+      readonly robot_yaml: string;
+      readonly obstacles?: readonly {
+        readonly id: string;
+        readonly label: string;
+        readonly position_xyz: readonly [number, number, number];
+        readonly size_xyz: readonly [number, number, number];
+      }[];
+      readonly conveyors?: readonly {
+        readonly id: string;
+        readonly label: string;
+        readonly position_xyz: readonly [number, number, number];
+        readonly size_xyz: readonly [number, number, number];
+        readonly yaw_rad?: number;
+        readonly speed_mps?: number;
+        readonly running?: boolean;
+        readonly friction?: number;
+      }[];
+      readonly dynamic_bodies?: readonly ForgeDynamicBodyPayload[];
+      readonly controller?: ForgeControllerPayload;
+      readonly gravity_z?: number;
+      readonly substep_dt?: number;
+      readonly floor_friction?: number;
+      readonly sensor_noise_enabled?: boolean;
+      readonly allow_kinematic_fallback?: boolean;
+    }
+  | {
+      readonly action: "step";
+      readonly session_id: string;
+      readonly dt?: number;
+      readonly steps?: number;
+      readonly joint_targets_rad?: Readonly<Record<string, number>>;
+      readonly joint_velocities_rad_s?: Readonly<Record<string, number>>;
+      readonly joint_torques_nm?: Readonly<Record<string, number>>;
+    }
+  | {
+      readonly action: "set_controller";
+      readonly session_id: string;
+      readonly controller: ForgeControllerPayload;
+    }
+  | {
+      readonly action: "set_physics";
+      readonly session_id: string;
+      readonly gravity_z?: number;
+      readonly substep_dt?: number;
+      readonly floor_friction?: number;
+      readonly sensor_noise_enabled?: boolean;
+    }
+  | {
+      readonly action: "spawn_body";
+      readonly session_id: string;
+      readonly body: ForgeDynamicBodyPayload;
+    }
+  | {
+      readonly action: "inject_fault";
+      readonly session_id: string;
+      readonly fault_kind:
+        | "latency"
+        | "packet_loss"
+        | "torque_saturation"
+        | "sensor_disconnect"
+        | "obstacle_collision";
+      readonly latency_ms?: number;
+      readonly torque_multiplier?: number;
+    }
+  | {
+      readonly action: "verify_trajectory";
+      readonly session_id: string;
+      readonly dt?: number;
+      readonly frames: readonly Readonly<Record<string, number>>[];
+    }
+  | {
+      readonly action: "reset";
+      readonly session_id: string;
+    }
+  | {
+      readonly action: "safe_stop";
+      readonly session_id: string;
+      readonly reason?: string;
+      readonly physical_brake?: boolean;
+    };
+
+export const hostMotionPlanResponseSchema = z.object({
+  schema_version: z.literal("1"),
+  engine: z.string().min(1),
+  ok: z.boolean(),
+  reason: z.string().optional(),
+  plan_id: z.string().optional(),
+  signature_sha256: z.string().optional(),
+  world_state_digest: z.string().optional(),
+  pre_flight_passed: z.boolean().optional(),
+  status: z.enum(["pass", "warn", "fail"]).optional(),
+  duration_s: z.number().optional(),
+  frame_count: z.number().int().optional(),
+  sample_rate_hz: z.number().optional(),
+  joint_names: z.array(z.string()).optional(),
+  diagnostics: z
+    .object({
+      planner_algorithm: z.string(),
+      parameterizer: z.string(),
+      seed: z.number().int(),
+      rrt_nodes_explored: z.number().int(),
+      chomp_iterations: z.number().int(),
+      time_savings_pct: z.number(),
+      total_planning_ms: z.number(),
+      stages: z.array(
+        z.object({
+          id: z.string(),
+          label: z.string(),
+          status: z.enum(["pass", "warn", "fail"]),
+          duration_ms: z.number(),
+          summary: z.string(),
+        }),
+      ),
+      phase_plane: z.array(
+        z.object({
+          s: z.number(),
+          s_dot_optimal: z.number(),
+          s_dot_limit: z.number(),
+          s_dot_baseline: z.number(),
+        }),
+      ),
+    })
+    .optional(),
+  gates: z
+    .array(
+      z.object({
+        name: z.string(),
+        status: z.enum(["pass", "warn", "fail"]),
+        metric: z.string(),
+        threshold: z.string(),
+        detail: z.string(),
+      }),
+    )
+    .optional(),
+  points: z
+    .array(
+      z.object({
+        time_s: z.number(),
+        positions: z.array(z.number()),
+        velocities: z.array(z.number()),
+        accelerations: z.array(z.number()),
+        jerks: z.array(z.number()),
+        torques_nm: z.array(z.number()),
+        manipulability: z.number(),
+        condition_number: z.number(),
+        min_clearance_mm: z.number(),
+      }),
+    )
+    .optional(),
+});
+
+export type HostMotionPlanResponse = z.infer<typeof hostMotionPlanResponseSchema>;
+
+export interface HostMotionPlanRequest {
+  readonly robot_yaml?: string;
+  readonly template?: string;
+  readonly profile: "toppra" | "s_curve" | "smooth" | "trapezoidal";
+  readonly max_speed: number;
+  readonly seed: number;
+  readonly steps: readonly {
+    readonly name: string;
+    readonly action: string;
+    readonly space: "joint" | "cartesian";
+    readonly joints: Readonly<Record<string, number>>;
+    readonly speed_scale: number;
+    readonly dwell_s: number;
+  }[];
+  readonly obstacles?: readonly {
+    readonly name: string;
+    readonly position_xyz: readonly [number, number, number];
+    readonly radius_m: number;
+  }[];
+}
+
 export interface StudioApiClientOptions {
   readonly origin: string;
   readonly capability: string;
@@ -363,6 +687,143 @@ export class StudioApiClient {
   async fetchMotionPlans(signal?: AbortSignal): Promise<readonly MotionPlanSummary[]> {
     const doc = await this.getJson("/api/v1/motion/plans", motionPlansResponseSchema, signal);
     return doc.plans;
+  }
+
+  async fetchSimulationCapabilities(signal?: AbortSignal): Promise<SimulationCapabilitiesResponse> {
+    return this.getJson(
+      "/api/v1/simulation/capabilities",
+      simulationCapabilitiesResponseSchema,
+      signal,
+    );
+  }
+
+  async sendForgeCommand(
+    payload: ForgeCommandPayload,
+    signal?: AbortSignal,
+  ): Promise<ForgeSessionResponse> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/simulation/forge`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          [CAPABILITY_HEADER]: this.capability,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(0, "host_disconnected", "Connection to local Studio Host failed.");
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host returned malformed JSON.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = forgeSessionResponseSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Forge simulation response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Plans a multi-step 50 Hz trajectory using the local Python `HiyelxMotionService`
+   * via `POST /api/v1/motion/plan`, returning a SHA-256 signed `MotionPlanSnapshot`.
+   */
+  async planMotionInHost(
+    payload: HostMotionPlanRequest,
+    signal?: AbortSignal,
+  ): Promise<HostMotionPlanResponse> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/motion/plan`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach the local HIYELX Motion service.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Motion service returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = hostMotionPlanResponseSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Motion plan response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
   }
 
   /**

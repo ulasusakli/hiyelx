@@ -237,16 +237,24 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     );
   });
 
-  it("operates Motion Lab: 3D Gizmo IK, Teach & Jog waypoints, 50 Hz trajectory, and branded Python code", () => {
+  it("operates Motion Lab: 3-pane CAD layout, Cartesian/Joints teach switch, Program Tree, 50 Hz trajectory, and branded Python code", () => {
     enterCanonicalRoverMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
+    expect(screen.getByLabelText("Motion Program Tree")).toBeInTheDocument();
     expect(screen.getByLabelText("3D Robot Kinematic Preview")).toBeInTheDocument();
+    // Contextual right inspector has 3 focused English tabs: Step, Solver, Inspect & SDK
+    expect(screen.getByRole("tab", { name: "Step" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Solver" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Inspect & SDK" })).toBeInTheDocument();
 
+    // Switch Teach Pose to Joints to jog base_yaw, record waypoint, then switch back to Cartesian
+    fireEvent.click(screen.getByRole("button", { name: "Joints" }));
     const yawSlider = screen.getByLabelText("base_yaw") as HTMLInputElement;
     fireEvent.change(yawSlider, { target: { value: "2.1" } });
     fireEvent.click(screen.getByRole("button", { name: /Record Waypoint/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Cartesian" }));
     fireEvent.click(screen.getByRole("button", { name: "Gizmo x plus" }));
 
     fireEvent.click(screen.getByRole("button", { name: "Plan 50 Hz Trajectory" }));
@@ -254,16 +262,20 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByTestId("preflight-gates")).toBeInTheDocument();
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("tab", { name: "Inspect & SDK" }));
     const codePreview = screen.getByLabelText("Generated HIYELX motion Python code");
     expect(codePreview).toHaveTextContent("HIYELXSolver.from_project");
     expect(codePreview).toHaveTextContent("planner.analyze(trajectory)");
   });
 
-  it("runs Live 3D Simulation Stage with minimal spatial inspector, Read-Only lock, Fault Injection -> safe_stop(), and Diagnostics link", () => {
+  it("runs Live 3D Simulation Stage with authoritative Forge Physics panel, Read-Only lock, Fault Injection -> safe_stop(), and Diagnostics link", () => {
     enterCanonicalRoverMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Simulate" }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Run" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Physics" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Faults" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Add Obstacle \(1\)/ }));
     expect(screen.getByRole("button", { name: /Add Obstacle \(2\)/ })).toBeInTheDocument();
@@ -278,7 +290,20 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
       target: { value: "mujoco" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Üst (XY)" }));
-    expect(screen.getByText("HIYELX MuJoCo")).toBeInTheDocument();
+    expect(screen.getByText("HIYELX Forge")).toBeInTheDocument();
+    expect(screen.getByLabelText("HIYELX Forge physics kernel status")).toBeInTheDocument();
+    expect(screen.getByLabelText("Forge closed-loop dynamics controller")).toBeInTheDocument();
+    expect(screen.getByLabelText("Joint torque utilization")).toBeInTheDocument();
+
+    // Switch real dynamics control law in Forge Physics tab
+    const impedanceBtn = screen.getByRole("button", { name: "Impedance" });
+    fireEvent.click(impedanceBtn);
+    expect(impedanceBtn).toHaveAttribute("aria-pressed", "true");
+
+    const contactToggle = screen.getByRole("switch", { name: "Toggle contact force vectors" });
+    expect(contactToggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(contactToggle);
+    expect(contactToggle).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(screen.getByRole("tab", { name: "Faults" }));
     const torqueBtn = screen.getByRole("button", { name: /Inject Torque Saturation/ });
@@ -312,37 +337,33 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
   });
 
-  it("operates Motion Arena: Auto Pick & Place, intermediate via-point insertion, Control Theory Lab, and Robotics-AI Policy Bridge", () => {
+  it("operates simplified Motion Arena: Auto Pick & Place, intermediate via-point insertion, contextual obstacle zone, and Episode JSON export", () => {
     enterCanonicalRoverMachine();
     fireEvent.click(screen.getByRole("button", { name: "Motion" }));
 
     fireEvent.click(screen.getByRole("button", { name: /Auto Pick & Place/ }));
-    expect(screen.getByText(/7 adım/)).toBeInTheDocument();
+    expect(screen.getByText("7 steps")).toBeInTheDocument();
     expect(screen.getByText(/50 Hz Trajectory Ready/)).toBeInTheDocument();
 
     const viaButtons = screen.getAllByRole("button", { name: /\+ Via/ });
     fireEvent.click(viaButtons[0]!);
-    expect(screen.getByText("Hareket Sırası & Ara Noktalar (8 adım)")).toBeInTheDocument();
+    expect(screen.getByText("8 steps")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Plan 50 Hz Trajectory" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Control Theory" }));
-    expect(screen.getByLabelText("Closed-loop tracking response chart")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Receding-Horizon MPC Preview/ }));
-    expect(screen.getByText(/Closed-Loop Response/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Robotics AI" }));
-    expect(screen.getByText(/HIYELX Physical-AI Policy Safety Shield/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Export Episode JSON/ })).toBeEnabled();
-
-    fireEvent.click(screen.getByRole("tab", { name: "Planner & SDK" }));
     fireEvent.click(screen.getByRole("button", { name: "Front" }));
     fireEvent.click(screen.getByRole("button", { name: "+ Obstacle" }));
+    // Adding an obstacle switches the contextual right inspector to the Safety Obstacle editor
+    expect(screen.getByLabelText("Safety obstacle inspector")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Inspect & SDK" }));
+    expect(screen.getByText(/HIYELX Physical-AI Policy Safety Shield/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Export Episode JSON/ })).toBeEnabled();
     expect(screen.getByLabelText("Generated HIYELX motion Python code")).toHaveTextContent(
       "plan_collision_free_path",
     );
   });
 
-  it("hands off a planned 50 Hz motion trajectory directly into 3D Simulation with conveyors and accelerated dynamic objects", () => {
+  it("hands off a planned 50 Hz trajectory into Simulate Run tab with Forge verification scorecard, quick Drop Test Box, and Builder deep-link", () => {
     enterCanonicalRoverMachine();
     fireEvent.click(screen.getByRole("button", { name: "Motion" }));
 
@@ -351,47 +372,43 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
 
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
     expect(screen.getByText(/Motion Plan Active/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Forge trajectory verification scorecard")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Conveyor$/ }));
-    expect(screen.getByText("Conveyor Belts (2)")).toBeInTheDocument();
-    const speedSlider = screen.getByLabelText("Main Infeed Conveyor speed") as HTMLInputElement;
-    fireEvent.change(speedSlider, { target: { value: "0.22" } });
-    const accelSlider = screen.getByLabelText(
-      "Main Infeed Conveyor acceleration",
-    ) as HTMLInputElement;
-    fireEvent.change(accelSlider, { target: { value: "0.08" } });
-    expect(speedSlider.value).toBe("0.22");
-    expect(accelSlider.value).toBe("0.08");
+    // Run Dynamic Verification scorecard
+    fireEvent.click(screen.getByRole("button", { name: /Verify in Forge/ }));
+    expect(screen.getByText("FORGE PASS")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /\+ Box/ }));
-    expect(screen.getByText("Dynamic Objects (4)")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Workpiece conveyor binding"), {
-      target: { value: "__free__" },
-    });
-    const vxInput = screen.getByLabelText("Workpiece vx") as HTMLInputElement;
-    const axInput = screen.getByLabelText("Workpiece ax") as HTMLInputElement;
-    fireEvent.change(vxInput, { target: { value: "0.15" } });
-    fireEvent.change(axInput, { target: { value: "0.05" } });
-    expect(vxInput.value).toBe("0.15");
-    expect(axInput.value).toBe("0.05");
+    // Quick physics stress-test action: Drop Test Box increments objects count
+    const cellSummary = screen.getByLabelText("Working cell summary");
+    expect(cellSummary).toHaveTextContent("Objects3");
+    fireEvent.click(screen.getByRole("button", { name: /Drop Test Box/ }));
+    expect(cellSummary).toHaveTextContent("Objects4");
 
     fireEvent.click(screen.getByRole("button", { name: "Step 20 ms" }));
     expect(screen.getByText(/steps = 1/)).toBeInTheDocument();
 
+    // Jump straight to Working Environment Studio in Builder (single source of truth)
+    fireEvent.click(screen.getByRole("button", { name: /Edit Cell in Builder/ }));
+    expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
+
+    // Return to Simulate and navigate back to Motion Plan
+    fireEvent.click(screen.getByRole("button", { name: "Simulate" }));
     fireEvent.click(screen.getByRole("button", { name: /Edit Motion Plan/ }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
   });
 
-  it("runs 6-stage TOPP-RA hybrid pipeline with signed MotionPlanSnapshot, phase plane chart, and HiyelxMotionService SDK", () => {
+  it("runs 6-stage TOPP-RA hybrid pipeline via Solver tab with signed MotionPlanSnapshot, phase plane chart, and HiyelxMotionService SDK", () => {
     enterCanonicalRoverMachine();
     fireEvent.click(screen.getByRole("button", { name: "Motion" }));
 
+    fireEvent.click(screen.getByRole("tab", { name: "Solver" }));
     fireEvent.change(screen.getByLabelText("Motion profile"), { target: { value: "toppra" } });
     fireEvent.change(screen.getByLabelText("Planner deterministic seed"), {
       target: { value: "77" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Auto Pick & Place/ }));
 
+    fireEvent.click(screen.getByRole("tab", { name: "Inspect & SDK" }));
     expect(screen.getByTestId("six-stage-pipeline")).toBeInTheDocument();
     expect(screen.getByText(/MotionPlanSnapshot · plan-/)).toBeInTheDocument();
     expect(screen.getByLabelText("TOPP-RA phase plane chart")).toBeInTheDocument();
@@ -402,5 +419,38 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(sdkCode).toHaveTextContent("WorldState");
     expect(sdkCode).toHaveTextContent("service.plan_move(");
     expect(sdkCode).toHaveTextContent("seed=77");
+  });
+
+  it("operates Motion Phase 2: 6-DOF RPY orientation IK, Tool (TCP) frame + Approach step, Named Poses, Ghost toggle, and Risk/Speed trajectory colors", () => {
+    enterCanonicalRoverMachine();
+    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+
+    // Viewport Ghost toggle & Trajectory color mode switcher
+    const ghostBtn = screen.getByRole("button", { name: "Ghost" });
+    expect(ghostBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(ghostBtn);
+    expect(ghostBtn).toHaveAttribute("aria-pressed", "false");
+
+    const pathColorSelect = screen.getByLabelText("Trajectory color mode") as HTMLSelectElement;
+    expect(pathColorSelect.value).toBe("risk");
+    fireEvent.change(pathColorSelect, { target: { value: "speed" } });
+    expect(pathColorSelect.value).toBe("speed");
+
+    // Named Poses quick recall
+    fireEvent.click(screen.getByRole("button", { name: "Ready" }));
+
+    // 6-DOF SE(3) Orientation Lock & RPY nudge
+    const orientSwitch = screen.getByRole("switch", { name: "Lock 6-DOF orientation" });
+    expect(orientSwitch).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(screen.getByRole("button", { name: "Orientation pitch plus" }));
+    expect(orientSwitch).toHaveAttribute("aria-checked", "true");
+
+    // Switch Reference Frame to Tool (TCP) and insert Tool-Z Approach (+60 mm) step
+    fireEvent.click(screen.getByRole("button", { name: "Tool (TCP)" }));
+    expect(screen.getByLabelText("Tool TCP relative jog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Tool z minus" }));
+    fireEvent.click(screen.getByRole("button", { name: /\+ Insert Tool-Z Approach/ }));
+    expect(screen.getByText("2 steps")).toBeInTheDocument();
+    expect(screen.getByText(/Approach \(\+60mm\)/)).toBeInTheDocument();
   });
 });

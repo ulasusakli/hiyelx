@@ -2,6 +2,12 @@ import type { PhysicsEngine } from "@hiyelx/config-engine";
 
 export type HiyelxSimEngineId = "pulse" | "forge";
 
+export interface ForgeKernelStatus {
+  readonly available: boolean;
+  readonly version: string | null;
+  readonly installCommand: string | null;
+}
+
 export interface HiyelxSimEngineSpec {
   readonly id: HiyelxSimEngineId;
   readonly configValue: PhysicsEngine;

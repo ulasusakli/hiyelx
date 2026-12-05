@@ -22,7 +22,13 @@ from hiyelx.motion.store import (
     load_plan_snapshot,
     validate_plan_id,
 )
+from hiyelx.motion.studio_bridge import MotionBridgeError, plan_motion_from_studio_payload
 from hiyelx.simulation import SimulationPreviewSnapshot, render_simulation_preview_json
+from hiyelx.simulation.forge import (
+    ForgeSessionError,
+    ForgeSessionManager,
+    build_simulation_capabilities_document,
+)
 from hiyelx.studio.application import (
     RuntimeModelSummary,
     StudioApplicationError,
@@ -119,6 +125,10 @@ _ERRORS = {
     "preview_unavailable": (503, "Studio preview is temporarily unavailable."),
     "history_unavailable": (503, "Studio could not read local run history."),
     "run_not_found": (404, "The selected runtime run was not found."),
+    "forge_unavailable": (
+        503,
+        "HIYELX Forge (MuJoCo) kernel is not installed locally. Run: uv add 'hiyelx[mujoco]'",
+    ),
 }
 _APPLICATION_ERROR_CODES = {
     StudioErrorCode.INVALID_REQUEST: "invalid_request",
@@ -179,6 +189,7 @@ class _Request:
     method: str
     target: str
     headers: Mapping[str, tuple[str, ...]]
+    body: bytes = b""
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +262,7 @@ class StudioHost:
         self._closing = False
         self._port: int | None = None
         self._capability: str | None = None
+        self._forge_sessions = ForgeSessionManager()
 
     @property
     def address(self) -> tuple[str, int]:
@@ -446,6 +458,26 @@ class StudioHost:
         origin_failure = self._validate_origin(request.headers)
         if origin_failure is not None:
             return origin_failure
+        if request.target == "/api/v1/simulation/forge":
+            if request.method != "POST":
+                return _error_response(
+                    "method_not_allowed",
+                    extra_headers=(("Allow", "POST"),),
+                )
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            return self._forge_session_response(request.body)
+
+        if request.target == "/api/v1/motion/plan":
+            if request.method != "POST":
+                return _error_response(
+                    "method_not_allowed",
+                    extra_headers=(("Allow", "POST"),),
+                )
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            return self._motion_plan_rpc_response(request.body)
+
         if request.method not in {"GET", "HEAD"}:
             return _error_response(
                 "method_not_allowed",
@@ -479,6 +511,7 @@ class StudioHost:
             "/api/v1/sessions",
             "/api/v1/history/runs",
             "/api/v1/motion/plans",
+            "/api/v1/simulation/capabilities",
         }
         prefix = "/api/v1/sessions/"
         suffix = "/preview"
@@ -531,6 +564,10 @@ class StudioHost:
             return await self._history_runs_response()
         if request.target == "/api/v1/motion/plans":
             return self._motion_plans_list_response()
+        if request.target == "/api/v1/simulation/capabilities":
+            return _json_response(
+                build_simulation_capabilities_document(schema_version=STUDIO_SCHEMA_VERSION)
+            )
         if motion_plan_id is not None:
             if _MOTION_PLAN_ID_PATTERN.fullmatch(motion_plan_id) is None:
                 return _error_response("invalid_request")
@@ -548,6 +585,50 @@ class StudioHost:
         if _SESSION_PATTERN.fullmatch(preview_session) is None:
             return _error_response("invalid_request")
         return await self._preview_response(preview_session)
+
+    def _forge_session_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = self._forge_sessions.handle_request(
+                cast(Mapping[str, object], decoded),
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except ForgeSessionError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_REPLAY_RESPONSE_BYTES)
+
+    def _motion_plan_rpc_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = plan_motion_from_studio_payload(
+                cast(Mapping[str, object], decoded),
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except MotionBridgeError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_REPLAY_RESPONSE_BYTES)
 
     def _motion_plans_list_response(self) -> _Response:
         try:
@@ -942,11 +1023,34 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
     if "transfer-encoding" in headers:
         raise _RequestInvalid
     content_lengths = headers.get("content-length", [])
-    if len(content_lengths) > 1 or (content_lengths and content_lengths[0] != "0"):
+    if len(content_lengths) > 1:
         raise _RequestInvalid
+    body = b""
+    if content_lengths:
+        raw_len = content_lengths[0]
+        if not raw_len.isdigit():
+            raise _RequestInvalid
+        length = int(raw_len)
+        if length > 0:
+            if method != "POST" or target not in {
+                "/api/v1/simulation/forge",
+                "/api/v1/motion/plan",
+            }:
+                raise _RequestInvalid
+            if length > 65536:
+                raise _RequestTooLarge
+            try:
+                body = await reader.readexactly(length)
+            except asyncio.IncompleteReadError as error:
+                raise _RequestInvalid from error
     if "expect" in headers or "upgrade" in headers:
         raise _RequestInvalid
-    return _Request(method, target, {name: tuple(values) for name, values in headers.items()})
+    return _Request(
+        method,
+        target,
+        {name: tuple(values) for name, values in headers.items()},
+        body,
+    )
 
 
 async def _read_line(reader: asyncio.StreamReader, limit: int) -> bytes:

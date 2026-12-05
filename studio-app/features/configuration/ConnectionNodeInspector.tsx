@@ -22,6 +22,7 @@ import {
   formatSimulationHost,
   HIYELX_SIM_ENGINES,
   resolveHiyelxSimEngine,
+  type ForgeKernelStatus,
 } from "./simulationEngines.ts";
 
 export interface WorkspaceRemoteMachineOption {
@@ -43,6 +44,7 @@ interface ConnectionNodeInspectorProps {
   readonly robotConfig: RobotConfig | null;
   readonly connectedOrigin: string | null;
   readonly connectionError: string | null;
+  readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly cliStartCommand: string;
   readonly onConnectLaunchUrl: (url: string) => void;
   readonly onDisconnectLiveHost: () => void;
@@ -85,6 +87,7 @@ export function ConnectionNodeInspector({
   robotConfig,
   connectedOrigin,
   connectionError,
+  forgeKernelStatus = null,
   cliStartCommand,
   onConnectLaunchUrl,
   onDisconnectLiveHost,
@@ -410,44 +413,81 @@ export function ConnectionNodeInspector({
                   >
                     {HIYELX_SIM_ENGINES.map((engine) => {
                       const active = activeSimEngine.id === engine.id;
+                      const isForge = engine.id === "forge";
+                      const forgeReady = isForge && forgeKernelStatus?.available === true;
+                      const forgeMissing = isForge && forgeKernelStatus?.available === false;
+                      const badgeText = forgeReady
+                        ? `Active · v${forgeKernelStatus.version ?? "3+"}`
+                        : forgeMissing
+                          ? "Install Kernel"
+                          : engine.statusBadge;
+                      const badgeClass =
+                        engine.readyNow || forgeReady
+                          ? "bg-emerald-50 text-emerald-700"
+                          : forgeMissing
+                            ? "bg-amber-50 text-amber-700"
+                            : "bg-indigo-50 text-indigo-700";
+
                       return (
-                        <button
-                          key={engine.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() =>
-                            onUpdateRobotMetadata({ physics_engine: engine.configValue })
-                          }
-                          className={`w-full rounded-xl border p-2.5 text-left transition ${
-                            active
-                              ? "border-blue-600 bg-blue-50/50 ring-2 ring-blue-500/12"
-                              : "border-slate-200 bg-white hover:border-blue-300"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-950">
-                              {engine.id === "pulse" ? (
-                                <Cpu className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                              ) : (
-                                <Sparkles className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                              )}
-                              {engine.brandName}
-                            </span>
-                            <span
-                              className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
-                                engine.readyNow
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : "bg-indigo-50 text-indigo-700"
-                              }`}
-                            >
-                              {engine.statusBadge}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[10.5px] leading-snug text-slate-500">
-                            {engine.description}
-                          </p>
-                        </button>
+                        <div key={engine.id} className="space-y-1.5">
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              onUpdateRobotMetadata({ physics_engine: engine.configValue })
+                            }
+                            className={`w-full rounded-xl border p-2.5 text-left transition ${
+                              active
+                                ? "border-blue-600 bg-blue-50/50 ring-2 ring-blue-500/12"
+                                : "border-slate-200 bg-white hover:border-blue-300"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-950">
+                                {engine.id === "pulse" ? (
+                                  <Cpu className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                                ) : (
+                                  <Sparkles
+                                    className="h-3.5 w-3.5 text-indigo-600"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {engine.brandName}
+                              </span>
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold ${badgeClass}`}
+                              >
+                                {badgeText}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[10.5px] leading-snug text-slate-500">
+                              {engine.description}
+                            </p>
+                          </button>
+
+                          {isForge && active && forgeMissing && (
+                            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
+                              <code className="truncate font-mono text-[10px] text-amber-900">
+                                {forgeKernelStatus.installCommand ?? "uv add 'hiyelx[mujoco]'"}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const cmd =
+                                    forgeKernelStatus.installCommand ?? "uv add 'hiyelx[mujoco]'";
+                                  if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                    void navigator.clipboard.writeText(cmd);
+                                  }
+                                  onStatusMessage(`Copied Forge install command: ${cmd}`);
+                                }}
+                                className="shrink-0 rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                              >
+                                Copy
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

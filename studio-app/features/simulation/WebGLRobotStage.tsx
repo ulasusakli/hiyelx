@@ -17,12 +17,23 @@ import type {
 } from "./sceneTypes.ts";
 
 export type StageCameraPreset = "iso" | "front" | "side" | "top";
+export type TrajectoryColorMode = "risk" | "speed" | "action";
+
+export interface StageContactVector {
+  readonly bodyA: string;
+  readonly bodyB: string;
+  readonly positionXyz: readonly [number, number, number];
+  readonly normalXyz: readonly [number, number, number];
+  readonly normalForceN: number;
+}
 
 export interface WebGLRobotStageProps {
   readonly ariaLabel: string;
   readonly chain: KinematicChainSpec;
   readonly maxReachM: number;
   readonly activeJoints: JointPositions;
+  readonly ghostJoints?: JointPositions | null;
+  readonly showGhost?: boolean;
   readonly gripperApertureM: number;
   readonly cameraPreset: StageCameraPreset;
   readonly orbitYawOffsetDeg?: number;
@@ -32,6 +43,7 @@ export interface WebGLRobotStageProps {
   readonly showTrail?: boolean;
   readonly showObstacles?: boolean;
   readonly showFrames?: boolean;
+  readonly trajectoryColorMode?: TrajectoryColorMode;
   readonly conveyors?: readonly EvaluatedConveyorState[];
   readonly workpieces?: readonly EvaluatedWorkpieceState[];
   readonly obstacles?: readonly SimObstacleSpec[];
@@ -41,14 +53,22 @@ export interface WebGLRobotStageProps {
   readonly selectedStepId?: string | null;
   readonly trailPoints?: readonly (readonly [number, number, number])[];
   readonly targetPos?: { readonly x: number; readonly y: number; readonly z: number } | null;
+  readonly targetRpy?: { readonly roll: number; readonly pitch: number; readonly yaw: number } | null;
   readonly targetReachable?: boolean;
   readonly selectedWorkpieceId?: string | null;
   readonly collisionPoint?: readonly [number, number, number] | null;
+  readonly contacts?: readonly StageContactVector[];
+  readonly showContactForces?: boolean;
 }
 
 /** Converts Z-up robotics coordinates [x, y, z] to Y-up Three.js world coordinates. */
 function toThree(x: number, y: number, z: number): THREE.Vector3 {
   return new THREE.Vector3(x, z, -y);
+}
+
+/** Converts Z-up robotics unit quaternion [w, x, y, z] to Y-up Three.js Quaternion. */
+function toThreeQuaternion(quatWxyz: readonly [number, number, number, number]): THREE.Quaternion {
+  return new THREE.Quaternion(quatWxyz[1], quatWxyz[3], -quatWxyz[2], quatWxyz[0]).normalize();
 }
 
 function createBeltCanvasTexture(): THREE.CanvasTexture {
@@ -819,6 +839,42 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     worldZUpRoot.add(robotMountHost);
     let currentRig: BuiltRobotRig | null = null;
 
+    // Translucent Sapphire Ghost Target Robot Palette (1:1 kinematic parity with primary rig)
+    const ghostShellMat = new THREE.MeshPhysicalMaterial({
+      color: "#3b82f6",
+      roughness: 0.2,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    const ghostAccentMat = new THREE.MeshPhysicalMaterial({
+      color: "#0ea5e9",
+      emissive: "#0284c7",
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    const ghostMats: RobotMaterialPalette = {
+      ceramicShell: ghostShellMat,
+      ceramicAlert: ghostShellMat,
+      darkGraphite: ghostAccentMat,
+      brushedTitanium: ghostShellMat,
+      accentCobalt: ghostAccentMat,
+      accentAlert: ghostAccentMat,
+      rubberPad: ghostAccentMat,
+      cameraGlass: ghostShellMat,
+      statusLedGreen: new THREE.MeshBasicMaterial({
+        color: "#38bdf8",
+        transparent: true,
+        opacity: 0.45,
+      }),
+    };
+    const ghostMountHost = new THREE.Group();
+    worldZUpRoot.add(ghostMountHost);
+    let currentGhostRig: BuiltRobotRig | null = null;
+
     // Translucent Workspace Reach Dome
     const domeMesh = new THREE.Mesh(
       new THREE.SphereGeometry(1, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.5),
@@ -868,24 +924,25 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     }
     scene.add(dropGroup);
 
-    // Interactive SE(3) Target Gizmo Triad
+    // Interactive SE(3) Target Gizmo Triad (Z-up robotics host for exact ZYX RPY orientation)
     const gizmoGroup = new THREE.Group();
+    const gizmoZUpHost = new THREE.Group();
+    gizmoZUpHost.rotation.x = -Math.PI / 2;
     const gizmoTriad = buildFrameTriad(0.082, 0.0026);
-    gizmoTriad.rotation.x = -Math.PI / 2; // Z-up robotics triad at gizmo!
-    gizmoGroup.add(gizmoTriad);
-    const gizmoOrb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.011, 18, 18),
-      new THREE.MeshStandardMaterial({
-        color: "#f59e0b",
-        emissive: "#d97706",
-        emissiveIntensity: 0.45,
-        roughness: 0.25,
-      }),
-    );
+    gizmoZUpHost.add(gizmoTriad);
+    gizmoGroup.add(gizmoZUpHost);
+    const gizmoOrbMat = new THREE.MeshStandardMaterial({
+      color: "#f59e0b",
+      emissive: "#d97706",
+      emissiveIntensity: 0.45,
+      roughness: 0.25,
+    });
+    const gizmoOrb = new THREE.Mesh(new THREE.SphereGeometry(0.011, 18, 18), gizmoOrbMat);
     gizmoGroup.add(gizmoOrb);
+    const gizmoRingMat = new THREE.MeshBasicMaterial({ color: "#f59e0b" });
     const gizmoRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.024, 0.002, 10, 28),
-      new THREE.MeshBasicMaterial({ color: "#f59e0b" }),
+      gizmoRingMat,
     );
     gizmoRing.rotation.x = Math.PI / 2;
     gizmoGroup.add(gizmoRing);
@@ -960,6 +1017,11 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       robotMats.rubberPad,
       robotMats.cameraGlass,
       robotMats.statusLedGreen,
+      ghostShellMat,
+      ghostAccentMat,
+      ghostMats.statusLedGreen,
+      gizmoOrbMat,
+      gizmoRingMat,
       convFrameMat,
       convLegMat,
       convRollerMat,
@@ -1033,6 +1095,28 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       return currentRig;
     }
 
+    function ensureGhostRig(chain: KinematicChainSpec): BuiltRobotRig {
+      const nextSig = JSON.stringify({
+        id: chain.id,
+        joints: chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
+        tool: chain.toolOffsetXyz ?? null,
+        hasGripper: Boolean(chain.gripper),
+      });
+      if (currentGhostRig && currentGhostRig.signature === nextSig) {
+        return currentGhostRig;
+      }
+      disposeChildren(ghostMountHost);
+      currentGhostRig = buildIndustrialRobotRig(chain, ghostMats);
+      currentGhostRig.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = false;
+          obj.receiveShadow = false;
+        }
+      });
+      ghostMountHost.add(currentGhostRig.root);
+      return currentGhostRig;
+    }
+
     function syncScene() {
       const p = latestPropsRef.current;
       const isAlert = Boolean(p.safeStopped || p.colliding);
@@ -1046,6 +1130,32 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         jNode.tfGroup.visible = showFrames;
       }
       rig.toolTfGroup.visible = showFrames;
+
+      // 1b. Update Translucent Ghost Target Robot (visible when enabled & pose differs from active)
+      if (p.showGhost && p.ghostJoints) {
+        const maxDiff = p.chain.joints.reduce(
+          (acc, spec) =>
+            Math.max(
+              acc,
+              Math.abs((p.ghostJoints?.[spec.name] ?? 0) - (p.activeJoints[spec.name] ?? 0)),
+            ),
+          0,
+        );
+        if (maxDiff > 0.015) {
+          const gRig = ensureGhostRig(p.chain);
+          ghostMountHost.visible = true;
+          for (const jNode of gRig.joints) {
+            const angle = p.ghostJoints[jNode.name] ?? 0;
+            jNode.spinGroup.quaternion.setFromAxisAngle(jNode.axisUnit, angle);
+            jNode.tfGroup.visible = false;
+          }
+          gRig.toolTfGroup.visible = false;
+        } else {
+          ghostMountHost.visible = false;
+        }
+      } else {
+        ghostMountHost.visible = false;
+      }
 
       // Update Alert / Safe-Stop Visual Material State
       const activeShellMat = isAlert ? robotMats.ceramicAlert : robotMats.ceramicShell;
@@ -1078,10 +1188,21 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         dropGroup.visible = false;
       }
 
-      // 4. SE(3) Target Gizmo
+      // 4. SE(3) Target Gizmo (Position + ZYX RPY Orientation + Reachability Tint)
       if (p.targetPos) {
         gizmoGroup.visible = true;
         gizmoGroup.position.copy(toThree(p.targetPos.x, p.targetPos.y, p.targetPos.z));
+        if (p.targetRpy) {
+          gizmoTriad.quaternion.setFromEuler(
+            new THREE.Euler(p.targetRpy.roll, p.targetRpy.pitch, p.targetRpy.yaw, "ZYX"),
+          );
+        } else {
+          gizmoTriad.quaternion.identity();
+        }
+        const ok = p.targetReachable !== false;
+        gizmoOrbMat.color.set(ok ? "#f59e0b" : "#e11d48");
+        gizmoOrbMat.emissive.set(ok ? "#d97706" : "#be123c");
+        gizmoRingMat.color.set(ok ? "#f59e0b" : "#e11d48");
       } else {
         gizmoGroup.visible = false;
       }
@@ -1183,12 +1304,15 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
           roughness: wp.spec.shape === "cylinder" ? 0.24 : 0.34,
           metalness: wp.spec.shape === "cylinder" ? 0.62 : 0.14,
           clearcoat: 0.35,
-          emissive: isSel || wp.grasped ? wp.spec.color : "#000000",
-          emissiveIntensity: wp.grasped ? 0.26 : isSel ? 0.14 : 0,
+          emissive: wp.inContact ? "#f59e0b" : isSel || wp.grasped ? wp.spec.color : "#000000",
+          emissiveIntensity: wp.inContact ? 0.32 : wp.grasped ? 0.26 : isSel ? 0.14 : 0,
         });
         const posThree = toThree(wp.worldPos[0], wp.worldPos[1], wp.worldPos[2]);
         const mesh = new THREE.Mesh(geom, mat);
         mesh.position.copy(posThree);
+        if (wp.worldQuatWxyz) {
+          mesh.quaternion.copy(toThreeQuaternion(wp.worldQuatWxyz));
+        }
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         dynamicGroup.add(mesh);
@@ -1271,6 +1395,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         const ptColors: THREE.Color[] = [];
 
         if (p.planned && p.planned.points.length >= 2) {
+          const colorMode = p.trajectoryColorMode ?? "action";
+          const maxVelRef = Math.max(0.2, p.planned.maxVelocityRadS);
+          const maxEffortRef = Math.max(0.5, p.planned.maxTorqueNm);
           const stride = Math.max(1, Math.floor(p.planned.points.length / 80));
           for (let i = 0; i < p.planned.points.length; i += stride) {
             const pt = p.planned.points[i]!;
@@ -1280,14 +1407,34 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
             }
             const fk = solveFk(p.chain, qMap);
             curvePts.push(toThree(fk.x, fk.y, fk.z));
-            const colorHex =
-              pt.stepAction === "grasp"
-                ? "#f59e0b"
-                : pt.stepAction === "release"
-                  ? "#10b981"
-                  : pt.graspedObjectId
-                    ? "#0ea5e9"
-                    : "#2563eb";
+
+            let colorHex = "#2563eb";
+            if (colorMode === "risk") {
+              const effClearMm = Math.min(pt.minClearanceMm, pt.obstacleClearanceMm ?? 500);
+              const peakTrq = pt.torquesNm.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+              const trqRatio = peakTrq / maxEffortRef;
+              if (effClearMm < 15 || pt.conditionNumber >= 28 || trqRatio >= 0.92) {
+                colorHex = "#e11d48"; // High risk / violation
+              } else if (effClearMm < 35 || pt.conditionNumber >= 15 || trqRatio >= 0.72) {
+                colorHex = "#f59e0b"; // Caution margin
+              } else {
+                colorHex = "#10b981"; // Nominal safe envelope
+              }
+            } else if (colorMode === "speed") {
+              const peakVel = pt.velocities.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+              const velRatio = Math.min(1, peakVel / maxVelRef);
+              colorHex =
+                velRatio > 0.72 ? "#7c3aed" : velRatio > 0.32 ? "#2563eb" : "#0ea5e9";
+            } else {
+              colorHex =
+                pt.stepAction === "grasp"
+                  ? "#f59e0b"
+                  : pt.stepAction === "release"
+                    ? "#10b981"
+                    : pt.graspedObjectId
+                      ? "#0ea5e9"
+                      : "#2563eb";
+            }
             ptColors.push(new THREE.Color(colorHex));
           }
         } else if (p.trailPoints && p.trailPoints.length >= 2) {
@@ -1354,6 +1501,47 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
           }
         }
       }
+
+      // Render 3D Contact Force Vectors from HIYELX Forge (MuJoCo) when enabled
+      if (p.showContactForces && p.contacts && p.contacts.length > 0) {
+        const upAxis = new THREE.Vector3(0, 1, 0);
+        for (const contact of p.contacts) {
+          const origin = toThree(
+            contact.positionXyz[0],
+            contact.positionXyz[1],
+            contact.positionXyz[2],
+          );
+          const normal = toThree(
+            contact.normalXyz[0],
+            contact.normalXyz[1],
+            contact.normalXyz[2],
+          );
+          if (normal.lengthSq() < 1e-8) continue;
+          normal.normalize();
+
+          const arrowLen = Math.min(0.22, 0.04 + contact.normalForceN * 0.006);
+          const color = contact.normalForceN > 15 ? "#e11d48" : "#f59e0b";
+          const mat = new THREE.MeshBasicMaterial({ color });
+
+          const dot = new THREE.Mesh(new THREE.SphereGeometry(0.0065, 12, 12), mat);
+          dot.position.copy(origin);
+          pathGroup.add(dot);
+
+          const shaft = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.0022, 0.0022, arrowLen, 8),
+            mat,
+          );
+          const q = new THREE.Quaternion().setFromUnitVectors(upAxis, normal);
+          shaft.quaternion.copy(q);
+          shaft.position.copy(origin).addScaledVector(normal, arrowLen * 0.5);
+          pathGroup.add(shaft);
+
+          const tip = new THREE.Mesh(new THREE.ConeGeometry(0.006, 0.016, 10), mat);
+          tip.quaternion.copy(q);
+          tip.position.copy(origin).addScaledVector(normal, arrowLen + 0.008);
+          pathGroup.add(tip);
+        }
+      }
     }
 
     engineRef.current = {
@@ -1392,6 +1580,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       disposeChildren(robotMountHost);
+      disposeChildren(ghostMountHost);
       disposeChildren(dynamicGroup);
       disposeChildren(pathGroup);
       for (const mat of sharedMaterials) {
@@ -1412,6 +1601,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.chain,
     props.maxReachM,
     props.activeJoints,
+    props.ghostJoints,
+    props.showGhost,
     props.gripperApertureM,
     props.safeStopped,
     props.colliding,
@@ -1419,6 +1610,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.showTrail,
     props.showObstacles,
     props.showFrames,
+    props.trajectoryColorMode,
     props.conveyors,
     props.workpieces,
     props.obstacles,
@@ -1428,8 +1620,12 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.selectedStepId,
     props.trailPoints,
     props.targetPos,
+    props.targetRpy,
+    props.targetReachable,
     props.selectedWorkpieceId,
     props.collisionPoint,
+    props.contacts,
+    props.showContactForces,
   ]);
 
   useEffect(() => {

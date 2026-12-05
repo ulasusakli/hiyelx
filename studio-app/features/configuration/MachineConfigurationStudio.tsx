@@ -92,7 +92,10 @@ import {
   ConnectionTopologyCanvas,
   type ConnectionNodeSelection,
 } from "./ConnectionTopologyCanvas.tsx";
-import { resolveHiyelxSimEngine } from "./simulationEngines.ts";
+import {
+  resolveHiyelxSimEngine,
+  type ForgeKernelStatus,
+} from "./simulationEngines.ts";
 import { WorkingEnvironmentPanel } from "./WorkingEnvironmentPanel.tsx";
 
 export type MachineConfigMode = "connection" | "builder" | "code";
@@ -203,6 +206,8 @@ function computeComponentFlowchartLayout(
 
 export function MachineConfigurationStudio({
   initialMode = "connection",
+  initialBuilderPanel = null,
+  onClearInitialBuilderPanel,
   workspace,
   locationBreadcrumb,
   machine,
@@ -224,6 +229,7 @@ export function MachineConfigurationStudio({
   dagValidation,
   connectedOrigin,
   connectionError,
+  forgeKernelStatus = null,
   canUndo,
   canRedo,
   onUndo,
@@ -258,6 +264,8 @@ export function MachineConfigurationStudio({
   onRemovePart,
 }: {
   readonly initialMode?: MachineConfigMode;
+  readonly initialBuilderPanel?: "environment" | null;
+  readonly onClearInitialBuilderPanel?: () => void;
   readonly workspace: Workspace;
   readonly location: LocationNode | null;
   readonly locationBreadcrumb: string;
@@ -280,6 +288,7 @@ export function MachineConfigurationStudio({
   readonly dagValidation: ReturnType<typeof validateDependencyDag>;
   readonly connectedOrigin: string | null;
   readonly connectionError: string | null;
+  readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly onUndo: () => void;
@@ -354,16 +363,30 @@ export function MachineConfigurationStudio({
   readonly onOpenMotion?: () => void;
   readonly onOpenSimulation?: () => void;
 }) {
-  const [activeMode, setActiveMode] = useState<MachineConfigMode>(initialMode);
+  const [activeMode, setActiveMode] = useState<MachineConfigMode>(
+    initialBuilderPanel === "environment" ? "builder" : initialMode,
+  );
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [catalogInitialTab, setCatalogInitialTab] = useState<CatalogModalTab>("components");
   const [catalogDefaultFolderId, setCatalogDefaultFolderId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const prevInitialModeRef = useRef<MachineConfigMode>(initialMode);
   useEffect(() => {
-    setActiveMode(initialMode);
+    if (prevInitialModeRef.current !== initialMode) {
+      prevInitialModeRef.current = initialMode;
+      setActiveMode(initialMode);
+    }
   }, [initialMode]);
+
+  useEffect(() => {
+    if (initialBuilderPanel === "environment") {
+      setActiveMode("builder");
+      setInspector({ kind: "environment" });
+      onClearInitialBuilderPanel?.();
+    }
+  }, [initialBuilderPanel, onClearInitialBuilderPanel]);
 
   // Keyboard shortcuts for Undo / Redo on Builder Flowchart
   useEffect(() => {
@@ -402,7 +425,9 @@ export function MachineConfigurationStudio({
     useState<ConnectionNodeSelection>("main");
 
   // Builder mode state
-  const [inspector, setInspector] = useState<BuilderInspectorPanel | null>(null);
+  const [inspector, setInspector] = useState<BuilderInspectorPanel | null>(() =>
+    initialBuilderPanel === "environment" ? { kind: "environment" } : null,
+  );
   const [componentDrawerTab, setComponentDrawerTab] = useState<ComponentDrawerTab>("json");
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
@@ -851,6 +876,7 @@ export function MachineConfigurationStudio({
             robotConfig={robotConfig}
             connectedOrigin={connectedOrigin}
             connectionError={connectionError}
+            forgeKernelStatus={forgeKernelStatus}
             cliStartCommand={cliStartCommand}
             onConnectLaunchUrl={onConnectLaunchUrl}
             onDisconnectLiveHost={onDisconnectLiveHost}

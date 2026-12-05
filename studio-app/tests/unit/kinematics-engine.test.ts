@@ -8,10 +8,12 @@ import {
   buildKinematicChainFromRobotConfig,
   buildPolicyEpisodeExport,
   computeForwardKinematicsFrames,
+  computeToolRelativeTarget,
   generateMotionPythonCode,
   generatePickAndPlaceSequence,
   generateSampleMotionRoute,
   getDefaultJointPositions,
+  getNamedPosePresets,
   getPresetKinematicChain,
   planCollisionFreeJointPath,
   planTaskSequence,
@@ -354,5 +356,47 @@ describe("v1.0 Faz 2 Pro @hiyelx/kinematics-engine", () => {
       toolBefore.rotation[1]![0]! * toolRolled.rotation[1]![0]! +
       toolBefore.rotation[2]![0]! * toolRolled.rotation[2]![0]!;
     expect(Math.abs(xDot)).toBeLessThan(1e-5);
+  });
+
+  it("solves 6-DOF SE(3) position + RPY orientation IK, Tool-Z relative approach, and limit-safe Named Poses", () => {
+    const arm6 = getPresetKinematicChain("6-dof-arm");
+    const targetQ = {
+      joint_1: 0.45,
+      joint_2: 0.55,
+      joint_3: 1.1,
+      joint_4: 0.35,
+      joint_5: 0.85,
+      joint_6: -0.4,
+    };
+    const desiredPose = solveFk(arm6, targetQ);
+    const ik = solveIk(arm6, desiredPose, getDefaultJointPositions(arm6), {
+      avoidCollision: true,
+    });
+    expect(ik.converged).toBe(true);
+    expect(ik.positionErrorM).toBeLessThan(0.002);
+    expect(ik.orientationErrorRad).toBeLessThan(0.035);
+
+    // Tool-Z relative approach moves exactly 60 mm along rotated TCP Z-axis while preserving RPY.
+    const approach = computeToolRelativeTarget(arm6, targetQ, [0, 0, -0.06]);
+    const dist = Math.hypot(
+      approach.x - desiredPose.x,
+      approach.y - desiredPose.y,
+      approach.z - desiredPose.z,
+    );
+    expect(Math.abs(dist - 0.06)).toBeLessThan(1e-6);
+    expect(Math.abs(approach.roll - desiredPose.roll)).toBeLessThan(1e-6);
+    expect(Math.abs(approach.pitch - desiredPose.pitch)).toBeLessThan(1e-6);
+    expect(Math.abs(approach.yaw - desiredPose.yaw)).toBeLessThan(1e-6);
+
+    // Named poses stay strictly inside every joint limit.
+    const presets = getNamedPosePresets(arm6);
+    expect(presets.map((p) => p.id)).toEqual(["home", "ready", "overhead", "inspect"]);
+    for (const preset of presets) {
+      for (const spec of arm6.joints) {
+        const v = preset.joints[spec.name]!;
+        expect(v).toBeGreaterThanOrEqual(spec.limit.lowerRad - 1e-6);
+        expect(v).toBeLessThanOrEqual(spec.limit.upperRad + 1e-6);
+      }
+    }
   });
 });

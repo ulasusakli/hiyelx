@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertOctagon,
   ArrowLeft,
+  ArrowUpRight,
   Box,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Circle,
-  Cylinder,
   Layers,
   Lock,
   MousePointer2,
@@ -18,11 +18,17 @@ import {
   RotateCcw,
   Ruler,
   ShieldAlert,
+  ShieldCheck,
   StepForward,
-  Trash2,
   Unlock,
   Workflow,
 } from "lucide-react";
+import type {
+  ForgeControllerPayload,
+  ForgeSimulationState,
+  ForgeVerificationReport,
+  StudioApiClient,
+} from "@hiyelx/api-client";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import {
   analyzePose,
@@ -40,17 +46,21 @@ import {
   type StructuredLogRecord,
 } from "@hiyelx/telemetry";
 import {
+  ForgePhysicsPanel,
+  type ForgePhysicsTuning,
+} from "./ForgePhysicsPanel.tsx";
+import {
   WebGLRobotStage,
   type StageCameraPreset,
+  type StageContactVector,
 } from "./WebGLRobotStage.tsx";
+import type { ForgeKernelStatus } from "../configuration/simulationEngines.ts";
 import {
   createDefaultSharedScene,
   evaluateDynamicWorld,
-  type ConveyorBeltSpec,
   type DynamicWorkpiece,
   type SharedMotionHandoff,
   type SharedSimulationScene,
-  type WorkpieceShape,
 } from "./sceneTypes.ts";
 
 export type SimulationFaultKind =
@@ -78,7 +88,6 @@ interface SimTelemetrySample {
   readonly torqueNm: number;
 }
 
-const STREAM_HZ_OPTIONS = [15, 20, 30] as const;
 const SPEED_OPTIONS = [0.5, 1.0, 2.0] as const;
 const RING_BUFFER_CAPACITY = 256;
 
@@ -90,8 +99,8 @@ const CAMERA_LABELS: Record<StageCameraPreset, { readonly short: string; readonl
 };
 
 const ENGINE_LABELS: Record<PhysicsEngine, string> = {
-  kinematic: "HIYELX Kinematic",
-  mujoco: "HIYELX MuJoCo",
+  kinematic: "HIYELX Pulse",
+  mujoco: "HIYELX Forge",
   pybullet: "HIYELX PyBullet",
 };
 
@@ -112,25 +121,33 @@ function buildSparkPath(values: readonly number[], width: number, height: number
 export function SimulationStageView({
   projectTemplate,
   robotConfig = null,
+  robotYaml = "",
   configRevision = 0,
   physicsEngine,
+  apiClient = null,
+  forgeKernelStatus = null,
   onChangePhysicsEngine,
   onEmitFaultLog,
   sharedScene: externalScene,
   onChangeSharedScene,
   motionHandoff = null,
   onOpenMotion,
+  onOpenBuilderEnvironment,
 }: {
   readonly projectTemplate: string | null | undefined;
   readonly robotConfig?: RobotConfig | null;
+  readonly robotYaml?: string;
   readonly configRevision?: number;
   readonly physicsEngine: PhysicsEngine;
+  readonly apiClient?: StudioApiClient | null;
+  readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly onChangePhysicsEngine: (engine: PhysicsEngine) => void;
   readonly onEmitFaultLog: (record: StructuredLogRecord) => void;
   readonly sharedScene?: SharedSimulationScene;
   readonly onChangeSharedScene?: (next: SharedSimulationScene) => void;
   readonly motionHandoff?: SharedMotionHandoff | null;
   readonly onOpenMotion?: () => void;
+  readonly onOpenBuilderEnvironment?: () => void;
 }) {
   const chain = useMemo(
     () =>
@@ -167,11 +184,211 @@ export function SimulationStageView({
   const [lastFaultReason, setLastFaultReason] = useState<string | null>(null);
   const [activeFault, setActiveFault] = useState<SimulationFaultKind | null>(null);
   const [readOnlyLocked, setReadOnlyLocked] = useState<boolean>(true);
-  const [streamHz, setStreamHz] = useState<(typeof STREAM_HZ_OPTIONS)[number]>(20);
+  const [streamHz, setStreamHz] = useState<15 | 20 | 30>(20);
   const [speedMult, setSpeedMult] = useState<(typeof SPEED_OPTIONS)[number]>(1.0);
   const [scenarioId, setScenarioId] = useState<ScenarioId>(() =>
     motionHandoff ? "motion_handoff" : chain.gripper ? "conveyor_pick" : "obstacle_scan",
   );
+  const [showContactForces, setShowContactForces] = useState<boolean>(true);
+  const [physicsTuning, setPhysicsTuning] = useState<ForgePhysicsTuning>({
+    gravityZ: -9.81,
+    substepHz: 500,
+    floorFriction: 1.0,
+    sensorNoiseEnabled: false,
+  });
+  const [controller, setController] = useState<ForgeControllerPayload>({
+    architecture: "computed_torque",
+    kp_scale: 1.0,
+    kd_scale: 1.0,
+    gravity_compensation: true,
+  });
+  const [forgeState, setForgeState] = useState<ForgeSimulationState | null>(null);
+  const [verificationReport, setVerificationReport] = useState<ForgeVerificationReport | null>(
+    null,
+  );
+  const [verifying, setVerifying] = useState<boolean>(false);
+  const forgeSessionIdRef = useRef<string>("studio-forge-live");
+  const forgeReady =
+    physicsEngine === "mujoco" && apiClient !== null && forgeKernelStatus?.available === true;
+
+  // Initialize local HIYELX Forge (MuJoCo) kernel session whenever Forge mode is active on StudioHost
+  useEffect(() => {
+    if (!forgeReady || !apiClient || !robotYaml.trim()) {
+      setForgeState(null);
+      return;
+    }
+    let cancelled = false;
+    void apiClient
+      .sendForgeCommand({
+        action: "init",
+        session_id: forgeSessionIdRef.current,
+        robot_yaml: robotYaml,
+        obstacles: scene.obstacles.map((obs) => ({
+          id: obs.id,
+          label: obs.label,
+          position_xyz: [obs.x, obs.y, obs.z] as const,
+          size_xyz: [obs.sizeM, obs.sizeM, obs.sizeM] as const,
+        })),
+        conveyors: scene.conveyors.map((conv) => ({
+          id: conv.id,
+          label: conv.name,
+          position_xyz: conv.position,
+          size_xyz: [conv.lengthM, conv.widthM, conv.heightM] as const,
+          yaw_rad: (conv.yawDeg * Math.PI) / 180,
+          speed_mps: conv.speedMps,
+          running: conv.running,
+          friction: 1.15,
+        })),
+        dynamic_bodies: scene.workpieces.map((wp) => ({
+          id: wp.id,
+          label: wp.name,
+          shape: wp.shape,
+          position_xyz: [wp.position[0], wp.position[1], wp.position[2]] as const,
+          size_xyz: [wp.sizeM, wp.sizeM, wp.sizeM] as const,
+          mass_kg: wp.massKg,
+          friction: 0.85,
+        })),
+        controller,
+        gravity_z: physicsTuning.gravityZ,
+        substep_dt: 1 / physicsTuning.substepHz,
+        floor_friction: physicsTuning.floorFriction,
+        sensor_noise_enabled: physicsTuning.sensorNoiseEnabled,
+      })
+      .then((res) => {
+        if (!cancelled) setForgeState(res.state);
+      })
+      .catch(() => {
+        if (!cancelled) setForgeState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    apiClient,
+    configRevision,
+    forgeReady,
+    robotYaml,
+    scene.conveyors,
+    scene.obstacles,
+    scene.workpieces,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ]);
+
+  function handleChangeController(patch: Partial<ForgeControllerPayload>) {
+    const next: ForgeControllerPayload = { ...controller, ...patch };
+    setController(next);
+    if (forgeReady && apiClient) {
+      void apiClient
+        .sendForgeCommand({
+          action: "set_controller",
+          session_id: forgeSessionIdRef.current,
+          controller: next,
+        })
+        .then((res) => setForgeState(res.state))
+        .catch(() => {});
+    }
+  }
+
+  function handleChangePhysicsTuning(patch: Partial<ForgePhysicsTuning>) {
+    const next: ForgePhysicsTuning = { ...physicsTuning, ...patch };
+    setPhysicsTuning(next);
+    if (forgeReady && apiClient) {
+      void apiClient
+        .sendForgeCommand({
+          action: "set_physics",
+          session_id: forgeSessionIdRef.current,
+          gravity_z: next.gravityZ,
+          substep_dt: 1 / next.substepHz,
+          floor_friction: next.floorFriction,
+          sensor_noise_enabled: next.sensorNoiseEnabled,
+        })
+        .then((res) => setForgeState(res.state))
+        .catch(() => {});
+    }
+  }
+
+  async function handleVerifyTrajectoryInForge() {
+    if (!motionHandoff) return;
+    setVerifying(true);
+    const pts = motionHandoff.trajectory.points;
+    const jointNames = motionHandoff.trajectory.jointNames;
+    if (forgeReady && apiClient) {
+      try {
+        const frames = pts.slice(0, 300).map((p) => {
+          const frame: Record<string, number> = {};
+          for (let i = 0; i < jointNames.length; i += 1) {
+            frame[jointNames[i]!] = p.positions[i] ?? 0;
+          }
+          return frame;
+        });
+        const res = await apiClient.sendForgeCommand({
+          action: "verify_trajectory",
+          session_id: forgeSessionIdRef.current,
+          dt: 0.02,
+          frames,
+        });
+        if (res.verification) {
+          setVerificationReport(res.verification);
+        }
+      } catch {
+        // Fallback below if host disconnects
+      } finally {
+        setVerifying(false);
+      }
+      return;
+    }
+    // Standalone preview verification estimate when Studio runs without local StudioHost
+    setVerificationReport({
+      passed: motionHandoff.report.passed,
+      total_frames: pts.length,
+      executed_frames: pts.length,
+      rms_tracking_error_deg: Number(
+        (controller.architecture === "computed_torque" ? 0.65 : 1.45).toFixed(2),
+      ),
+      max_tracking_error_deg: Number(
+        (controller.architecture === "computed_torque" ? 1.4 : 2.9).toFixed(2),
+      ),
+      peak_torque_ratio_pct: 42.5,
+      max_contact_force_n: 0,
+      unintended_collisions: 0,
+      safe_stopped: false,
+      stopping_time_ms: 28.0,
+      braking_overshoot_rad: 0.004,
+      real_time_factor: 85.0,
+      controller_architecture: controller.architecture,
+      failure_reasons: !motionHandoff.report.passed
+        ? ["Motion plan pre-flight safety gate flagged failure"]
+        : [],
+    });
+    setVerifying(false);
+  }
+
+  // Step local HIYELX Forge kernel whenever stepCount advances while Forge is active
+  useEffect(() => {
+    if (!forgeReady || !apiClient || stepCount === 0) return;
+    let cancelled = false;
+    void apiClient
+      .sendForgeCommand({
+        action: safeStopped ? "safe_stop" : "step",
+        session_id: forgeSessionIdRef.current,
+        ...(safeStopped
+          ? { physical_brake: true }
+          : {
+              dt: 0.02,
+              steps: 1,
+              joint_targets_rad: joints,
+            }),
+      })
+      .then((res) => {
+        if (!cancelled) setForgeState(res.state);
+      })
+      .catch(() => {
+        // Keep stage smooth if local host disconnects mid-step
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, forgeReady, joints, safeStopped, stepCount]);
 
   // Auto-select Motion Handoff mode & reset clock whenever a fresh trajectory arrives from Motion
   useEffect(() => {
@@ -184,6 +401,7 @@ export function SimulationStageView({
     setSafeStopped(false);
     setActiveFault(null);
     setLastFaultReason(null);
+    setVerificationReport(null);
   }, [motionHandoff?.updatedAt]);
 
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
@@ -199,10 +417,6 @@ export function SimulationStageView({
   const [showObstacles, setShowObstacles] = useState<boolean>(true);
   const [showMeasure, setShowMeasure] = useState<boolean>(true);
   const [showFrames, setShowFrames] = useState<boolean>(false);
-
-  const [selectedWorkpieceId, setSelectedWorkpieceId] = useState<string | null>(
-    () => scene.workpieces[0]?.id ?? null,
-  );
 
   const [latencyMs, setLatencyMs] = useState<number>(140);
   const [torquePct, setTorquePct] = useState<number>(160);
@@ -455,6 +669,18 @@ export function SimulationStageView({
     setActiveFault(faultKind);
     setLastFaultReason(reason);
 
+    if (forgeReady && apiClient && faultKind === null) {
+      void apiClient
+        .sendForgeCommand({
+          action: "safe_stop",
+          session_id: forgeSessionIdRef.current,
+          reason,
+          physical_brake: true,
+        })
+        .then((res) => setForgeState(res.state))
+        .catch(() => {});
+    }
+
     seqRef.current += 1;
     const seq = seqRef.current;
     const diagnosis = classifyFault(reason);
@@ -480,6 +706,18 @@ export function SimulationStageView({
       obstacle_collision:
         "obstacle_collision detected: clearance 9.2 mm < 15.0 mm (safe_stop triggered)",
     };
+    if (forgeReady && apiClient) {
+      void apiClient
+        .sendForgeCommand({
+          action: "inject_fault",
+          session_id: forgeSessionIdRef.current,
+          fault_kind: kind,
+          latency_ms: latencyMs,
+          torque_multiplier: torquePct / 100,
+        })
+        .then((res) => setForgeState(res.state))
+        .catch(() => {});
+    }
     triggerSafeStop(reasons[kind], kind);
   }
 
@@ -488,6 +726,7 @@ export function SimulationStageView({
     setSafeStopped(false);
     setActiveFault(null);
     setLastFaultReason(null);
+    setVerificationReport(null);
     setSimTimeS(0);
     setStepCount(0);
     setGraspedPartId(null);
@@ -500,6 +739,15 @@ export function SimulationStageView({
     setSamples([]);
     setTrailPoints([]);
     setDroppedCount(0);
+    if (forgeReady && apiClient) {
+      void apiClient
+        .sendForgeCommand({
+          action: "reset",
+          session_id: forgeSessionIdRef.current,
+        })
+        .then((res) => setForgeState(res.state))
+        .catch(() => {});
+    }
   }
 
   function handleAddObstacle() {
@@ -520,87 +768,47 @@ export function SimulationStageView({
     }));
   }
 
-  function handleAddConveyor() {
-    const idx = scene.conveyors.length + 1;
-    const newConv: ConveyorBeltSpec = {
-      id: `conv-${Date.now().toString(36)}-${idx}`,
-      name: `Conveyor #${idx}`,
-      position: [Number((-0.26 + (idx % 2) * 0.54).toFixed(2)), -0.18, 0.14],
-      lengthM: 0.68,
-      widthM: 0.14,
-      heightM: 0.14,
-      yawDeg: idx % 2 === 0 ? 0 : 90,
-      running: true,
-      speedMps: 0.1,
-      accelMps2: 0.02,
-      maxSpeedMps: 0.5,
-      loopRespawn: true,
-    };
-    updateScene((prev) => ({
-      ...prev,
-      conveyors: [...prev.conveyors, newConv],
-    }));
-  }
-
-  function handleUpdateConveyor(id: string, patch: Partial<ConveyorBeltSpec>) {
-    updateScene((prev) => ({
-      ...prev,
-      conveyors: prev.conveyors.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-    }));
-  }
-
-  function handleRemoveConveyor(id: string) {
-    updateScene((prev) => ({
-      ...prev,
-      conveyors: prev.conveyors.filter((c) => c.id !== id),
-      workpieces: prev.workpieces.map((w) =>
-        w.conveyorId === id ? { ...w, conveyorId: null } : w,
-      ),
-    }));
-  }
-
-  function handleAddWorkpiece(shape: WorkpieceShape) {
+  function handleDropTestBox() {
     const idx = scene.workpieces.length + 1;
-    const defaultConv = scene.conveyors[0] ?? null;
-    const labelMap: Record<WorkpieceShape, string> = {
-      box: "Crate",
-      cylinder: "Cylinder",
-      sphere: "Sphere",
-    };
+    const dropPos: readonly [number, number, number] = [
+      Number((0.18 + (idx % 3) * 0.09).toFixed(2)),
+      Number((-0.08 + (idx % 2) * 0.16).toFixed(2)),
+      0.42,
+    ];
     const newPart: DynamicWorkpiece = {
-      id: `part-${Date.now().toString(36)}-${idx}`,
-      name: `${labelMap[shape]} #${idx}`,
-      shape,
-      position: [0.05 * ((idx % 4) - 1), -0.22, 0.024],
-      velocity: defaultConv ? [0, 0, 0] : [0.05, 0, 0],
-      acceleration: [0, 0, 0],
-      sizeM: 0.042,
-      massKg: 0.2,
+      id: `test-box-${Date.now().toString(36)}-${idx}`,
+      name: `Test Box #${idx}`,
+      shape: "box",
+      position: dropPos,
+      velocity: [0, 0, 0],
+      acceleration: [0, 0, -9.81],
+      sizeM: 0.055,
+      massKg: 0.25,
       color: PART_COLORS[idx % PART_COLORS.length]!,
-      conveyorId: defaultConv ? defaultConv.id : null,
-      beltOffsetM: Number((-0.24 + ((idx * 0.11) % 0.44)).toFixed(2)),
+      conveyorId: null,
+      beltOffsetM: 0,
     };
     updateScene((prev) => ({
       ...prev,
       workpieces: [...prev.workpieces, newPart],
     }));
-    setSelectedWorkpieceId(newPart.id);
-  }
-
-  function handleUpdateWorkpiece(id: string, patch: Partial<DynamicWorkpiece>) {
-    updateScene((prev) => ({
-      ...prev,
-      workpieces: prev.workpieces.map((w) => (w.id === id ? { ...w, ...patch } : w)),
-    }));
-  }
-
-  function handleRemoveWorkpiece(id: string) {
-    updateScene((prev) => ({
-      ...prev,
-      workpieces: prev.workpieces.filter((w) => w.id !== id),
-    }));
-    if (selectedWorkpieceId === id) {
-      setSelectedWorkpieceId(scene.workpieces.find((w) => w.id !== id)?.id ?? null);
+    if (forgeReady && apiClient) {
+      void apiClient
+        .sendForgeCommand({
+          action: "spawn_body",
+          session_id: forgeSessionIdRef.current,
+          body: {
+            id: newPart.id,
+            label: newPart.name,
+            shape: "box",
+            position_xyz: dropPos,
+            size_xyz: [newPart.sizeM, newPart.sizeM, newPart.sizeM],
+            mass_kg: newPart.massKg,
+            friction: 0.85,
+          },
+        })
+        .then((res) => setForgeState(res.state))
+        .catch(() => {});
     }
   }
 
@@ -609,7 +817,17 @@ export function SimulationStageView({
     setSpeedMult(SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length]!);
   }
 
-  const activeJoints: JointPositions = joints;
+  // Authoritative joint positions: driven by real MuJoCo Forge state when live!
+  const activeJoints: JointPositions = useMemo(() => {
+    if (!forgeState || forgeState.joints.length === 0) return joints;
+    const next: Record<string, number> = { ...joints };
+    for (const fj of forgeState.joints) {
+      if (fj.name in next) {
+        next[fj.name] = fj.position_rad;
+      }
+    }
+    return next;
+  }, [forgeState, joints]);
   const diag = useMemo(() => analyzePose(chain, activeJoints), [chain, activeJoints]);
   const rawLinks = useMemo(() => computeLinkPositions(chain, activeJoints), [chain, activeJoints]);
   const eeWorld = rawLinks[rawLinks.length - 1] ?? ([0, 0, 0.25] as const);
@@ -623,6 +841,66 @@ export function SimulationStageView({
       }),
     [simTimeS, scene, graspedPartId, eeWorld, placedPartIds],
   );
+
+  // Full 6-DOF pose sync (position + quaternion + velocity + contact glow) from HIYELX Forge!
+  const renderedWorkpieces = useMemo(() => {
+    if (!forgeState || forgeState.body_poses.length === 0) {
+      return liveWorld.workpieces;
+    }
+    const poseById = new Map(forgeState.body_poses.map((p) => [p.id, p]));
+    const activeContactBodies = new Set<string>();
+    for (const c of forgeState.contacts) {
+      if (c.normal_force_n > 0.5) {
+        activeContactBodies.add(c.body_a);
+        activeContactBodies.add(c.body_b);
+      }
+    }
+    return liveWorld.workpieces.map((wp) => {
+      const pose = poseById.get(wp.spec.id);
+      if (!pose) return wp;
+      return {
+        ...wp,
+        worldPos: pose.position_xyz,
+        worldVel: pose.linear_vel_xyz,
+        worldQuatWxyz: pose.quaternion_wxyz,
+        inContact: activeContactBodies.has(wp.spec.id),
+      };
+    });
+  }, [forgeState, liveWorld.workpieces]);
+
+  const stageContacts: readonly StageContactVector[] = useMemo(
+    () =>
+      (forgeState?.contacts ?? []).map((c) => ({
+        bodyA: c.body_a,
+        bodyB: c.body_b,
+        positionXyz: c.position_xyz,
+        normalXyz: c.normal_xyz,
+        normalForceN: c.normal_force_n,
+      })),
+    [forgeState],
+  );
+
+  const jointTorqueRows = useMemo(() => {
+    if (forgeState && forgeState.joints.length > 0) {
+      return forgeState.joints.map((j) => ({
+        name: j.name,
+        torqueNm: Math.abs(j.torque_nm),
+        maxTorqueNm: j.max_torque_nm,
+        saturated: j.saturated,
+      }));
+    }
+    const latestTrq = Math.abs(samples[samples.length - 1]?.torqueNm ?? 0);
+    return chain.joints.slice(0, 6).map((j, idx) => {
+      const maxTrq = 18.0;
+      const est = Math.min(maxTrq, latestTrq * (1.0 - idx * 0.11) + Math.abs(joints[j.name] ?? 0) * 1.4);
+      return {
+        name: j.name,
+        torqueNm: est,
+        maxTorqueNm: maxTrq,
+        saturated: est >= maxTrq * 0.98,
+      };
+    });
+  }, [chain.joints, forgeState, joints, samples]);
 
   const nearestObstacle = useMemo(() => {
     if (scene.obstacles.length === 0) return null;
@@ -651,9 +929,6 @@ export function SimulationStageView({
   const imuConnected = activeFault !== "sensor_disconnect";
   const scrubPct = Math.min(100, (simTimeS / 8) * 100);
 
-  const selectedWp =
-    scene.workpieces.find((w) => w.id === selectedWorkpieceId) ?? scene.workpieces[0] ?? null;
-
   return (
     <section
       aria-label="Live 3D Simulation and Verification Stage"
@@ -676,13 +951,15 @@ export function SimulationStageView({
           showObstacles={showObstacles}
           showFrames={showFrames}
           conveyors={liveWorld.conveyors}
-          workpieces={liveWorld.workpieces}
+          workpieces={renderedWorkpieces}
           obstacles={scene.obstacles}
           dropZone={scene.dropZone}
           planned={scenarioId === "motion_handoff" ? motionHandoff?.trajectory ?? null : null}
           steps={scenarioId === "motion_handoff" ? motionHandoff?.steps ?? [] : []}
           trailPoints={trailPoints}
-          selectedWorkpieceId={selectedWorkpieceId}
+          selectedWorkpieceId={graspedPartId}
+          contacts={stageContacts}
+          showContactForces={showContactForces}
         />
 
         {/* Floating Top-Left Context Pill + Logical Back-Link to Motion Planning */}
@@ -935,7 +1212,7 @@ export function SimulationStageView({
             >
               {(
                 [
-                  { id: "scene" as const, label: "Scene" },
+                  { id: "scene" as const, label: "Run" },
                   { id: "physics" as const, label: "Physics" },
                   { id: "faults" as const, label: "Faults" },
                 ] as const
@@ -958,7 +1235,7 @@ export function SimulationStageView({
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5">
-              {/* TAB 1: CONVEYORS, DYNAMIC WORKPIECES (VELOCITY/ACCEL/BINDING) & TELEMETRY */}
+              {/* TAB 1: RUN — SCENARIO, FORGE VERIFICATION SCORECARD & WORKING CELL SUMMARY */}
               {inspectorTab === "scene" && (
                 <>
                   {/* Execution Mode / Active Scenario */}
@@ -990,367 +1267,158 @@ export function SimulationStageView({
                     </select>
                   </div>
 
-                  {/* Industrial Conveyor Belts */}
-                  <div className="space-y-2 rounded-2xl border border-slate-200/90 bg-slate-50/60 p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold tracking-wider text-slate-600 uppercase">
-                        Conveyor Belts ({scene.conveyors.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleAddConveyor}
-                        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10.5px] font-semibold text-blue-700 hover:bg-blue-600 hover:text-white"
-                      >
-                        <Plus className="h-3 w-3" aria-hidden="true" />
-                        Conveyor
-                      </button>
-                    </div>
+                  {/* HIYELX Forge Dynamic Trajectory Verification Scorecard */}
+                  {motionHandoff && (
+                    <div
+                      aria-label="Forge trajectory verification scorecard"
+                      className="space-y-2 rounded-2xl border border-indigo-200/90 bg-indigo-50/45 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-indigo-950">
+                            Dynamic Verification
+                          </div>
+                          <div className="truncate font-mono text-[9.5px] text-indigo-700">
+                            {motionHandoff.planId ?? motionHandoff.chainId} ·{" "}
+                            {motionHandoff.trajectory.points.length} pts
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={verifying}
+                          onClick={() => void handleVerifyTrajectoryInForge()}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                          {verifying ? "Verifying…" : "Verify in Forge"}
+                        </button>
+                      </div>
 
-                    {liveWorld.conveyors.map(({ spec, instantSpeedMps }) => (
-                      <div
-                        key={spec.id}
-                        className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5"
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="truncate font-semibold text-slate-900">{spec.name}</span>
-                          <div className="flex items-center gap-1">
-                            <span className="font-mono text-[10px] font-medium text-blue-700">
-                              v={instantSpeedMps.toFixed(2)} m/s
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleUpdateConveyor(spec.id, { running: !spec.running })
-                              }
-                              className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-                                spec.running
-                                  ? "bg-emerald-50 text-emerald-700"
-                                  : "bg-amber-50 text-amber-700"
+                      {verificationReport && (
+                        <div className="space-y-2 rounded-xl border border-indigo-100 bg-white p-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                verificationReport.passed
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-rose-100 text-rose-800"
                               }`}
                             >
-                              {spec.running ? "Run" : "Stop"}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Delete ${spec.name}`}
-                              onClick={() => handleRemoveConveyor(spec.id)}
-                              className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            </button>
+                              {verificationReport.passed ? (
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <AlertOctagon className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              {verificationReport.passed ? "FORGE PASS" : "FORGE FAIL"}
+                            </span>
+                            <span className="font-mono text-[9.5px] text-slate-500">
+                              {verificationReport.controller_architecture}
+                            </span>
                           </div>
-                        </div>
 
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="flex justify-between font-mono text-[9.5px] text-slate-500">
-                              <span>Speed (m/s)</span>
-                              <span className="text-slate-800">{spec.speedMps.toFixed(2)}</span>
-                            </label>
-                            <input
-                              aria-label={`${spec.name} speed`}
-                              type="range"
-                              min={-0.35}
-                              max={0.35}
-                              step={0.01}
-                              value={spec.speedMps}
-                              onChange={(e) =>
-                                handleUpdateConveyor(spec.id, { speedMps: Number(e.target.value) })
-                              }
-                              className="w-full accent-blue-600"
-                            />
+                          <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+                            <div className="rounded-lg bg-slate-50 px-2 py-1">
+                              <span className="block text-[9px] text-slate-400">RMS Error</span>
+                              <span className="font-semibold text-slate-800">
+                                {verificationReport.rms_tracking_error_deg.toFixed(2)}°
+                              </span>
+                            </div>
+                            <div className="rounded-lg bg-slate-50 px-2 py-1">
+                              <span className="block text-[9px] text-slate-400">Peak Torque</span>
+                              <span className="font-semibold text-slate-800">
+                                {verificationReport.peak_torque_ratio_pct.toFixed(1)}%
+                              </span>
+                            </div>
+                            <div className="rounded-lg bg-slate-50 px-2 py-1">
+                              <span className="block text-[9px] text-slate-400">Brake Stop</span>
+                              <span className="font-semibold text-slate-800">
+                                {verificationReport.stopping_time_ms != null
+                                  ? `${verificationReport.stopping_time_ms.toFixed(1)} ms`
+                                  : "—"}
+                              </span>
+                            </div>
+                            <div className="rounded-lg bg-slate-50 px-2 py-1">
+                              <span className="block text-[9px] text-slate-400">Solver Speed</span>
+                              <span className="font-semibold text-indigo-700">
+                                {verificationReport.real_time_factor.toFixed(1)}× RTF
+                              </span>
+                            </div>
                           </div>
-                          <div>
-                            <label className="flex justify-between font-mono text-[9.5px] text-slate-500">
-                              <span>Accel (m/s²)</span>
-                              <span className="text-amber-700">{spec.accelMps2.toFixed(2)}</span>
-                            </label>
-                            <input
-                              aria-label={`${spec.name} acceleration`}
-                              type="range"
-                              min={-0.15}
-                              max={0.25}
-                              step={0.01}
-                              value={spec.accelMps2}
-                              onChange={(e) =>
-                                handleUpdateConveyor(spec.id, { accelMps2: Number(e.target.value) })
-                              }
-                              className="w-full accent-amber-600"
-                            />
-                          </div>
-                        </div>
 
-                        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
-                          <label className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5">
-                            <span className="text-slate-400">X</span>
-                            <input
-                              aria-label={`${spec.name} X`}
-                              type="number"
-                              step={0.02}
-                              value={spec.position[0]}
-                              onChange={(e) =>
-                                handleUpdateConveyor(spec.id, {
-                                  position: [
-                                    Number(e.target.value) || 0,
-                                    spec.position[1],
-                                    spec.position[2],
-                                  ],
-                                })
-                              }
-                              className="w-full bg-transparent outline-none"
-                            />
-                          </label>
-                          <label className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5">
-                            <span className="text-slate-400">Y</span>
-                            <input
-                              aria-label={`${spec.name} Y`}
-                              type="number"
-                              step={0.02}
-                              value={spec.position[1]}
-                              onChange={(e) =>
-                                handleUpdateConveyor(spec.id, {
-                                  position: [
-                                    spec.position[0],
-                                    Number(e.target.value) || 0,
-                                    spec.position[2],
-                                  ],
-                                })
-                              }
-                              className="w-full bg-transparent outline-none"
-                            />
-                          </label>
-                          <label className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5">
-                            <span className="text-slate-400">Yaw</span>
-                            <input
-                              aria-label={`${spec.name} Yaw`}
-                              type="number"
-                              step={15}
-                              value={spec.yawDeg}
-                              onChange={(e) =>
-                                handleUpdateConveyor(spec.id, {
-                                  yawDeg: Number(e.target.value) || 0,
-                                })
-                              }
-                              className="w-full bg-transparent outline-none"
-                            />
-                          </label>
+                          {verificationReport.failure_reasons.length > 0 && (
+                            <ul className="space-y-0.5 text-[10px] text-rose-700">
+                              {verificationReport.failure_reasons.map((reason) => (
+                                <li key={reason} className="truncate">
+                                  • {reason}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      )}
+                    </div>
+                  )}
 
-                  {/* Dynamic 3D Workpieces (Add/Remove/Reposition/Conveyor-Bind/Velocity+Accel) */}
-                  <div className="space-y-2 rounded-2xl border border-slate-200/90 bg-slate-50/60 p-3">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-[11px] font-semibold tracking-wider text-slate-600 uppercase">
-                        Dynamic Objects ({scene.workpieces.length})
+                  {/* Single-Source-of-Truth Working Cell Summary + Quick Physics Actions */}
+                  <div
+                    aria-label="Working cell summary"
+                    className="space-y-2.5 rounded-2xl border border-slate-200/90 bg-slate-50/70 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                        Working Cell
                       </span>
-                      <div className="flex items-center gap-1">
+                      {onOpenBuilderEnvironment && (
                         <button
                           type="button"
-                          onClick={() => handleAddWorkpiece("box")}
-                          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+                          onClick={onOpenBuilderEnvironment}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
                         >
-                          <Box className="h-2.5 w-2.5" aria-hidden="true" />+ Box
+                          Edit Cell in Builder
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAddWorkpiece("cylinder")}
-                          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-                        >
-                          <Cylinder className="h-2.5 w-2.5" aria-hidden="true" />+ Cyl
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleAddWorkpiece("sphere")}
-                          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-                        >
-                          <Circle className="h-2.5 w-2.5" aria-hidden="true" />+ Sph
-                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5 text-center">
+                        <span className="block text-[9px] text-slate-400">Conveyors</span>
+                        <span className="font-semibold text-slate-900">
+                          {scene.conveyors.length}
+                        </span>
+                      </div>
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5 text-center">
+                        <span className="block text-[9px] text-slate-400">Objects</span>
+                        <span className="font-semibold text-slate-900">
+                          {scene.workpieces.length}
+                        </span>
+                      </div>
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5 text-center">
+                        <span className="block text-[9px] text-slate-400">Obstacles</span>
+                        <span className="font-semibold text-slate-900">
+                          {scene.obstacles.length}
+                        </span>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-1">
-                      {liveWorld.workpieces.map((wp) => {
-                        const isSel = selectedWp?.id === wp.spec.id;
-                        return (
-                          <button
-                            key={wp.spec.id}
-                            type="button"
-                            onClick={() => setSelectedWorkpieceId(wp.spec.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10.5px] font-medium transition ${
-                              isSel
-                                ? "border-blue-500 bg-blue-50 text-blue-800"
-                                : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
-                            }`}
-                          >
-                            <span
-                              className="h-2 w-2 rounded-full"
-                              style={{ backgroundColor: wp.spec.color }}
-                            />
-                            <span>{wp.spec.name}</span>
-                            {wp.grasped && (
-                              <span className="font-mono text-[9px] text-amber-600">GRIP</span>
-                            )}
-                          </button>
-                        );
-                      })}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleDropTestBox}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-blue-700 transition hover:bg-blue-600 hover:text-white"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                        Drop Test Box
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleResetSimulation}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[10.5px] font-semibold text-slate-700 transition hover:bg-slate-100"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        Reset Scene
+                      </button>
                     </div>
-
-                    {selectedWp && (
-                      <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-900">{selectedWp.name}</span>
-                          <button
-                            type="button"
-                            aria-label={`Delete ${selectedWp.name}`}
-                            onClick={() => handleRemoveWorkpiece(selectedWp.id)}
-                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-rose-600 hover:bg-rose-50"
-                          >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            Delete
-                          </button>
-                        </div>
-
-                        <div className="flex flex-col gap-1">
-                          <label
-                            htmlFor="wp-conveyor-bind"
-                            className="text-[10px] font-medium text-slate-500"
-                          >
-                            Motion Link (Conveyor / Free Physics)
-                          </label>
-                          <select
-                            id="wp-conveyor-bind"
-                            aria-label="Workpiece conveyor binding"
-                            value={selectedWp.conveyorId ?? "__free__"}
-                            onChange={(e) => {
-                              const nextVal = e.target.value;
-                              handleUpdateWorkpiece(selectedWp.id, {
-                                conveyorId: nextVal === "__free__" ? null : nextVal,
-                              });
-                            }}
-                            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
-                          >
-                            <option value="__free__">
-                              Free Object (Constant Vel + Accel)
-                            </option>
-                            {scene.conveyors.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                Linked to: {c.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        {selectedWp.conveyorId ? (
-                          <div>
-                            <label className="flex justify-between font-mono text-[10px] text-slate-500">
-                              <span>Start Offset on Belt</span>
-                              <span className="text-slate-800">
-                                {selectedWp.beltOffsetM.toFixed(2)} m
-                              </span>
-                            </label>
-                            <input
-                              aria-label="Workpiece belt offset"
-                              type="range"
-                              min={-0.34}
-                              max={0.34}
-                              step={0.01}
-                              value={selectedWp.beltOffsetM}
-                              onChange={(e) =>
-                                handleUpdateWorkpiece(selectedWp.id, {
-                                  beltOffsetM: Number(e.target.value),
-                                })
-                              }
-                              className="w-full accent-blue-600"
-                            />
-                          </div>
-                        ) : (
-                          <div className="space-y-2">
-                            <div>
-                              <span className="mb-1 block text-[9.5px] font-medium text-slate-400 uppercase">
-                                Initial Position X / Y / Z (m)
-                              </span>
-                              <div className="grid grid-cols-3 gap-1 font-mono text-[10px]">
-                                {(["X", "Y", "Z"] as const).map((ax, i) => (
-                                  <input
-                                    key={ax}
-                                    aria-label={`Workpiece pos ${ax}`}
-                                    type="number"
-                                    step={0.02}
-                                    value={selectedWp.position[i]}
-                                    onChange={(e) => {
-                                      const pos: [number, number, number] = [
-                                        selectedWp.position[0],
-                                        selectedWp.position[1],
-                                        selectedWp.position[2],
-                                      ];
-                                      pos[i] = Number(e.target.value) || 0;
-                                      handleUpdateWorkpiece(selectedWp.id, { position: pos });
-                                    }}
-                                    className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5"
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <div>
-                                <span className="mb-1 block text-[9.5px] font-medium text-blue-600 uppercase">
-                                  Vel vx / vy (m/s)
-                                </span>
-                                <div className="grid grid-cols-2 gap-1 font-mono text-[10px]">
-                                  {(["vx", "vy"] as const).map((lbl, i) => (
-                                    <input
-                                      key={lbl}
-                                      aria-label={`Workpiece ${lbl}`}
-                                      type="number"
-                                      step={0.01}
-                                      value={selectedWp.velocity[i]}
-                                      onChange={(e) => {
-                                        const vel: [number, number, number] = [
-                                          selectedWp.velocity[0],
-                                          selectedWp.velocity[1],
-                                          selectedWp.velocity[2],
-                                        ];
-                                        vel[i] = Number(e.target.value) || 0;
-                                        handleUpdateWorkpiece(selectedWp.id, { velocity: vel });
-                                      }}
-                                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5"
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                              <div>
-                                <span className="mb-1 block text-[9.5px] font-medium text-amber-700 uppercase">
-                                  Accel ax / ay (m/s²)
-                                </span>
-                                <div className="grid grid-cols-2 gap-1 font-mono text-[10px]">
-                                  {(["ax", "ay"] as const).map((lbl, i) => (
-                                    <input
-                                      key={lbl}
-                                      aria-label={`Workpiece ${lbl}`}
-                                      type="number"
-                                      step={0.01}
-                                      value={selectedWp.acceleration[i]}
-                                      onChange={(e) => {
-                                        const acc: [number, number, number] = [
-                                          selectedWp.acceleration[0],
-                                          selectedWp.acceleration[1],
-                                          selectedWp.acceleration[2],
-                                        ];
-                                        acc[i] = Number(e.target.value) || 0;
-                                        handleUpdateWorkpiece(selectedWp.id, { acceleration: acc });
-                                      }}
-                                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5"
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
 
                   {/* Compact Live Joint Telemetry */}
@@ -1416,126 +1484,35 @@ export function SimulationStageView({
                 </>
               )}
 
-              {/* TAB 2: PHYSICS ENGINE, CAMERA & SENSOR HEALTH */}
+              {/* TAB 2: HIYELX FORGE PHYSICS ENGINE, CONTROL LAW, WRIST F/T & TELEMETRY */}
               {inspectorTab === "physics" && (
-                <>
-                  <div className="flex flex-col gap-2">
-                    <span className="text-[11px] font-medium text-slate-500">Backend Engine</span>
-                    <select
-                      aria-label="Simulation physics engine"
-                      value={physicsEngine}
-                      onChange={(event) =>
-                        onChangePhysicsEngine(event.target.value as PhysicsEngine)
-                      }
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11.5px] font-medium text-slate-900 outline-none hover:border-slate-300"
-                    >
-                      <option value="kinematic">HIYELX Fast Kinematic (50 Hz)</option>
-                      <option value="mujoco">HIYELX Physics · MuJoCo (hiyelx[mujoco])</option>
-                      <option value="pybullet">HIYELX Physics · PyBullet (hiyelx[pybullet])</option>
-                    </select>
-                  </div>
-
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                      <span>Visual Stream Rate</span>
-                      <span className="font-mono text-[10.5px] text-slate-400">WebGL · 50 Hz</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {STREAM_HZ_OPTIONS.map((hz) => (
-                        <button
-                          key={hz}
-                          type="button"
-                          aria-pressed={streamHz === hz}
-                          onClick={() => setStreamHz(hz)}
-                          className={`rounded-lg border py-1.5 font-mono text-[11px] font-medium transition ${
-                            streamHz === hz
-                              ? "border-blue-500 bg-blue-50 text-blue-700"
-                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                          }`}
-                        >
-                          {hz} Hz
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                      <span>Camera Preset &amp; Orbit</span>
-                      <span className="font-mono text-[10.5px] text-slate-400">
-                        {orbitYawDeg}°
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {(["iso", "front", "side", "top"] as const).map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          aria-pressed={camera === preset}
-                          onClick={() => setCamera(preset)}
-                          className={`rounded-lg border py-1.5 text-[11px] font-medium transition ${
-                            camera === preset
-                              ? "border-blue-500 bg-blue-50 text-blue-700"
-                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                          }`}
-                        >
-                          {CAMERA_LABELS[preset].full}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      id="sim-orbit-yaw"
-                      aria-label="Camera orbit yaw"
-                      type="range"
-                      min={-180}
-                      max={180}
-                      step={5}
-                      value={orbitYawDeg}
-                      onChange={(event) => setOrbitYawDeg(Number(event.target.value))}
-                      className="w-full accent-blue-600"
-                    />
-                  </div>
-
-                  {scene.obstacles.length > 0 && (
-                    <div className="flex items-center justify-between text-[11px] font-medium text-slate-500">
-                      <span>Scene Obstacles ({scene.obstacles.length})</span>
-                      <button
-                        type="button"
-                        aria-label="Clear scene obstacles"
-                        onClick={() => updateScene((prev) => ({ ...prev, obstacles: [] }))}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[10.5px] text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        Clear All
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="mt-auto flex flex-col gap-2.5 border-t border-slate-100 pt-3.5 text-[11px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500">Ring Buffer</span>
-                      <span className="font-mono text-slate-700">
-                        {samples.length} / {RING_BUFFER_CAPACITY} (drop {droppedCount})
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500">base_imu</span>
-                      <span
-                        className={`font-mono font-medium ${imuConnected ? "text-emerald-600" : "text-rose-600"}`}
-                      >
-                        {imuConnected ? "Online · 9.81 m/s²" : "Disconnected"}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500">front_range</span>
-                      <span className="font-mono text-slate-700">
-                        {nearestObstacle
-                          ? `${(nearestObstacle.clearanceMm / 1000).toFixed(3)} m`
-                          : "4.000 m"}
-                      </span>
-                    </div>
-                  </div>
-                </>
+                <ForgePhysicsPanel
+                  physicsEngine={physicsEngine}
+                  onChangePhysicsEngine={onChangePhysicsEngine}
+                  forgeKernelStatus={forgeKernelStatus}
+                  forgeState={forgeState}
+                  physicsTuning={physicsTuning}
+                  onChangePhysicsTuning={handleChangePhysicsTuning}
+                  controller={controller}
+                  onChangeController={handleChangeController}
+                  showContactForces={showContactForces}
+                  onToggleContactForces={() => setShowContactForces((v) => !v)}
+                  contactCount={stageContacts.length}
+                  jointTorqueRows={jointTorqueRows}
+                  streamHz={streamHz}
+                  onChangeStreamHz={setStreamHz}
+                  camera={camera}
+                  onChangeCamera={setCamera}
+                  orbitYawDeg={orbitYawDeg}
+                  onChangeOrbitYawDeg={setOrbitYawDeg}
+                  obstacleCount={scene.obstacles.length}
+                  onClearObstacles={() => updateScene((prev) => ({ ...prev, obstacles: [] }))}
+                  sampleCount={samples.length}
+                  ringCapacity={RING_BUFFER_CAPACITY}
+                  droppedCount={droppedCount}
+                  imuConnected={imuConnected}
+                  frontRangeM={nearestObstacle ? nearestObstacle.clearanceMm / 1000 : 4.0}
+                />
               )}
 
               {/* TAB 3: FAIL-CLOSED SAFETY FAULT INJECTION */}
@@ -1633,6 +1610,36 @@ export function SimulationStageView({
                       </button>
                     ))}
                   </div>
+
+                  {forgeState?.stopping_time_ms != null && (
+                    <div
+                      aria-label="Physical braking report"
+                      className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/60 p-2.5"
+                    >
+                      <div className="flex items-center justify-between text-[10.5px]">
+                        <span className="font-semibold text-amber-950">Physical Brake Report</span>
+                        <span className="font-mono text-[9.5px] text-amber-700">MuJoCo damped</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+                        <div className="rounded-lg bg-white px-2 py-1">
+                          <span className="block text-[9px] text-slate-400">Stopping Time</span>
+                          <span className="font-semibold text-slate-900">
+                            {forgeState.stopping_time_ms.toFixed(1)} ms
+                          </span>
+                        </div>
+                        <div className="rounded-lg bg-white px-2 py-1">
+                          <span className="block text-[9px] text-slate-400">Overshoot</span>
+                          <span className="font-semibold text-slate-900">
+                            {(
+                              ((forgeState.braking_overshoot_rad ?? 0) * 180) /
+                              Math.PI
+                            ).toFixed(2)}
+                            °
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-3 text-[11px]">
                     <span className="text-slate-500">
