@@ -23,6 +23,7 @@ from hiyelx.motion.store import (
     validate_plan_id,
 )
 from hiyelx.motion.studio_bridge import MotionBridgeError, plan_motion_from_studio_payload
+from hiyelx.policy import PolicyBridgeError, evaluate_policy_shield_from_studio_payload
 from hiyelx.simulation import SimulationPreviewSnapshot, render_simulation_preview_json
 from hiyelx.simulation.forge import (
     ForgeSessionError,
@@ -478,6 +479,16 @@ class StudioHost:
                 return _error_response("request_rejected")
             return self._motion_plan_rpc_response(request.body)
 
+        if request.target == "/api/v1/policy/shield":
+            if request.method != "POST":
+                return _error_response(
+                    "method_not_allowed",
+                    extra_headers=(("Allow", "POST"),),
+                )
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            return self._policy_shield_rpc_response(request.body)
+
         if request.method not in {"GET", "HEAD"}:
             return _error_response(
                 "method_not_allowed",
@@ -629,6 +640,28 @@ class StudioHost:
         except Exception:
             return _error_response("application_error")
         return _json_response(result, max_bytes=MAX_REPLAY_RESPONSE_BYTES)
+
+    def _policy_shield_rpc_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = evaluate_policy_shield_from_studio_payload(
+                cast(Mapping[str, object], decoded),
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except PolicyBridgeError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
 
     def _motion_plans_list_response(self) -> _Response:
         try:
@@ -1035,6 +1068,7 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
             if method != "POST" or target not in {
                 "/api/v1/simulation/forge",
                 "/api/v1/motion/plan",
+                "/api/v1/policy/shield",
             }:
                 raise _RequestInvalid
             if length > 65536:

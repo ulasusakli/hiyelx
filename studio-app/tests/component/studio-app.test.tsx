@@ -485,6 +485,44 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: /Synthetic Data/ }));
     const datasetSummary = screen.getByLabelText("Synthetic dataset summary");
     expect(datasetSummary).toHaveTextContent("5 episodes");
+    expect(screen.getByRole("button", { name: /LeRobot v2\.1/ })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Export JSON/ })).toBeEnabled();
+
+    // 5. Switch to Faults tab and audit Physical-AI PolicyShield Gate across allow, clip & safe-stop probes
+    fireEvent.click(screen.getByRole("tab", { name: "Faults" }));
+    expect(screen.getByLabelText("PolicyShield runtime safety gate")).toBeInTheDocument();
+
+    const scenarioSelect = screen.getByLabelText("PolicyShield audit scenario");
+    const auditBtn = screen.getByRole("button", { name: /Audit Shield/ });
+
+    fireEvent.change(scenarioSelect, { target: { value: "nominal" } });
+    fireEvent.click(auditBtn);
+    expect(screen.getByLabelText("PolicyShield verdict scorecard")).toHaveTextContent(
+      /SHIELD allow/i,
+    );
+
+    fireEvent.change(scenarioSelect, { target: { value: "limit_clip" } });
+    fireEvent.click(auditBtn);
+    expect(screen.getByLabelText("PolicyShield verdict scorecard")).toHaveTextContent(
+      /SHIELD clipped/i,
+    );
+    expect(screen.getByLabelText("PolicyShield verdict scorecard")).toHaveTextContent(
+      "joint_limit",
+    );
+
+    fireEvent.change(scenarioSelect, { target: { value: "collision_block" } });
+    fireEvent.click(auditBtn);
+    expect(screen.getByLabelText("PolicyShield verdict scorecard")).toHaveTextContent(
+      /SHIELD safe-stop/i,
+    );
+    expect(screen.getByLabelText("PolicyShield verdict scorecard")).toHaveTextContent(
+      "collision_clearance",
+    );
+
+    fireEvent.change(scenarioSelect, { target: { value: "nan_attack" } });
+    fireEvent.click(auditBtn);
+    expect(screen.getByLabelText("PolicyShield verdict scorecard")).toHaveTextContent(
+      "nan_or_inf",
+    );
   });
 });

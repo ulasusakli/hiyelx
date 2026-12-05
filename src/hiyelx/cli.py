@@ -41,6 +41,13 @@ from hiyelx.motion import (
     load_plan_snapshot,
     save_plan_snapshot,
 )
+from hiyelx.policy import (
+    PolicyShield,
+    PolicyStressScenario,
+    build_policy_shield_probe,
+    export_synthetic_bundle_to_lerobot,
+    validate_lerobot_dataset,
+)
 from hiyelx.presets.sim import register_sim_presets
 from hiyelx.project import (
     SUPPORTED_PHYSICS_ENGINES,
@@ -195,8 +202,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             damping_pct=arguments.damping_pct,
             min_pass_rate=arguments.min_pass_rate,
             export_episodes_dir=arguments.export_episodes,
+            lerobot_out_dir=arguments.lerobot_out,
             as_json=arguments.json,
         )
+    if arguments.command == "policy" and arguments.policy == "test":
+        return _policy_shield_test(
+            arguments.path,
+            scenario=arguments.scenario,
+            as_json=arguments.json,
+        )
+    if arguments.command == "dataset" and arguments.dataset == "validate":
+        return _dataset_validate(arguments.path, as_json=arguments.json)
     if arguments.command == "deploy":
         if arguments.deploy == "plan":
             return _deploy_plan(arguments.path, as_json=arguments.json)
@@ -490,7 +506,47 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="optional directory to export labeled 50 Hz synthetic episodes (manifest.json + JSON)",
     )
+    verify_cmd.add_argument(
+        "--lerobot-out",
+        type=Path,
+        default=None,
+        help="optional directory to export LeRobot v2.1 dataset (meta/ + data/chunk-000/)",
+    )
     verify_cmd.add_argument("--json", action="store_true", help="emit machine-readable JSON report")
+
+    policy_parser = commands.add_parser(
+        "policy",
+        help="audit Physical-AI PolicyShield safety gates locally or in CI",
+    )
+    policy_sub = policy_parser.add_subparsers(dest="policy")
+    p_test = policy_sub.add_parser(
+        "test",
+        help="run deterministic PolicyShield audit probe (nominal, clip, collision, torque, NaN)",
+    )
+    p_test.add_argument(
+        "path",
+        type=Path,
+        help="path to a HIYELX project directory or hiyelx.yaml configuration",
+    )
+    p_test.add_argument(
+        "--scenario",
+        choices=("nominal", "limit_clip", "collision_block", "torque_spike", "nan_attack"),
+        default="nominal",
+        help="deterministic PolicyShield stress scenario",
+    )
+    p_test.add_argument("--json", action="store_true", help="emit machine-readable JSON audit")
+
+    dataset_parser = commands.add_parser(
+        "dataset",
+        help="validate and inspect LeRobot v2.1-compatible robotics datasets",
+    )
+    dataset_sub = dataset_parser.add_subparsers(dest="dataset")
+    ds_val = dataset_sub.add_parser(
+        "validate",
+        help="fail-closed structural & statistical check of a LeRobot v2.1 dataset directory",
+    )
+    ds_val.add_argument("path", type=Path, help="path to LeRobot v2.1 dataset root directory")
+    ds_val.add_argument("--json", action="store_true", help="emit machine-readable JSON report")
 
     deploy_parser = commands.add_parser(
         "deploy",
@@ -1404,6 +1460,7 @@ def _verify_forge_ci(
     damping_pct: float,
     min_pass_rate: float,
     export_episodes_dir: Path | None,
+    lerobot_out_dir: Path | None = None,
     as_json: bool,
 ) -> int:
     """Execute headless Domain Randomization CI/CD verification in HIYELX Forge."""
@@ -1497,7 +1554,8 @@ def _verify_forge_ci(
             controller=ctrl_cfg,
         )
         dataset_summary: dict[str, object] | None = None
-        if export_episodes_dir is not None:
+        lerobot_summary: dict[str, object] | None = None
+        if export_episodes_dir is not None or lerobot_out_dir is not None:
             bundle = generate_synthetic_episodes(
                 config,
                 frames,
@@ -1508,6 +1566,9 @@ def _verify_forge_ci(
                 output_dir=export_episodes_dir,
             )
             dataset_summary = bundle.to_summary_dict()
+            if lerobot_out_dir is not None:
+                lr = export_synthetic_bundle_to_lerobot(bundle, lerobot_out_dir)
+                lerobot_summary = lr.to_dict()
     except Exception as error:
         print(f"error: HIYELX Forge CI verification failed: {error}", file=sys.stderr)
         return FAILURE
@@ -1523,6 +1584,7 @@ def _verify_forge_ci(
         "gate_passed": gate_passed,
         "summary": summary.to_dict(),
         "synthetic_dataset": dataset_summary,
+        "lerobot_dataset": lerobot_summary,
     }
     if as_json:
         print(json.dumps(report_doc, indent=2, sort_keys=True))
@@ -1534,14 +1596,97 @@ def _verify_forge_ci(
             f"worst_rms_deg={summary.worst_rms_error_deg:.2f} "
             f"worst_torque_pct={summary.worst_torque_ratio_pct:.1f}"
         )
-        if dataset_summary is not None:
+        if dataset_summary is not None and export_episodes_dir is not None:
             print(
                 f"synthetic_dataset={export_episodes_dir} "
                 f"episodes={dataset_summary['total_episodes']} "
                 f"success={dataset_summary['success_count']} "
                 f"edge_cases={dataset_summary['edge_case_count']}"
             )
+        if lerobot_summary is not None:
+            print(
+                f"lerobot_dataset={lerobot_out_dir} "
+                f"version={lerobot_summary['codebase_version']} "
+                f"episodes={lerobot_summary['total_episodes']} "
+                f"frames={lerobot_summary['total_frames']}"
+            )
     return SUCCESS if gate_passed else FAILURE
+
+
+def _policy_shield_test(
+    path: Path,
+    *,
+    scenario: str,
+    as_json: bool,
+) -> int:
+    """Run a deterministic ``PolicyShield`` safety audit probe against a HIYELX project."""
+    config_path = path / "hiyelx.yaml" if path.is_dir() else path
+    try:
+        solver = HIYELXSolver.from_project(config_path)
+    except Exception as error:
+        print(f"error: failed to load kinematics for PolicyShield: {error}", file=sys.stderr)
+        return FAILURE
+
+    scen: PolicyStressScenario = (
+        "limit_clip"
+        if scenario == "limit_clip"
+        else "collision_block"
+        if scenario == "collision_block"
+        else "torque_spike"
+        if scenario == "torque_spike"
+        else "nan_attack"
+        if scenario == "nan_attack"
+        else "nominal"
+    )
+    obs, chunk, world_state = build_policy_shield_probe(solver, scen)
+    shield = PolicyShield(solver, world_state=world_state)
+    evaluation = shield.evaluate(chunk, obs)
+
+    expected_map: dict[PolicyStressScenario, str] = {
+        "nominal": "allow",
+        "limit_clip": "clipped",
+        "collision_block": "safe_stop",
+        "torque_spike": "safe_stop",
+        "nan_attack": "safe_stop",
+    }
+    expected = expected_map[scen]
+    audit_passed = evaluation.verdict == expected
+
+    doc: dict[str, object] = {
+        "schema_version": "1",
+        "robot": solver.chain.robot_name,
+        "scenario": scen,
+        "expected_verdict": expected,
+        "audit_passed": audit_passed,
+        "evaluation": evaluation.to_dict(),
+    }
+    if as_json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        status = "PASS" if audit_passed else "FAIL"
+        print(
+            f"policy_shield_audit={status} scenario={scen} verdict={evaluation.verdict} "
+            f"expected={expected} violations={len(evaluation.violations)} "
+            f"latency_ms={evaluation.latency_ms:.3f}"
+        )
+    return SUCCESS if audit_passed else FAILURE
+
+
+def _dataset_validate(path: Path, *, as_json: bool) -> int:
+    """Validate a LeRobot v2.1 dataset directory with fail-closed exit status."""
+    report = validate_lerobot_dataset(path)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        status = "VALID" if report.valid else "INVALID"
+        print(
+            f"lerobot_dataset={status} version={report.codebase_version or 'unknown'} "
+            f"episodes={report.total_episodes} frames={report.total_frames} "
+            f"errors={len(report.errors)}"
+        )
+        for err in report.errors:
+            print(f"error: {err}", file=sys.stderr)
+    return SUCCESS if report.valid else FAILURE
 
 
 def _deploy_plan(path: Path, *, as_json: bool) -> int:

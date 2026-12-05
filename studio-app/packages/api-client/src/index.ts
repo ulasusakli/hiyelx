@@ -621,6 +621,72 @@ export interface HostMotionPlanRequest {
   }[];
 }
 
+export const policyShieldViolationSchema = z.object({
+  code: z.string(),
+  joint_name: z.string().nullable(),
+  measured: z.number().nullable(),
+  limit: z.number().nullable(),
+  message: z.string(),
+});
+
+export const policyShieldEvaluationSchema = z.object({
+  verdict: z.enum(["allow", "clipped", "safe_stop"]),
+  verdict_code: z.number().int(),
+  passed: z.boolean(),
+  policy_id: z.string(),
+  safe_action_rad: z.array(z.number()).nullable(),
+  safe_chunk_steps: z.number().int(),
+  clipped_joints: z.array(z.string()),
+  violations: z.array(policyShieldViolationSchema),
+  min_clearance_m: z.number(),
+  manipulability: z.number(),
+  peak_torque_ratio: z.number(),
+  latency_ms: z.number(),
+  consecutive_clips: z.number().int(),
+});
+
+export const hostPolicyShieldResponseSchema = z.object({
+  schema_version: z.literal("1"),
+  robot_id: z.string(),
+  scenario: z.string(),
+  joint_names: z.array(z.string()),
+  evaluation: policyShieldEvaluationSchema,
+});
+
+export type PolicyShieldScenario =
+  | "nominal"
+  | "limit_clip"
+  | "collision_block"
+  | "torque_spike"
+  | "nan_attack";
+
+export type PolicyShieldEvaluation = z.infer<typeof policyShieldEvaluationSchema>;
+export type HostPolicyShieldResponse = z.infer<typeof hostPolicyShieldResponseSchema>;
+
+export interface HostPolicyShieldRequest {
+  readonly mode?: "probe" | "evaluate";
+  readonly scenario?: PolicyShieldScenario;
+  readonly robot_yaml?: string;
+  readonly template?: string;
+  readonly current_positions?: readonly number[];
+  readonly current_velocities?: readonly number[];
+  readonly current_torques?: readonly number[];
+  readonly actions_rad?: readonly (readonly number[])[];
+  readonly dt_s?: number;
+  readonly policy_id?: string;
+  readonly max_velocity_scale?: number;
+  readonly max_torque_ratio?: number;
+  readonly min_clearance_m?: number;
+  readonly clip_soft_violations?: boolean;
+  readonly obstacles?: readonly {
+    readonly name: string;
+    readonly shape?: "sphere" | "box";
+    readonly position: readonly [number, number, number];
+    readonly radius_m?: number;
+    readonly size_xyz_m?: readonly [number, number, number];
+  }[];
+}
+
 export interface StudioApiClientOptions {
   readonly origin: string;
   readonly capability: string;
@@ -888,6 +954,75 @@ export class StudioApiClient {
         response.status,
         "invalid_response",
         "Motion plan response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Calls `POST /api/v1/policy/shield` on local Studio Host to evaluate a policy action
+   * chunk or deterministic stress probe through Python ``PolicyShield``.
+   */
+  async evaluatePolicyShield(
+    payload: HostPolicyShieldRequest,
+    signal?: AbortSignal,
+  ): Promise<HostPolicyShieldResponse> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/policy/shield`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach the local HIYELX PolicyShield service.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "PolicyShield returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = hostPolicyShieldResponseSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "PolicyShield response failed strict schema validation.",
       );
     }
     return parsed.data;

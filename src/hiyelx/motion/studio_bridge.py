@@ -246,6 +246,16 @@ def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
     )
 
 
+def chain_from_preset(template: str, robot_id: str) -> KinematicChain:
+    """Build a canonical preset ``KinematicChain`` for Studio RPC bridges."""
+    return _chain_from_preset(template, robot_id)
+
+
+def chain_from_robot_config(config: RobotConfig) -> KinematicChain:
+    """Build a ``KinematicChain`` from a parsed ``RobotConfig`` for Studio RPC bridges."""
+    return _chain_from_robot_config(config)
+
+
 def plan_motion_from_studio_payload(
     payload: Mapping[str, object],
     *,
