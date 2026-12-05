@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from importlib.resources import as_file, files
 from pathlib import Path
+from typing import Literal
 
 import grpc
 
@@ -26,8 +27,21 @@ from hiyelx.config.v3 import (
     load_machine_config_v3,
 )
 from hiyelx.core import ComponentRegistry
+from hiyelx.design import (
+    AssetVisibility,
+    DesignArchetype,
+    DesignPackageError,
+    import_urdf_design,
+    validate_robot_design,
+    write_so101_reference_design,
+)
 from hiyelx.drivers.dynamixel import register_dynamixel_xl430_motor
 from hiyelx.kinematics import HIYELXSolver, JointTarget
+from hiyelx.library import (
+    LibraryAccessContext,
+    LibraryError,
+    LocalFsLibraryProvider,
+)
 from hiyelx.models import ModelRegistry
 from hiyelx.motion import (
     HiyelxMotionService,
@@ -213,6 +227,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if arguments.command == "dataset" and arguments.dataset == "validate":
         return _dataset_validate(arguments.path, as_json=arguments.json)
+    if arguments.command == "design":
+        if arguments.design == "init-so101":
+            return _design_init_so101(
+                arguments.out,
+                visibility=arguments.visibility,
+                workspace_id=arguments.workspace,
+                as_json=arguments.json,
+            )
+        if arguments.design == "import":
+            return _design_import(
+                arguments.source,
+                out_dir=arguments.out,
+                design_id=arguments.id,
+                name=arguments.name,
+                archetype=arguments.archetype,
+                visibility=arguments.visibility,
+                workspace_id=arguments.workspace,
+                overwrite=arguments.overwrite,
+                as_json=arguments.json,
+            )
+        if arguments.design == "check":
+            return _design_check(
+                arguments.path,
+                forge_smoke=arguments.forge_smoke,
+                as_json=arguments.json,
+            )
+        if arguments.design == "list":
+            return _design_list(
+                library_root=arguments.root,
+                workspace_id=arguments.workspace,
+                visibility=arguments.visibility,
+                as_json=arguments.json,
+            )
+        if arguments.design == "publish":
+            return _design_publish(
+                arguments.path,
+                visibility=arguments.visibility,
+                workspace_id=arguments.workspace,
+                library_root=arguments.root,
+                forge_smoke=arguments.forge_smoke,
+                registry_out=arguments.registry_out,
+                as_json=arguments.json,
+            )
     if arguments.command == "deploy":
         if arguments.deploy == "plan":
             return _deploy_plan(arguments.path, as_json=arguments.json)
@@ -547,6 +604,89 @@ def _parser() -> argparse.ArgumentParser:
     )
     ds_val.add_argument("path", type=Path, help="path to LeRobot v2.1 dataset root directory")
     ds_val.add_argument("--json", action="store_true", help="emit machine-readable JSON report")
+
+    design_parser = commands.add_parser(
+        "design",
+        help="import, validate, list, and publish single-source URDF Robot Design packages",
+    )
+    design_sub = design_parser.add_subparsers(dest="design")
+
+    d_so101 = design_sub.add_parser(
+        "init-so101",
+        help="create the canonical SO-101 5-DOF Arm + Gripper design package",
+    )
+    d_so101.add_argument("out", type=Path, help="destination directory for the SO-101 package")
+    d_so101.add_argument(
+        "--visibility", choices=("local", "workspace", "community"), default="local"
+    )
+    d_so101.add_argument("--workspace", default=None, help="owner workspace id when scoped")
+    d_so101.add_argument("--json", action="store_true")
+
+    d_imp = design_sub.add_parser(
+        "import",
+        help="import a CAD URDF file, directory, or .zip archive into a HIYELX Robot Design",
+    )
+    d_imp.add_argument("source", type=Path, help="path to .urdf, folder, or .zip archive")
+    d_imp.add_argument("--out", type=Path, required=True, help="output Robot Design directory")
+    d_imp.add_argument("--id", default=None, help="override design slug id")
+    d_imp.add_argument("--name", default=None, help="override display name")
+    d_imp.add_argument(
+        "--archetype",
+        choices=(
+            "arm",
+            "bimanual",
+            "amr_diff",
+            "amr_skid",
+            "mobile_manipulator",
+            "gimbal",
+            "custom",
+        ),
+        default=None,
+    )
+    d_imp.add_argument(
+        "--visibility", choices=("local", "workspace", "community"), default="local"
+    )
+    d_imp.add_argument("--workspace", default=None, help="owner workspace id when scoped")
+    d_imp.add_argument("--overwrite", action="store_true")
+    d_imp.add_argument("--json", action="store_true")
+
+    d_chk = design_sub.add_parser(
+        "check",
+        help="fail-closed validation of design.yaml, model.urdf, collisions, and optional Forge",
+    )
+    d_chk.add_argument("path", type=Path, help="path to Robot Design package directory")
+    d_chk.add_argument(
+        "--forge-smoke",
+        action="store_true",
+        help="also run a 20-step HIYELX Forge (MuJoCo) stability smoke test",
+    )
+    d_chk.add_argument("--json", action="store_true")
+
+    d_ls = design_sub.add_parser(
+        "list",
+        help="list accessible Robot Designs across local, workspace, and community scopes",
+    )
+    d_ls.add_argument("--root", type=Path, default=None, help="override local library directory")
+    d_ls.add_argument("--workspace", default=None, help="caller workspace id for private scope")
+    d_ls.add_argument("--visibility", choices=("local", "workspace", "community"), default=None)
+    d_ls.add_argument("--json", action="store_true")
+
+    d_pub = design_sub.add_parser(
+        "publish",
+        help="validate and publish a Robot Design into workspace or community scope",
+    )
+    d_pub.add_argument("path", type=Path, help="path to Robot Design package directory")
+    d_pub.add_argument("--visibility", choices=("workspace", "community"), required=True)
+    d_pub.add_argument("--workspace", default=None, help="owner workspace id (for workspace scope)")
+    d_pub.add_argument("--root", type=Path, default=None, help="override local library directory")
+    d_pub.add_argument("--forge-smoke", action="store_true")
+    d_pub.add_argument(
+        "--registry-out",
+        type=Path,
+        default=None,
+        help="optional output path for static community-registry entry JSON",
+    )
+    d_pub.add_argument("--json", action="store_true")
 
     deploy_parser = commands.add_parser(
         "deploy",
@@ -1687,6 +1827,171 @@ def _dataset_validate(path: Path, *, as_json: bool) -> int:
         for err in report.errors:
             print(f"error: {err}", file=sys.stderr)
     return SUCCESS if report.valid else FAILURE
+
+
+def _as_visibility(raw: str) -> AssetVisibility:
+    if raw == "workspace":
+        return "workspace"
+    if raw == "community":
+        return "community"
+    return "local"
+
+
+def _design_init_so101(
+    out_dir: Path,
+    *,
+    visibility: str,
+    workspace_id: str | None,
+    as_json: bool,
+) -> int:
+    try:
+        loaded = write_so101_reference_design(
+            out_dir,
+            visibility=_as_visibility(visibility),
+            owner_workspace_id=workspace_id,
+        )
+    except Exception as error:
+        print(f"error: failed to create SO-101 design: {error}", file=sys.stderr)
+        return FAILURE
+    summary = loaded.to_summary_dict()
+    if as_json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        print(
+            f"design={loaded.manifest.qualified_ref} out={loaded.root_dir} "
+            f"joints={len(loaded.tree.actuated_joints)}"
+        )
+    return SUCCESS
+
+
+def _design_import(
+    source: Path,
+    *,
+    out_dir: Path,
+    design_id: str | None,
+    name: str | None,
+    archetype: str | None,
+    visibility: str,
+    workspace_id: str | None,
+    overwrite: bool,
+    as_json: bool,
+) -> int:
+    arch: DesignArchetype | None = (
+        "arm"
+        if archetype == "arm"
+        else "bimanual"
+        if archetype == "bimanual"
+        else "amr_diff"
+        if archetype == "amr_diff"
+        else "amr_skid"
+        if archetype == "amr_skid"
+        else "mobile_manipulator"
+        if archetype == "mobile_manipulator"
+        else "gimbal"
+        if archetype == "gimbal"
+        else "custom"
+        if archetype == "custom"
+        else None
+    )
+    try:
+        loaded = import_urdf_design(
+            source,
+            out_dir,
+            design_id=design_id,
+            name=name,
+            archetype=arch,
+            visibility=_as_visibility(visibility),
+            owner_workspace_id=workspace_id,
+            overwrite=overwrite,
+        )
+    except (DesignPackageError, ValueError, OSError) as error:
+        print(f"error: failed to import URDF design: {error}", file=sys.stderr)
+        return FAILURE
+    summary = loaded.to_summary_dict()
+    if as_json:
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    else:
+        print(
+            f"imported={loaded.manifest.qualified_ref} links={len(loaded.tree.links)} "
+            f"joints={len(loaded.tree.actuated_joints)} meshes={len(loaded.visual_mesh_files)}"
+        )
+    return SUCCESS
+
+
+def _design_check(path: Path, *, forge_smoke: bool, as_json: bool) -> int:
+    report = validate_robot_design(path, run_forge_smoke=forge_smoke)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        status = "VALID" if report.valid else "INVALID"
+        print(
+            f"design_check={status} ref={report.qualified_ref or 'unknown'} "
+            f"forge_smoke={report.forge_smoke_passed} errors={len(report.errors)}"
+        )
+        for err in report.errors:
+            print(f"error: {err}", file=sys.stderr)
+    return SUCCESS if report.valid else FAILURE
+
+
+def _design_list(
+    *,
+    library_root: Path | None,
+    workspace_id: str | None,
+    visibility: str | None,
+    as_json: bool,
+) -> int:
+    provider = LocalFsLibraryProvider(library_root)
+    ctx = LibraryAccessContext(workspace_id=workspace_id)
+    vis_filter = _as_visibility(visibility) if visibility is not None else None
+    entries = provider.list_entries(ctx, kind="robot_design", visibility=vis_filter)
+    if as_json:
+        print(
+            json.dumps(
+                {"count": len(entries), "entries": [e.to_dict() for e in entries]},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(f"design_count={len(entries)}")
+        for e in entries:
+            print(f"ref={e.ref} archetype={e.archetype_or_category} visibility={e.visibility}")
+    return SUCCESS
+
+
+def _design_publish(
+    path: Path,
+    *,
+    visibility: str,
+    workspace_id: str | None,
+    library_root: Path | None,
+    forge_smoke: bool,
+    registry_out: Path | None,
+    as_json: bool,
+) -> int:
+    provider = LocalFsLibraryProvider(library_root)
+    target_vis: Literal["workspace", "community"] = (
+        "workspace" if visibility == "workspace" else "community"
+    )
+    try:
+        stored, entry_doc = provider.publish_design(
+            path,
+            target_visibility=target_vis,
+            owner_workspace_id=workspace_id,
+            run_forge_smoke=forge_smoke,
+            registry_entry_out=registry_out,
+        )
+    except (LibraryError, DesignPackageError, ValueError, OSError) as error:
+        print(f"error: design publish failed: {error}", file=sys.stderr)
+        return FAILURE
+    if as_json:
+        print(json.dumps(entry_doc, indent=2, sort_keys=True))
+    else:
+        print(
+            f"published={stored.manifest.qualified_ref} sha256={stored.sha256_digest[:12]} "
+            f"dir={stored.root_dir}"
+        )
+    return SUCCESS
 
 
 def _deploy_plan(path: Path, *, as_json: bool) -> int:

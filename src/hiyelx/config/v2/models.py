@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import Annotated, Final, Literal, Self, cast
 
 from pydantic import (
@@ -64,12 +65,21 @@ class RobotMetadata(BaseModel):
     name: str
     version: str = "0.1.0"
     description: str | None = None
+    design_ref: str | None = None
 
     @field_validator("id", "name")
     @classmethod
     def _must_not_be_blank(cls, value: str) -> str:
         if not value.strip():
             msg = "field must not be blank"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("design_ref")
+    @classmethod
+    def _design_ref_not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            msg = "design_ref must not be blank when provided"
             raise ValueError(msg)
         return value
 
@@ -115,6 +125,58 @@ ConfiguredComponentCategory = Annotated[
 ]
 
 
+class ComponentBinding(BaseModel):
+    """Binds a logical HIYELX component to one URDF joint or named mount frame."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        strict=True,
+    )
+
+    joint: str | None = None
+    mount: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_exactly_one_target(self) -> Self:
+        has_joint = self.joint is not None and bool(self.joint.strip())
+        has_mount = self.mount is not None and bool(self.mount.strip())
+        if has_joint == has_mount:
+            msg = "bind_to must specify exactly one non-blank target: 'joint' or 'mount'"
+            raise ValueError(msg)
+        return self
+
+
+class JointCalibration(BaseModel):
+    """Per-physical-instance joint calibration (strictly separated from shared design.yaml)."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        strict=True,
+    )
+
+    zero_offset_rad: float = 0.0
+    direction: Literal[1, -1] = 1
+    trim_rad: float = 0.0
+
+    @field_validator("zero_offset_rad", "trim_rad")
+    @classmethod
+    def _finite_radians(cls, value: float) -> float:
+        if not isfinite(value):
+            msg = "calibration angle must be finite"
+            raise ValueError(msg)
+        return value
+
+    def logical_to_hardware_rad(self, logical_rad: float) -> float:
+        """Convert logical kinematic joint angle into physical hardware angle."""
+        return (logical_rad * float(self.direction)) + self.zero_offset_rad + self.trim_rad
+
+    def hardware_to_logical_rad(self, hardware_rad: float) -> float:
+        """Convert measured physical hardware angle into logical kinematic joint angle."""
+        return (hardware_rad - self.zero_offset_rad - self.trim_rad) * float(self.direction)
+
+
 class ComponentDefinition(BaseModel):
     """Configuration definition for one robotic component."""
 
@@ -131,6 +193,8 @@ class ComponentDefinition(BaseModel):
     driver: str | None = None
     settings: dict[str, object] = Field(default_factory=dict)
     depends_on: ConfiguredComponentDependencies = ()
+    bind_to: ComponentBinding | None = None
+    calibration: JointCalibration | None = None
 
     @field_validator("model")
     @classmethod
