@@ -1,112 +1,87 @@
-# HIYELX Pre-Seed Project Plan (`v0.8` → `v2.0`)
+# HIYELX Project Plan (`v1.0` → `v2.0`)
 
 **Document Owner:** Founder Account (`HIYELX`)  
-**Current Stage:** `v0.8` — Pre-Seed Engineering Baseline  
-**Target Milestone:** `v2.0` — Pre-Seed Platform Complete  
-**Execution Horizon:** 20 Weeks (3 Structured Phases: `v1.0` → `v1.5` → `v2.0`)
+**Current Stage:** **`v1.0` Ready** — Public Local-First RDE + `HIYELX Forge` + `PolicyShield` Core Complete  
+**Next Milestone:** **`v1.5`** — Real Hardware Acceptance & Linux Edge Deployment  
+**Target Platform Milestone:** **`v2.0`** — Pre-Seed Multi-Team Platform & Physical-AI Runtime
 
 ---
 
 ## 1. Executive Charter
 
-HIYELX enters structured **Founder Project Management** from a verified **`v0.8` engineering foundation**. The core architecture — local-first Python Runtime, 6-stage hybrid Motion Planning, URDF SE(3) CAD 3D Studio, Multi-Part `hiyelx.yaml` v3, Templates, and per-machine Working Environment — is built and test-verified.
+HIYELX is a **local-first, simulation-first Robotics Development Environment (RDE) and deterministic runtime** built around one thesis:
 
-This plan governs the disciplined transition from `v0.8` to the **Pre-Seed `v2.0` platform milestone**, ensuring every sprint ships measurable user value while preserving HIYELX's core invariants:
+> **Change the hardware, not the application.**
 
-1. **Local-First Forever:** Robots and `hiyelx-runtime` run 100% offline with zero required cloud or Supabase dependency.
-2. **Change the Hardware, Not the Application:** Vendor code remains behind the HAL; simulation and real hardware preserve API parity.
-3. **Single Authority:** Studio designs, plans, simulates, and observes; Runtime owns execution and hardware locks.
-4. **Honest Engineering Boundaries:** Software `safe_stop()` is a deterministic engineering baseline (not certified ISO 13849 / IEC 61508 safety), and physical acceptance is never inferred from simulation tests.
+With the `v1.0` local-first foundation verified (`971` Python tests, `72` Studio tests, `0` Ruff/Pyright/TypeScript errors, clean zero-bloat wheel install), this plan tracks the exact verified inventory and governs execution through `v1.5` (physical bench hardware) and `v2.0` (opt-in Pre-Seed platform).
 
----
-
-## 2. Project Management Framework (Founder Account Governance)
-
-All work from `v0.8` onward is tracked through **GitHub Milestones, Issues, and Projects**:
-
-| Element | Standard Practice |
-|---|---|
-| **Milestones** | Exactly 3 active milestones: `v1.0` (Weeks 1–4), `v1.5` (Weeks 5–10), `v2.0` (Weeks 11–20). |
-| **Work Items** | Every task maps to a WBS code below (e.g., `P1.2`) using `.github/ISSUE_TEMPLATE/feature_request.yml` or `bug_report.yml`. |
-| **Board Columns** | `Backlog` → `Ready (This Sprint)` → `In Progress` → `Verification Gate` → `Done`. |
-| **Labels** | Area (`area:runtime`, `area:motion`, `area:studio`, `area:hardware`, `area:cloud`, `area:docs`) + Priority (`P0-blocker`, `P1-core`, `P2-polish`). |
-| **Cadence** | 2-week sprints; Friday Founder Checkpoint verifying exit criteria, updating `CHANGELOG.md`, and cutting milestone tags only when CI is 100% green. |
-| **Definition of Done** | Bounded scope + unit/failure-path tests + `ruff`, `pyright`, `pytest`, Studio `typecheck/test/build/build:cloud` green + minimal doc/ADR update if contract changed. |
+### Non-Negotiable Invariants
+1. **Local-First Forever:** `hiyelx` runtime, Motion Service, `HIYELX Forge`, `PolicyShield`, and `history.sqlite3` operate 100% offline with zero required cloud account or control plane.
+2. **HAL & Brand Isolation:** Third-party physics (`mujoco`, `pybullet`) and hardware drivers live strictly behind HAL adapters; core installs remain lightweight.
+3. **Single Execution Authority:** Studio plans, simulates, and observes; Runtime owns hardware locks and `safe_stop()`.
+4. **Honest Engineering Boundaries:** Software `safe_stop()` and `PolicyShield` are deterministic best-effort engineering baselines (not certified ISO 13849 / IEC 61508 safety), and physical acceptance is never inferred from simulation.
 
 ---
 
-## 3. Verified `v0.8` Baseline Inventory
+## 2. Verified `v1.0` Delivery Inventory
 
-| Domain | Verified Capabilities at `v0.8` | Status |
+| Domain | Verified Capabilities | Status |
 |---|---|---|
-| **Core Runtime & HAL** | Resource lifecycle, Motor API, Kahn DAG startup/rollback/shutdown, gRPC boundary (`proto/hiyelx/v1`), RB-1 deadlines, RB-2 `safe_stop()`, private Unix-socket control, SQLite WAL `history.sqlite3` | **Verified** |
-| **Config & SDK** | `robot.yaml` (v2) + Multi-Part `hiyelx.yaml` (v3: Parts, Fragments, Services, Triggers, Jobs, Maintenance Window, `hiyelx-defaults.json`), `hiyelx scaffold motor-driver` & compliance harness | **Verified** |
-| **Kinematics & Motion** | `HIYELXSolver` (SE(3) multi-seed DLS IK + URDF `flange_to_tool0`), 6-stage `HiyelxMotionService` (`FrameTree`, `WorldState`, `BiRRT-Connect`, `CHOMP`, 2-pass **TOPP-RA** 50 Hz, SHA-256 `MotionPlanSnapshot`), 2D Hybrid A* `plan_on_map` | **Verified** |
-| **Studio & 3D CAD Stage** | Clean 3-tier `Workspace → Location (Team) → Machine`, 3-mode right-rail Configure (`Connection · Builder · Code`), Templates & `★` Favorites, Working Environment (`environment/environment.yaml`), Native Z-up URDF SE(3) WebGL2 stage (`RoomEnvironment` PBR + TF frames), 5 Sample Motion Routes, SSE Monitor & Replay | **Verified** |
+| **Core Runtime & HAL** | Resource lifecycle, vendor-neutral `Motor` API, Kahn DAG startup/rollback/shutdown, loopback gRPC (`proto/hiyelx/v1`), RB-1 deadlines, RB-2 ordered `safe_stop()`, private Unix-socket owner, SQLite WAL `history.sqlite3` | **Done** |
+| **Config & Driver SDK** | `robot.yaml` (v2) + Multi-Part `hiyelx.yaml` (v3: Parts, Fragments, Services, Triggers, Jobs, Maintenance Window, `hiyelx-defaults.json`), `hiyelx scaffold motor-driver`, compliance harness, DYNAMIXEL XL430 software driver | **Done** |
+| **Kinematics & 6-Stage Motion** | `HIYELXSolver` (SE(3) 6-DOF DLS IK + URDF `tool0`), `HiyelxMotionService` (`FrameTree`, `WorldState`, `BiRRT-Connect`, `CHOMP`, 50 Hz `TOPP-RA`, SHA-256 `MotionPlanSnapshot`), `RuntimeMotionExecutor`, 2D Hybrid A* `plan_on_map`, Studio HTTP bridge (`POST /api/v1/motion/plan`) | **Done** |
+| **Dual Physics (`Pulse` + `Forge`)** | **`HIYELX Pulse`** (zero-dep 50 Hz kinematic) + **`HIYELX Forge`** (optional 500 Hz MuJoCo behind HAL: 1:1 URDF & conveyor MJCF compiler, Computed Torque / PID+G(q) / Impedance controllers, 6-axis Wrist F/T, `condim="4"` gripper, physical braking metrics, live `POST /api/v1/simulation/forge` RPC) | **Done** |
+| **Robotics CI/CD & Real-to-Sim** | Headless `hiyelx verify` Domain Randomization CI gate (`--plan`, `--seeds`, `--controller`, `--min-pass-rate`, `--export-episodes`, `--lerobot-out`), deterministic synthetic episode generator, Studio `Observe → Replay in Forge` incident reproduction loop | **Done** |
+| **Physical-AI `PolicyShield` & Data** | Fail-closed **`PolicyShield`** (joint/vel/accel/collision/floor/singularity/torque/NaN filter), 50 Hz **`PolicyRunner`** (Pulse, Forge & live `RuntimeManager` parity), **LeRobot `v2.1`** recorder/exporter/validator (`hiyelx policy test`, `hiyelx dataset validate`, `POST /api/v1/policy/shield`, Studio `PolicyShield Gate`) | **Done** |
+| **HIYELX Studio (Web & Desktop)** | Single TS/React codebase (`local` + `cloud` builds), `Workspace → Location (Team) → Machine`, 3-mode `Configure` (`Connection · Builder · Code`), 3-pane 6-DOF `Motion`, simplified 3-tab `Simulate` (`Run · Physics · Faults`), CAD WebGL2 3D stage, 15–30 Hz SSE Monitor, Diagnostics & `history.sqlite3` Replay | **Done** |
 
 ---
 
-## 4. Phased Work Breakdown Structure (WBS)
+## 3. Phased Work Breakdown Structure (WBS)
 
-### Phase 1 — `v1.0` Public Local-First RDE Release (Weeks 1–4)
+### Phase 1 — `v1.0` Public Local-First RDE Release
 
-**Goal:** Deliver a rock-solid, zero-friction open-source local-first Robotics Development Environment ready for external robotics engineers and early Pre-Seed technical demos.
-
-| WBS | Deliverable | Key Scope | Exit Criteria |
+| WBS | Deliverable | Status | Exit Criteria |
 |---|---|---|---|
-| **P1.1** | **Clean Docs, ADRs & GitHub Project Setup** | Minimal `v1.0` docs, ADRs `0001`–`0004`, GitHub Milestones/Labels/Templates, clean `main` commit baseline. | Zero broken doc links; GitHub Project Board live on Founder Account. |
-| **P1.2** | **Server-Side MuJoCo / PyBullet Live Studio Bridge** | Stream real contact forces, joint torques, and collision events from Python `hiyelx.simulation` backends to Studio 3D Simulate over `127.0.0.1` SSE. | Deterministic Pick & Place + torque-fault `safe_stop()` verified on Kinematic, MuJoCo, and PyBullet adapters. |
-| **P1.3** | **3D Studio Ergonomics & Sample Route Polish** | Interactive 3D waypoint gizmo refinements, joint-limit heat indicators, and deterministic CLI-to-Studio `MotionPlanSnapshot` handoff. | External developer executes full 10-minute quickstart end-to-end without assistance. |
-| **P1.4** | **Release Packaging & `v1.0.0` Public Tag** | Clean non-editable wheel matrix (Ubuntu + macOS), Studio desktop/web bundle verification, signed release notes, `v1.0.0` GitHub Release. | 100% green GitHub Actions matrix (`python-linux`, `python-macos`, `studio-app`). |
+| **P1.1** | **Clean Docs, ADRs (`0001–0006`) & Repo Hygiene** | **Done** | Dead Studio files removed (`-5.4k` lines), concise docs/ADRs synced, zero broken links. |
+| **P1.2** | **`HIYELX Forge` Live Rigid-Body Physics & CI (`hiyelx verify`)** | **Done** | 500 Hz MuJoCo behind HAL, 1:1 URDF/conveyor/grasping, Wrist F/T, Computed Torque, 5-seed DR CI & Real-to-Sim verified. |
+| **P1.3** | **3-Pane 6-DOF Motion Studio & Python Bridge** | **Done** | 6-DOF SE(3) RPY IK, Tool (TCP) frame, Ghost preview, Risk/Speed trajectory colors, `POST /api/v1/motion/plan` live bridge. |
+| **P1.4** | **Public Release Packaging & `v1.0.0` Tag** | **Ready to Tag** | 100% green Ubuntu + macOS + clean-wheel + Studio CI on `main`; cut signed `v1.0.0` GitHub Release. |
 
 ---
 
-### Phase 2 — `v1.5` Real Hardware & Field Deployment (Weeks 5–10)
+### Phase 2 — `v1.5` Real Hardware Acceptance & Field Deployment
 
-**Goal:** Prove *"Change the hardware, not the application"* on physical bench hardware and ship practical local deployment workflows.
+**Goal:** Prove *"Change the hardware, not the application"* on energized bench hardware and deliver practical Linux edge deployment.
 
-| WBS | Deliverable | Key Scope | Exit Criteria |
+| WBS | Deliverable | Status | Key Scope & Exit Criteria |
 |---|---|---|---|
-| **P2.1** | **Physical Bench Acceptance (`HCA-HW-1`)** | Opt-in physical acceptance of DYNAMIXEL XL430-W250-T (Protocol 2.0, 57,600 baud) and STM32F4 Nucleo PWM/CAN bridge with recorded sim-to-real parity demo (`examples/sim_to_real/`). | Signed physical bench report showing identical app code running on sim and hardware. |
-| **P2.2** | **Local Field Deployment (`hiyelx deploy`)** | SSH / `systemd` deployment workflow, `hiyelx hardware preflight` port/permission checks, and zero-touch `hiyelx-defaults.json` installation on edge Linux (Raspberry Pi / Jetson / x86 IPC). | Automated install and verified `safe_stop()` rollback on a target Linux edge node. |
-| **P2.3** | **Shareable Motion Routes & Cell Dynamics** | Save/export custom `routes/*.yaml`, replay directly via `hiyelx motion execute`, multi-conveyor synchronization, and grasp slip detection in Working Environment. | Custom route created in Studio executes deterministically via CLI with SHA-256 verification. |
-| **P2.4** | **Reference Sensor HAL Drivers** | Minimal vendor-neutral HAL contracts & reference drivers for USB Camera (frame streaming) and Serial IMU (orientation/accel) with software-only compliance tests. | Compliance harness passes for Motor, IMU, and Camera drivers without core hacks. |
+| **P2.1** | **Physical Bench Acceptance (`HCA-HW-1`)** | **Next (Hardware Needed)** | Opt-in bench run (`-m hardware`) of DYNAMIXEL XL430-W250-T (Protocol 2.0) and STM32F4 PWM/CAN bridge with recorded sim-to-real parity demo (`examples/sim_to_real/`). |
+| **P2.2** | **Edge Deployment (`hiyelx deploy`)** | **Partial (30%)** | Extend `deploy plan` / `provision-defaults` with real SSH + `systemd` installation, `hiyelx hardware preflight` checks, and verified `safe_stop()` rollback on Linux edge nodes (Raspberry Pi / Jetson / IPC). |
+| **P2.3** | **Shareable Motion Routes & Cell Dynamics** | **Partial (65%)** | Export/replay reusable `routes/*.yaml` bundles via `hiyelx motion execute`, multi-conveyor sync, and grasp slip telemetry alerts. |
+| **P2.4** | **Reference Sensor HAL Drivers** | **Planned** | Vendor-neutral HAL contracts and reference drivers for USB Camera (frame stream) and Serial IMU (orientation/accel) with software-only compliance tests. |
 
 ---
 
-### Phase 3 — `v2.0` Pre-Seed Platform & Opt-In Cloud Control Plane (Weeks 11–20)
+### Phase 3 — `v2.0` Pre-Seed Platform & Opt-In Cloud Control Plane
 
-**Goal:** Reach the **Pre-Seed `v2.0` commercial platform milestone** — unlocking multi-user teams, opt-in cloud fleet management, community ecosystem publishing, and Physical-AI policy execution while preserving 100% offline robot continuity.
+**Goal:** Deliver multi-user teams, opt-in cloud fleet management, community ecosystem publishing, and production Physical-AI inference while keeping 100% offline robot continuity.
 
-| WBS | Deliverable | Key Scope | Exit Criteria |
+| WBS | Deliverable | Status | Key Scope & Exit Criteria |
 |---|---|---|---|
-| **P3.1** | **Real Auth (`auth.hiyelx.com`) & Team RBAC** | Production OIDC PKCE (Google + Email/Password + SSO), scoped Personal API Keys, multi-user invites lifting the `1/1` Pre-Seed cap, and Location (= Team) RBAC enforcement (`workspace_owner`, `robotics_engineer`, `fleet_operator`, `machine_token`). | Automated RBAC isolation test proves users cannot view or command machines outside assigned Locations. |
-| **P3.2** | **Opt-In Cloud Fleet Relay & Canary Rollout** | mTLS gRPC / WebRTC relay between `app.hiyelx.com` and `hiyelx-agent`, staged canary `hiyelx.yaml` v3 rollouts gated by Maintenance Window & Pre-Flight checks, automatic rollback to last `stable` fragment if `safe_stop()` triggers. | Network-disconnect soak test proves robots run indefinitely offline and reconcile cleanly on reconnect. |
-| **P3.3** | **Verified Community Template & Driver Registry** | `hiyelx registry publish` CLI for Robot Templates (`tpl-*`), Environment Templates (`env-tpl-*`), and HAL drivers; automated CI validation (schema + DAG + sim smoke); cloud-synced `★` Favorites & team-private templates. | ≥ 15 verified Official + Community templates published with automated compatibility checks. |
-| **P3.4** | **Physical-AI Policy Runtime + Safety Shield** | Local ONNX / TensorRT policy runner consuming 50 Hz `hiyelx.robotics_ai.episode.v1` trained models (VLA / Diffusion / ACT) behind a mandatory deterministic kinematics/collision/torque Safety Shield before actuator dispatch. | Policy action chunks violating torque or clearance limits are deterministically clipped or stopped (`safe_stop()`). |
-| **P3.5** | **Selective Rust / C++ Real-Time Bridge** | Isolated native bridge behind HAL for 500 Hz–1 kHz deterministic EtherCAT / CANopen servo loops, keeping high-level orchestration in Python. | Loop-jitter benchmark (< 200 µs p99 on Linux RT-PREEMPT) verified without changing application SDK. |
+| **P3.1** | **Production Auth (`auth.hiyelx.com`) & Team RBAC** | **Partial (UI Ready)** | OIDC PKCE (Google + Email + SSO), scoped API keys, multi-user invites, and strict Location (= Team) RBAC isolation tests. |
+| **P3.2** | **Opt-In Cloud Fleet Relay & Canary Rollout** | **Planned** | mTLS gRPC / WebRTC relay between `app.hiyelx.com` and `hiyelx-agent`, staged canary `hiyelx.yaml` v3 rollouts gated by Maintenance Window, auto-rollback on `safe_stop()`, verified network-cut offline soak test. |
+| **P3.3** | **Verified Community Template & Driver Registry** | **Partial (Local Ready)** | `hiyelx registry publish` CLI for Robot/Environment templates (`tpl-*`, `env-tpl-*`) and HAL drivers with automated schema + DAG + Forge CI smoke validation. |
+| **P3.4** | **Physical-AI Policy Runtime + `PolicyShield` + LeRobot `v2.1`** | **85% Done (Core Shipped)** | Core `PolicyShield`, 50 Hz `PolicyRunner`, LeRobot `v2.1` pipeline, CLI & Studio Gate are shipped. Remaining 15%: optional **`OnnxPolicyAdapter` (`hiyelx[onnx]`)** executing a real local `.onnx` ACT/Diffusion policy behind `PolicyShield`. |
+| **P3.5** | **Selective Rust / C++ Real-Time Bridge** | **Planned** | Isolated native bridge behind HAL for 500 Hz–1 kHz EtherCAT / CANopen servo loops (`< 200 µs` p99 jitter on Linux RT-PREEMPT) with unchanged Python app SDK. |
 
 ---
 
-## 5. Pre-Seed KPIs & Readiness Targets (`v2.0` Gate)
+## 4. Quality & Governance Discipline
 
-| Category | Target Metric |
-|---|---|
-| **Developer Onboarding** | Clean clone → validated 6-DOF simulation & 3D Studio in **< 10 minutes**. |
-| **Kinematics & Planning** | 6-DOF SE(3) IK solve **< 5 ms**; 50 Hz TOPP-RA trajectory planning with 100% deterministic SHA-256 verification. |
-| **Reliability & CI** | **0** Ruff/Pyright/TypeScript errors; **100%** green Ubuntu + macOS + clean-wheel CI on every commit to `main`. |
-| **Offline Resilience** | **100%** runtime & motion functionality with network completely disconnected. |
-| **Hardware Parity** | **≥ 2** physically verified actuator/controller platforms (`XL430`, `STM32/CAN`) executing unchanged simulation app code. |
-| **Ecosystem Readiness** | **≥ 15** verified Robot & Working Environment templates with Publisher READMEs and automated smoke validation. |
-
----
-
-## 6. Risk Register & Mitigation
-
-| Risk | Likelihood | Impact | Mitigation |
-|---|---|---|---|
-| **Scope Creep Before `v1.0` Release** | High | High | Freeze `v1.0` strictly to `P1.1–P1.4`; defer cloud auth and hardware drivers to `v1.5`/`v2.0` milestones. |
-| **Cloud Complexity Eroding Local-First Core** | Medium | Critical | Enforce ADR 0002 & ADR 0004: cloud relay lives strictly in opt-in `hiyelx-agent` / `VITE_HIYELX_MODE=cloud`, never inside core `hiyelx.runtime`. |
-| **Python / TypeScript Kinematic Drift** | Medium | High | Keep paired unit tests (`test_kinematics_solver.py` + `kinematics-engine.test.ts`) enforcing identical `tool0`, axes, and IK metrics on every PR. |
-| **Physics Dependency Bloat (MuJoCo/Pinocchio)** | Medium | Medium | Keep heavy native solvers strictly behind optional extras (`hiyelx[mujoco]`, `hiyelx[pybullet]`, `hiyelx[kinematics]`) with zero-dep pure-Python defaults. |
-| **Unverified Hardware Safety Assumptions** | Low | Critical | Keep `-m hardware` explicit opt-in consent gates, independent physical power-cutoff instructions, and honest safety disclaimers in `SECURITY.md` and `PRESEED.md`. |
+- **Branch & Milestone Cadence:** Track work against `v1.0`, `v1.5`, and `v2.0` milestones using `.github/ISSUE_TEMPLATE/` and labels (`area:*`, `P0-blocker` / `P1-core` / `P2-polish`).
+- **Mandatory Definition of Done:** Bounded scope + happy/failure-path tests + `ruff` (0), `pyright` (0), `pytest` (green), `verify_clean_install.py` (green), Studio `typecheck/test/build/build:cloud` (green).
+- **Risk Mitigations:**
+  - *Dependency bloat:* Keep `mujoco`, `pybullet`, `pinocchio`, `onnxruntime`, `pyarrow` strictly optional extras; enforce via `verify_clean_install.py`.
+  - *Cloud creep:* Enforce ADR `0002` & `0004` — cloud relay stays strictly opt-in outside `hiyelx.runtime`.
+  - *Unverified hardware claims:* Enforce `-m hardware` explicit consent gates and honest safety disclaimers in [SECURITY.md](../SECURITY.md) and [PRESEED.md](../PRESEED.md).

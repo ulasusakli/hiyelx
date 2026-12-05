@@ -40,6 +40,8 @@ jobs:
           trap 'rm -rf "$tmp_dir"' EXIT
           uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
           uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
+          uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario nominal --json
+          uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario collision_block --json
 
       - name: Clean installed wheel verification
         run: uv run python scripts/verify_clean_install.py
@@ -70,9 +72,12 @@ jobs:
           tests/unit/kinematics/test_kinematics_solver.py
           tests/unit/motion/test_motion_planner.py
           tests/unit/motion/test_motion_service_pipeline.py
+          tests/unit/motion/test_motion_studio_bridge.py
+          tests/unit/policy/test_policy_shield_and_lerobot.py
           tests/unit/test_config_v3_and_deploy.py
           tests/unit/simulation/test_preview.py
           tests/unit/simulation/test_simulation_backends.py
+          tests/unit/simulation/test_forge_ci_and_dataset.py
           tests/unit/runtime/test_history.py
           tests/unit/runtime/test_control.py
           tests/unit/runtime/test_session_discovery.py
@@ -99,6 +104,8 @@ jobs:
           trap 'rm -rf "$tmp_dir"' EXIT
           uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
           uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
+          uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario nominal --json
+          uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario collision_block --json
 
       - name: Clean installed wheel verification
         run: uv run python scripts/verify_clean_install.py

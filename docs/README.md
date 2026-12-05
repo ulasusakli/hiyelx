@@ -1,18 +1,18 @@
 # HIYELX Documentation
 
-Clean, minimal documentation for the **HIYELX v1.0 architecture** and the **Pre-Seed (`v0.8` → `v2.0`) delivery plan**.
+Authoritative, minimal documentation for **HIYELX `v1.0`** and the **`v1.0` → `v2.0`** delivery plan.
 
 ## Start Here
 
-- [**Quickstart (10 Minutes)**](quickstart.md) — Install, scaffold a 6-DOF simulated robot, plan a 50 Hz trajectory, inject a fault, and open HIYELX Studio.
-- [**Project Plan (`v0.8` → `v2.0`)**](PROJECT_PLAN.md) — Founder project management framework, phase breakdown, WBS, exit gates, KPIs, and risk register.
-- [**Roadmap (`v0.8` → `v2.0`)**](ROADMAP.md) — Milestone overview from the current `v0.8` baseline through `v1.0`, `v1.5`, and Pre-Seed `v2.0`.
+- [**Quickstart (10 Minutes)**](quickstart.md) — Install, scaffold a 6-DOF robot, audit `PolicyShield`, run headless Forge CI + LeRobot `v2.1` export, and open HIYELX Studio.
+- [**Project Plan (`v1.0` → `v2.0`)**](PROJECT_PLAN.md) — Verified `v1.0` inventory, WBS (`v1.0` / `v1.5` / `v2.0`), exit gates, and risk register.
+- [**Roadmap (`v1.0` → `v2.0`)**](ROADMAP.md) — High-level milestone overview and invariants.
 
 ## Architecture (`v1.0` Contract)
 
-- [**System Architecture**](architecture/system-architecture.md) — Runtime core, Kahn DAG lifecycle, HAL, Config v2/v3, gRPC boundary, `history.sqlite3`, and `127.0.0.1` security contract.
-- [**Motion Planning & 3D Simulation**](architecture/motion-and-simulation.md) — `HIYELXSolver` (SE(3) + `tool0`), 6-stage `HiyelxMotionService` (TOPP-RA / BiRRT-Connect / CHOMP), CAD-grade URDF WebGL2 stage, physics backends, and fault injection.
-- [**Studio & Workspace Architecture**](architecture/studio-and-workspace.md) — `Workspace → Location (Team) → Machine` model, 3-mode right-rail Configure, Official/Community Templates & Favorites, and per-machine Working Environment.
+- [**System Architecture**](architecture/system-architecture.md) — Core runtime, Kahn DAG, HAL, Config v2/v3, `PolicyShield` + LeRobot `v2.1`, gRPC, `history.sqlite3`, and `127.0.0.1` security contract.
+- [**Motion, HIYELX Forge & Simulation**](architecture/motion-and-simulation.md) — `HIYELXSolver` (SE(3) + `tool0`), 6-stage `HiyelxMotionService`, `HIYELX Pulse` vs. `HIYELX Forge` (500 Hz MuJoCo), `hiyelx verify` CI/CD, and Real-to-Sim.
+- [**Studio & Workspace Architecture**](architecture/studio-and-workspace.md) — `Workspace → Location (Team) → Machine` hierarchy, 3-mode `Configure`, 3-pane `Motion`, 3-tab `Simulate`, and `studio-app/` package map.
 
 ## Architecture Decision Records (ADRs)
 
@@ -21,6 +21,8 @@ Clean, minimal documentation for the **HIYELX v1.0 architecture** and the **Pre-
   - [`0002` — Local-First Studio & Loopback Security Boundary](decisions/0002-studio-local-first-and-security-boundary.md)
   - [`0003` — Branded Kinematics, 6-Stage Motion & URDF SE(3) 3D Stage](decisions/0003-kinematics-motion-and-3d-simulation.md)
   - [`0004` — 3-Tier Workspace Hierarchy & Multi-Part Config v3](decisions/0004-workspace-hierarchy-and-config-v3.md)
+  - [`0005` — HIYELX Forge — Local-First Rigid-Body Physics Behind HAL](decisions/0005-hiyelx-forge-mujoco-physics.md)
+  - [`0006` — Fail-Closed `PolicyShield` & Zero-Dependency LeRobot `v2.1` Pipeline](decisions/0006-policy-shield-and-lerobot-pipeline.md)
 
 ## Development & Hardware
 

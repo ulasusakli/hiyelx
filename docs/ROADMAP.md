@@ -1,32 +1,30 @@
-# HIYELX Roadmap (`v0.8` → `v2.0` Pre-Seed)
+# HIYELX Roadmap (`v1.0` → `v2.0`)
 
 **North Star:** *Change the hardware, not the application.*  
-**Current Stage:** **`v0.8` (Pre-Seed Engineering Baseline)** — entering structured Founder Account Project Management.
+**Current Stage:** **`v1.0` Ready** — Local-First RDE, `HIYELX Forge` (MuJoCo), Robotics CI/CD & `PolicyShield` Core Complete.
 
 ```mermaid
 flowchart LR
-    V08["v0.8 · CURRENT\nPre-Seed Baseline\nLocal-First Runtime\n6-Stage Motion\nCAD 3D Studio"] --> V10["v1.0 · Weeks 1–4\nPublic Local-First RDE\nLive MuJoCo/PyBullet\nClean Docs & Release"]
-    V10 --> V15["v1.5 · Weeks 5–10\nReal Hardware & Deploy\nXL430 + STM32/CAN\nhiyelx deploy SSH"]
-    V15 --> V20["v2.0 · Weeks 11–20\nPre-Seed Platform\nCloud Console & RBAC\nRegistry & Physical-AI"]
+    V10["v1.0 · CURRENT (READY)\nLocal-First RDE\nHIYELX Forge (500 Hz MuJoCo)\n6-DOF Motion & Real-to-Sim\nPolicyShield + LeRobot v2.1"] --> V15["v1.5 · NEXT\nReal Hardware & Edge Deploy\nXL430 + STM32/CAN Bench\nhiyelx deploy SSH/systemd\nUSB Camera & IMU HAL"]
+    V15 --> V20["v2.0 · TARGET PLATFORM\nONNX/TRT Policy Adapter\nCloud Auth & Team RBAC\nOpt-In mTLS Fleet Relay\nRegistry & Rust/C++ RT"]
 ```
 
 ---
 
 ## Milestone Matrix
 
-| Milestone | Target Window | Core Deliverables | Exit Gate |
+| Milestone | Status | Core Deliverables | Exit Gate |
 |---|---|---|---|
-| **`v0.8` — Engineering Baseline** *(Current)* | Completed | Local-first Core Runtime, Kahn DAG, gRPC, `history.sqlite3` Replay, External Driver SDK, Config v2/v3, 6-stage Motion (`TOPP-RA`, `BiRRT-Connect`, `CHOMP`), URDF `tool0` + CAD WebGL2 3D Studio, 3-tier `Workspace → Location (Team) → Machine`, Official/Community Templates & Working Environment. | `949` Python tests + `64` Studio tests + strict `ruff`/`pyright`/`tsc` green. |
-| **`v1.0` — Public Local-First RDE** *(Next)* | Weeks 1–4 | Minimal v1.0 documentation & ADRs, Founder GitHub Project Board, server-side MuJoCo/PyBullet live Studio telemetry stream (contact force & torque), hardened wheel + desktop/web release artifacts, `v1.0.0` GitHub Release. | Zero-friction 10-minute external quickstart + 100% green Ubuntu & macOS CI. |
-| **`v1.5` — Hardware & Field Deployment** | Weeks 5–10 | Opt-in physical bench acceptance (`HCA-HW-1`: DYNAMIXEL XL430-W250-T + STM32F4/CAN), `hiyelx deploy` SSH/`systemd` provisioning, shareable `routes/*.yaml` motion packages, reference USB Camera & Serial IMU HAL drivers. | Identical application code verified on simulation and real bench hardware. |
-| **`v2.0` — Pre-Seed Platform Milestone** | Weeks 11–20 | Real `auth.hiyelx.com` (OIDC/PKCE) + `app.hiyelx.com` multi-user Location (Team) RBAC, opt-in mTLS Fleet Relay & Canary Rollout (with auto-rollback on `safe_stop()`), verified Community Template/Driver Registry (`hiyelx registry publish`), Physical-AI Policy Runtime (ONNX/TensorRT + Safety Shield), selective Rust/C++ RT bridge (`500 Hz–1 kHz`). | Offline robot continuity proven under network cut + multi-team RBAC & canary audit. |
+| **`v1.0` — Public Local-First RDE** | **Ready** | Deterministic Runtime (Kahn DAG, gRPC, `history.sqlite3`), Config v2/v3, External Driver SDK, 6-stage `HiyelxMotionService` (TOPP-RA / BiRRT-Connect / CHOMP), **`HIYELX Forge`** 500 Hz MuJoCo behind HAL, `hiyelx verify` DR CI/CD, Real-to-Sim (`Observe → Forge`), **`PolicyShield` + `PolicyRunner` + LeRobot `v2.1`**, CAD WebGL2 3D Studio. | `971` Python + `72` Studio tests, `0` lint/type errors, clean wheel verified, Ubuntu & macOS CI green. |
+| **`v1.5` — Hardware & Edge Deployment** | **Next** | Opt-in physical bench acceptance (`HCA-HW-1`: DYNAMIXEL XL430-W250-T + STM32F4/CAN), real SSH/`systemd` `hiyelx deploy` on Linux edge targets, shareable `routes/*.yaml`, reference USB Camera & Serial IMU HAL drivers. | Identical application code verified on simulation and physical bench hardware. |
+| **`v2.0` — Pre-Seed Platform** | **Target** | Optional `OnnxPolicyAdapter` (`hiyelx[onnx]`), production `auth.hiyelx.com` (OIDC/PKCE) + multi-user Location (Team) RBAC, opt-in mTLS Fleet Relay & Canary Rollout, verified Community Template/Driver Registry (`hiyelx registry publish`), selective Rust/C++ RT bridge (`500 Hz–1 kHz`). | Offline robot continuity proven under network cut + multi-team RBAC & canary audit. |
 
 ---
 
-## Non-Negotiable Invariants Across All Releases
+## Non-Negotiable Invariants
 
-1. **Local-First Forever:** `v2.0` cloud capabilities are strictly opt-in; the local robot runtime never requires internet or cloud services to operate.
-2. **HAL Isolation & HIYELX Robotics Identity:** Third-party hardware SDKs stay behind HAL; Studio simulation twins always render under **HIYELX Robotics** branding.
-3. **Honest Safety & Hardware Claims:** Software `safe_stop()` is a deterministic engineering baseline, never certified functional safety; physical acceptance is always separately evidenced.
+1. **Local-First Forever:** Cloud capabilities remain strictly opt-in; the local robot runtime never requires internet or an external control plane.
+2. **HAL & Brand Isolation:** Third-party physics, ML, and hardware SDKs stay behind HAL; Studio digital twins render under **HIYELX Robotics** branding.
+3. **Honest Safety & Hardware Claims:** Software `safe_stop()` and `PolicyShield` are deterministic engineering baselines (not certified ISO 13849 / IEC 61508 safety); physical acceptance always requires explicit bench evidence.
 
-For detailed Work Breakdown Structure (WBS), sprint governance, KPIs, and risk management, see [`docs/PROJECT_PLAN.md`](PROJECT_PLAN.md).
+For detailed WBS, KPIs, and risk register, see [`docs/PROJECT_PLAN.md`](PROJECT_PLAN.md).
