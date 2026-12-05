@@ -448,6 +448,8 @@ export type ForgeCommandPayload =
       readonly floor_friction?: number;
       readonly sensor_noise_enabled?: boolean;
       readonly allow_kinematic_fallback?: boolean;
+      readonly design_ref?: string;
+      readonly workspace_id?: string;
     }
   | {
       readonly action: "step";
@@ -686,6 +688,105 @@ export interface HostPolicyShieldRequest {
     readonly size_xyz_m?: readonly [number, number, number];
   }[];
 }
+
+export const libraryVisibilitySchema = z.enum(["local", "workspace", "community"]);
+export type LibraryVisibility = z.infer<typeof libraryVisibilitySchema>;
+
+export const libraryDesignSummarySchema = z.object({
+  ref: z.string().min(1),
+  id: z.string().min(1),
+  name: z.string().min(1),
+  version: z.string().min(1),
+  archetype: z.string().min(1),
+  visibility: libraryVisibilitySchema,
+  owner_workspace_id: z.string().nullable(),
+  author: z.string(),
+  license: z.string(),
+  sha256: z.string(),
+  verified: z.boolean().optional(),
+  source_provider: z.string().optional(),
+  description: z.string().optional(),
+});
+
+export const libraryDesignVisualSchema = z.object({
+  kind: z.enum(["box", "cylinder", "sphere", "mesh"]),
+  origin_xyz: z.tuple([z.number(), z.number(), z.number()]),
+  origin_rpy: z.tuple([z.number(), z.number(), z.number()]),
+  size_xyz: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  radius_m: z.number().optional(),
+  length_m: z.number().optional(),
+  mesh_filename: z.string().nullable().optional(),
+  mesh_scale: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  mesh_url: z.string().optional(),
+  mesh_format: z.enum(["stl", "glb", "gltf", "obj"]).optional(),
+});
+
+export const libraryDesignLinkSchema = z.object({
+  name: z.string().min(1),
+  visuals: z.array(libraryDesignVisualSchema),
+  has_collision_override: z.boolean(),
+  mass_kg: z.number().nullable(),
+});
+
+export const libraryDesignJointSchema = z.object({
+  name: z.string().min(1),
+  joint_type: z.enum(["revolute", "continuous", "prismatic", "fixed"]),
+  parent_link: z.string().min(1),
+  child_link: z.string().min(1),
+  origin_xyz: z.tuple([z.number(), z.number(), z.number()]),
+  origin_rpy: z.tuple([z.number(), z.number(), z.number()]),
+  axis_xyz: z.tuple([z.number(), z.number(), z.number()]),
+  lower: z.number(),
+  upper: z.number(),
+  max_velocity: z.number(),
+  max_effort: z.number(),
+});
+
+export const libraryDesignMountSchema = z.object({
+  name: z.string().min(1),
+  parent_link: z.string().min(1),
+  origin_xyz: z.tuple([z.number(), z.number(), z.number()]),
+  origin_rpy: z.tuple([z.number(), z.number(), z.number()]),
+  accepted_categories: z.array(z.string()),
+});
+
+export const libraryDesignDetailSchema = libraryDesignSummarySchema.extend({
+  root_link: z.string().min(1),
+  floating_base: z.boolean(),
+  mesh_url_prefix: z.string(),
+  kinematic_groups: z.record(
+    z.string(),
+    z.object({
+      joints: z.array(z.string()),
+      end_effector_link: z.string().nullable(),
+      role: z.string(),
+    }),
+  ),
+  mounts: z.array(libraryDesignMountSchema),
+  links: z.array(libraryDesignLinkSchema),
+  joints: z.array(libraryDesignJointSchema),
+  default_bindings: z.record(z.string(), z.string()),
+});
+
+export const libraryDesignListResponseSchema = z.object({
+  schema_version: z.literal("1"),
+  action: z.literal("list"),
+  workspace_id: z.string().nullable(),
+  count: z.number().int().nonnegative(),
+  designs: z.array(libraryDesignSummarySchema),
+});
+
+export const libraryDesignDetailResponseSchema = z.object({
+  schema_version: z.literal("1"),
+  action: z.enum(["detail", "init_so101"]),
+  design: libraryDesignDetailSchema,
+});
+
+export type LibraryDesignSummary = z.infer<typeof libraryDesignSummarySchema>;
+export type LibraryDesignDetail = z.infer<typeof libraryDesignDetailSchema>;
+export type LibraryDesignMount = z.infer<typeof libraryDesignMountSchema>;
+export type LibraryDesignListResponse = z.infer<typeof libraryDesignListResponseSchema>;
+export type LibraryDesignDetailResponse = z.infer<typeof libraryDesignDetailResponseSchema>;
 
 export interface StudioApiClientOptions {
   readonly origin: string;
@@ -1023,6 +1124,159 @@ export class StudioApiClient {
         response.status,
         "invalid_response",
         "PolicyShield response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Lists accessible Robot Designs from local StudioHost (`/api/v1/library/designs`).
+   */
+  async listLibraryDesigns(
+    options: {
+      readonly workspace_id?: string;
+      readonly visibility?: LibraryVisibility;
+      readonly archetype?: string;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignListResponse> {
+    return this.postLibraryDesigns(
+      { action: "list", ...options },
+      libraryDesignListResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Loads full URDF tree, visual mesh URLs, and named mounts for one Robot Design.
+   */
+  async getLibraryDesignDetail(
+    ref: string,
+    workspaceId?: string,
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignDetailResponse> {
+    return this.postLibraryDesigns(
+      { action: "detail", ref, ...(workspaceId ? { workspace_id: workspaceId } : {}) },
+      libraryDesignDetailResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Installs or refreshes the canonical SO-101 reference design in the local library.
+   */
+  async initSo101Design(
+    options: {
+      readonly visibility?: LibraryVisibility;
+      readonly workspace_id?: string;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignDetailResponse> {
+    return this.postLibraryDesigns(
+      { action: "init_so101", ...options },
+      libraryDesignDetailResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Fetches binary visual CAD mesh bytes (`.stl`/`.glb`/`.gltf`) from capability-protected
+   * `StudioHost` `/api/v1/library/mesh/...` without putting credentials in URLs.
+   */
+  async fetchLibraryMeshBuffer(meshPath: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+    if (!meshPath.startsWith("/api/v1/library/mesh/") || meshPath.includes("..")) {
+      throw new StudioApiError(400, "invalid_request", "Invalid library mesh path.");
+    }
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}${meshPath}`, {
+        method: "GET",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not fetch 3D visual mesh from local Studio Host.",
+      );
+    }
+    if (!response.ok) {
+      throw new StudioApiError(
+        response.status,
+        response.status === 404 ? "not_found" : "request_rejected",
+        `Studio Host returned HTTP ${response.status} while loading visual mesh.`,
+      );
+    }
+    return response.arrayBuffer();
+  }
+
+  private async postLibraryDesigns<T>(
+    payload: Readonly<Record<string, unknown>>,
+    schema: z.ZodType<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/library/designs`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach the local HIYELX Design Library service.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Design Library returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = schema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Design Library response failed strict schema validation.",
       );
     }
     return parsed.data;

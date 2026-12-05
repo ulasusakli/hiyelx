@@ -13,10 +13,13 @@ from dataclasses import dataclass
 from math import cos, hypot, isfinite, sin, sqrt
 from random import Random
 from time import perf_counter
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from hiyelx.config.v2.models import RobotConfig
 from hiyelx.kinematics.urdf import KinematicChain
+
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
 from hiyelx.simulation.backend import (
     ControllerConfig,
     DynamicBodySpec,
@@ -81,6 +84,7 @@ class HIYELXForgeBackend(SimulationBackend):
         config: RobotConfig,
         *,
         kinematic_chain: KinematicChain | None = None,
+        design: LoadedRobotDesign | None = None,
         obstacles: tuple[SceneObstacle, ...] = (),
         conveyors: tuple[SceneConveyor, ...] = (),
         dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -99,6 +103,7 @@ class HIYELXForgeBackend(SimulationBackend):
         self._np: Any = importlib.import_module("numpy")
         self._config = config
         self._kinematic_chain = kinematic_chain
+        self._design = design
         self._controller = controller or ControllerConfig()
         self._substep_dt = substep_dt
         self._gravity_xyz = gravity_xyz
@@ -136,6 +141,7 @@ class HIYELXForgeBackend(SimulationBackend):
         self._conveyor_geom_map: dict[int, SceneConveyor] = {}
         self._dynamic_body_ids: set[int] = set()
         self._sensor_adr_dim: dict[str, tuple[int, int]] = {}
+        self._mount_site_ids: dict[str, int] = {}
         self._ee_site_id: int = -1
 
         self._rebuild_model()
@@ -158,6 +164,16 @@ class HIYELXForgeBackend(SimulationBackend):
         return self._scene.urdf_parity_active
 
     @property
+    def design_ref(self) -> str | None:
+        """Return the compiled ``RobotDesign`` reference when built from a design package."""
+        return self._scene.design_ref
+
+    @property
+    def mount_names(self) -> tuple[str, ...]:
+        """Return named HIYELX mount sites compiled into this physics scene."""
+        return tuple(self._mount_site_ids.keys())
+
+    @property
     def controller_config(self) -> ControllerConfig:
         return self._controller
 
@@ -166,6 +182,14 @@ class HIYELXForgeBackend(SimulationBackend):
         if self._ee_site_id < 0:
             return (0.0, 0.0, 0.0)
         pos = self._data.site_xpos[self._ee_site_id]
+        return (float(pos[0]), float(pos[1]), float(pos[2]))
+
+    def mount_position_xyz(self, mount_name: str) -> tuple[float, float, float]:
+        """Return exact world-frame (x, y, z) of a named ``RobotDesign`` mount site."""
+        sid = self._mount_site_ids.get(mount_name)
+        if sid is None or sid < 0:
+            raise KeyError(f"unknown mount site {mount_name!r}")
+        pos = self._data.site_xpos[sid]
         return (float(pos[0]), float(pos[1]), float(pos[2]))
 
     def set_controller(self, controller: ControllerConfig) -> None:
@@ -254,6 +278,7 @@ class HIYELXForgeBackend(SimulationBackend):
         self._scene = compile_robot_to_mjcf(
             self._config,
             kinematic_chain=self._kinematic_chain,
+            design=self._design,
             obstacles=tuple(self._obstacles.values()),
             conveyors=tuple(self._conveyors.values()),
             dynamic_bodies=tuple(self._dynamic_bodies.values()),
@@ -262,7 +287,13 @@ class HIYELXForgeBackend(SimulationBackend):
             floor_friction=self._floor_friction,
             joint_damping_scale=self._joint_damping_scale,
         )
-        self._model = mj.MjModel.from_xml_string(self._scene.xml)
+        if self._scene.mesh_assets:
+            self._model = mj.MjModel.from_xml_string(
+                self._scene.xml,
+                assets=dict(self._scene.mesh_assets),
+            )
+        else:
+            self._model = mj.MjModel.from_xml_string(self._scene.xml)
         self._data = mj.MjData(self._model)
 
         self._joints.clear()
@@ -332,6 +363,11 @@ class HIYELXForgeBackend(SimulationBackend):
         self._ee_site_id = int(
             mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_SITE, self._scene.ee_site_name)
         )
+        self._mount_site_ids.clear()
+        for mount_name, mj_site_name in self._scene.mount_site_names:
+            msid = int(mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_SITE, mj_site_name))
+            if msid >= 0:
+                self._mount_site_ids[mount_name] = msid
         self._apply_initial_joint_pose()
         self._refresh_obstacle_clearance()
 

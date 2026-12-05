@@ -6,11 +6,22 @@ import importlib.util
 from collections import OrderedDict
 from collections.abc import Mapping
 from math import isfinite
-from typing import cast
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 from hiyelx import __version__
 from hiyelx.config.v2.loader import load_robot_config_from_str
 from hiyelx.config.v2.models import RobotConfig
+from hiyelx.library.provider import (
+    LibraryAccessContext,
+    LibraryAccessDeniedError,
+    LibraryError,
+    LocalFsLibraryProvider,
+    default_local_library_root,
+)
+
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
 from hiyelx.simulation.backend import (
     ControllerConfig,
     DynamicBodyShape,
@@ -248,8 +259,14 @@ class _ForgeSessionEntry:
 class ForgeSessionManager:
     """Bounded in-memory manager for local HIYELX Forge simulation sessions."""
 
-    def __init__(self, *, max_sessions: int = MAX_FORGE_SESSIONS) -> None:
+    def __init__(
+        self,
+        *,
+        max_sessions: int = MAX_FORGE_SESSIONS,
+        library_root: Path | None = None,
+    ) -> None:
         self._max_sessions = max(1, max_sessions)
+        self._library_root = library_root or default_local_library_root()
         self._sessions: OrderedDict[str, _ForgeSessionEntry] = OrderedDict()
 
     def handle_request(
@@ -368,10 +385,36 @@ class ForgeSessionManager:
         sensor_noise = bool(payload.get("sensor_noise_enabled", False))
         allow_fallback = bool(payload.get("allow_kinematic_fallback", False))
 
+        loaded_design: LoadedRobotDesign | None = None
+        raw_design_ref = payload.get("design_ref") or config.robot.design_ref
+        raw_workspace = payload.get("workspace_id")
+        workspace_id = (
+            raw_workspace.strip()
+            if isinstance(raw_workspace, str) and raw_workspace.strip()
+            else None
+        )
+        if isinstance(raw_design_ref, str) and raw_design_ref.strip():
+            provider = LocalFsLibraryProvider(self._library_root)
+            try:
+                loaded_design = provider.resolve_design(
+                    raw_design_ref.strip(),
+                    LibraryAccessContext(workspace_id=workspace_id),
+                )
+            except LibraryAccessDeniedError as err:
+                raise ForgeSessionError("request_rejected", str(err)) from err
+            except LibraryError as err:
+                if payload.get("design_ref") is not None:
+                    raise ForgeSessionError("not_found", str(err)) from err
+            if loaded_design is None and payload.get("design_ref") is not None:
+                raise ForgeSessionError(
+                    "not_found", f"robot design {raw_design_ref!r} not found"
+                )
+
         forge_available, kernel_version = get_forge_kernel_info()
         if forge_available:
             forge_backend = HIYELXForgeBackend(
                 config,
+                design=loaded_design,
                 obstacles=obstacles,
                 conveyors=conveyors,
                 dynamic_bodies=dynamic_bodies,
@@ -742,10 +785,14 @@ class ForgeSessionManager:
         state: SimulationState,
         schema_version: str,
     ) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "schema_version": schema_version,
             "session_id": session_id,
             "native_physics_active": entry.native_physics_active,
             "kernel_version": entry.kernel_version,
             "state": serialize_simulation_state(state),
         }
+        if entry.forge is not None and entry.forge.design_ref is not None:
+            out["design_ref"] = entry.forge.design_ref
+            out["mount_names"] = list(entry.forge.mount_names)
+        return out

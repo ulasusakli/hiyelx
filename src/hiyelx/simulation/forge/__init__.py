@@ -13,6 +13,7 @@ from hiyelx.simulation.forge.mjcf_compiler import (
     CompiledForgeJoint,
     CompiledForgeScene,
     CompiledForgeSensor,
+    compile_design_to_mjcf,
     compile_robot_to_mjcf,
 )
 from hiyelx.simulation.forge.session import (
@@ -45,6 +46,7 @@ __all__ = [
     "SyntheticEpisodeFrame",
     "SyntheticEpisodeRecord",
     "build_simulation_capabilities_document",
+    "compile_design_to_mjcf",
     "compile_robot_to_mjcf",
     "generate_synthetic_episodes",
     "get_forge_kernel_info",

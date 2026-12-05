@@ -15,6 +15,13 @@ from pathlib import Path
 from typing import cast
 
 from hiyelx import __version__
+from hiyelx.design.studio_bridge import (
+    StudioDesignBridgeError,
+    handle_library_designs_rpc,
+    list_library_designs_document,
+    resolve_library_mesh_asset,
+)
+from hiyelx.library.provider import default_local_library_root
 from hiyelx.motion.store import (
     MotionPlanStoreError,
     default_plan_directory,
@@ -232,6 +239,7 @@ class StudioHost:
         list_history_runs_fn: HistoryRunsLister | None = None,
         get_run_replay_fn: RunReplayReader | None = None,
         motion_plan_dir: Path | None = None,
+        library_root: Path | None = None,
         stream_interval_seconds: float = 0.5,
         stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
@@ -239,6 +247,7 @@ class StudioHost:
         self._asset_root = _validate_asset_root(asset_root)
         self._web_app_root = None if web_app_root is None else _validate_asset_root(web_app_root)
         self._motion_plan_dir = motion_plan_dir
+        self._library_root = library_root or default_local_library_root()
         self._list_sessions = list_sessions if list_sessions_fn is None else list_sessions_fn
         self._get_preview = get_preview if get_preview_fn is None else get_preview_fn
         self._get_runtime_info = (
@@ -263,7 +272,7 @@ class StudioHost:
         self._closing = False
         self._port: int | None = None
         self._capability: str | None = None
-        self._forge_sessions = ForgeSessionManager()
+        self._forge_sessions = ForgeSessionManager(library_root=self._library_root)
 
     @property
     def address(self) -> tuple[str, int]:
@@ -489,6 +498,26 @@ class StudioHost:
                 return _error_response("request_rejected")
             return self._policy_shield_rpc_response(request.body)
 
+        if request.target == "/api/v1/library/designs":
+            if request.method == "POST":
+                if not self._valid_capability(request.headers):
+                    return _error_response("request_rejected")
+                return self._library_designs_rpc_response(request.body)
+            if request.method in {"GET", "HEAD"}:
+                if not self._valid_capability(request.headers):
+                    return _error_response("request_rejected")
+                return _json_response(
+                    list_library_designs_document(
+                        library_root=self._library_root,
+                        schema_version=STUDIO_SCHEMA_VERSION,
+                    ),
+                    max_bytes=MAX_REPLAY_RESPONSE_BYTES,
+                )
+            return _error_response(
+                "method_not_allowed",
+                extra_headers=(("Allow", "GET, HEAD, POST"),),
+            )
+
         if request.method not in {"GET", "HEAD"}:
             return _error_response(
                 "method_not_allowed",
@@ -530,10 +559,12 @@ class StudioHost:
         history_prefix = "/api/v1/history/runs/"
         replay_suffix = "/replay"
         motion_plans_prefix = "/api/v1/motion/plans/"
+        library_mesh_prefix = "/api/v1/library/mesh/"
         preview_session: str | None = None
         stream_session: str | None = None
         replay_run_id: str | None = None
         motion_plan_id: str | None = None
+        library_mesh_target: str | None = None
         if request.target.startswith(prefix) and request.target.endswith(suffix):
             candidate = request.target[len(prefix) : -len(suffix)]
             if candidate and "/" not in candidate:
@@ -554,10 +585,15 @@ class StudioHost:
             if candidate and "/" not in candidate:
                 api_route = True
                 motion_plan_id = candidate
+        elif request.target.startswith(library_mesh_prefix):
+            api_route = True
+            library_mesh_target = request.target
         if not api_route:
             return _error_response("not_found")
         if not self._valid_capability(request.headers):
             return _error_response("request_rejected")
+        if library_mesh_target is not None:
+            return self._library_mesh_response(library_mesh_target)
         if request.target == "/api/v1/meta":
             return _json_response(
                 {
@@ -618,6 +654,43 @@ class StudioHost:
         except Exception:
             return _error_response("application_error")
         return _json_response(result, max_bytes=MAX_REPLAY_RESPONSE_BYTES)
+
+    def _library_designs_rpc_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = handle_library_designs_rpc(
+                cast(Mapping[str, object], decoded),
+                library_root=self._library_root,
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except StudioDesignBridgeError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_REPLAY_RESPONSE_BYTES)
+
+    def _library_mesh_response(self, target_path: str) -> _Response:
+        try:
+            raw_bytes, content_type = resolve_library_mesh_asset(
+                target_path,
+                library_root=self._library_root,
+            )
+        except StudioDesignBridgeError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _Response(200, content_type, raw_bytes)
 
     def _motion_plan_rpc_response(self, body: bytes) -> _Response:
         if not body:
@@ -1069,6 +1142,7 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 "/api/v1/simulation/forge",
                 "/api/v1/motion/plan",
                 "/api/v1/policy/shield",
+                "/api/v1/library/designs",
             }:
                 raise _RequestInvalid
             if length > 65536:

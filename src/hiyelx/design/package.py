@@ -11,15 +11,18 @@ from typing import cast
 import yaml
 from pydantic import ValidationError
 
-from hiyelx.config.v2.models import ComponentDefinition, RobotConfig, RobotMetadata
+from hiyelx.config.v2.models import (
+    ComponentBinding,
+    ComponentDefinition,
+    RobotConfig,
+    RobotMetadata,
+)
 from hiyelx.core.types import ComponentCategory
 from hiyelx.design.models import RobotDesignManifest
 from hiyelx.design.urdf_tree import UrdfTree
 from hiyelx.kinematics.types import URDFParseError
 from hiyelx.kinematics.urdf import KinematicChain
 from hiyelx.resources import ResourceIdentity
-from hiyelx.simulation.adapters import is_mujoco_available
-from hiyelx.simulation.backend import SimulationCommand
 
 MAX_TOTAL_MESH_BYTES = 25 * 1024 * 1024  # 25 MiB deterministic bundle cap
 ALLOWED_MESH_SUFFIXES = frozenset({".stl", ".glb", ".gltf", ".obj", ".dae"})
@@ -308,6 +311,8 @@ def validate_robot_design(
 
     forge_passed: bool | None = None
     if run_forge_smoke:
+        from hiyelx.simulation.adapters import is_mujoco_available
+
         if not is_mujoco_available():
             errors.append("forge smoke test requested but optional hiyelx[mujoco] is not installed")
             forge_passed = False
@@ -332,26 +337,27 @@ def validate_robot_design(
 
 
 def _run_forge_20_step_smoke(design: LoadedRobotDesign) -> str | None:
-    """Step the design's primary manipulator group for 20 ticks in real MuJoCo physics."""
+    """Step the entire branching RobotDesign for 20 ticks in real MuJoCo physics."""
+    from hiyelx.simulation.backend import SimulationCommand
     from hiyelx.simulation.forge.backend import HIYELXForgeBackend
 
-    try:
-        chain = design.extract_group_chain()
-    except (DesignPackageError, URDFParseError) as err:
-        return f"cannot extract kinematic chain for Forge smoke test: {err}"
+    actuated = design.tree.actuated_joints
+    if not actuated:
+        return "design has no actuated URDF joints for Forge smoke test"
 
     comps = [
         ComponentDefinition(
             id=ResourceIdentity(j.name),
             category=ComponentCategory.ACTUATOR,
             model="sim.servo",
+            bind_to=ComponentBinding(joint=j.name),
             settings={
                 "min_angle_deg": -180.0,
                 "max_angle_deg": 180.0,
-                "max_torque_nm": j.limit.max_effort_nm,
+                "max_torque_nm": max(0.5, j.max_effort),
             },
         )
-        for j in chain.joints
+        for j in actuated
     ]
     cfg = RobotConfig(
         backend="sim",
@@ -365,8 +371,11 @@ def _run_forge_20_step_smoke(design: LoadedRobotDesign) -> str | None:
         components=comps,
     )
     try:
-        backend = HIYELXForgeBackend(cfg, kinematic_chain=chain)
-        defaults = chain.default_joint_positions()
+        backend = HIYELXForgeBackend(cfg, design=design)
+        defaults = {
+            j.name: (0.0 if j.lower <= 0.0 <= j.upper else 0.5 * (j.lower + j.upper))
+            for j in actuated
+        }
         backend.set_joint_positions_direct(defaults)
         backend.write_command(SimulationCommand(joint_targets_rad=defaults))
         for _ in range(20):

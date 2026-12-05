@@ -1,0 +1,345 @@
+"""Bounded local JSON & 3D visual mesh bridge exposing Robot Designs to HIYELX StudioHost."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from hiyelx.design.models import AssetVisibility, DesignArchetype
+from hiyelx.design.package import LoadedRobotDesign
+from hiyelx.design.presets import write_so101_reference_design
+from hiyelx.library.provider import (
+    LibraryAccessContext,
+    LibraryAccessDeniedError,
+    LibraryError,
+    LocalFsLibraryProvider,
+)
+
+MAX_MESH_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB cap per visual CAD mesh
+_SLUG_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+_MESH_CONTENT_TYPES: Mapping[str, str] = {
+    ".stl": "model/stl",
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json; charset=utf-8",
+    ".obj": "text/plain; charset=utf-8",
+}
+_MESH_FORMAT_NAMES: Mapping[str, Literal["stl", "glb", "gltf", "obj"]] = {
+    ".stl": "stl",
+    ".glb": "glb",
+    ".gltf": "gltf",
+    ".obj": "obj",
+}
+
+
+class StudioDesignBridgeError(Exception):
+    """Sanitized error raised when a Studio design library or mesh request fails."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+
+def mesh_url_prefix_for_design(design: LoadedRobotDesign) -> str:
+    """Return the capability-protected ``StudioHost`` mesh base path for a design."""
+    m = design.manifest
+    if m.visibility == "workspace" and m.owner_workspace_id:
+        return f"/api/v1/library/mesh/workspace/{m.owner_workspace_id}/{m.id}/{m.version}"
+    return f"/api/v1/library/mesh/{m.visibility}/{m.id}/{m.version}"
+
+
+def build_design_detail_document(
+    design: LoadedRobotDesign,
+    *,
+    mesh_url_prefix: str | None = None,
+) -> dict[str, object]:
+    """Serialize a ``LoadedRobotDesign`` for HIYELX Studio 3D rendering and binding."""
+    prefix = mesh_url_prefix or mesh_url_prefix_for_design(design)
+    links_payload: list[dict[str, object]] = []
+    for link in design.tree.links:
+        visuals_payload: list[dict[str, object]] = []
+        for vg in link.visuals:
+            item = vg.to_dict()
+            if vg.kind == "mesh" and vg.mesh_filename is not None:
+                suffix = Path(vg.mesh_filename).suffix.lower()
+                fmt = _MESH_FORMAT_NAMES.get(suffix)
+                if fmt is not None:
+                    item["mesh_url"] = f"{prefix}/{vg.mesh_filename}"
+                    item["mesh_format"] = fmt
+            visuals_payload.append(item)
+        links_payload.append(
+            {
+                "name": link.name,
+                "visuals": visuals_payload,
+                "has_collision_override": link.name in design.manifest.collision_overrides,
+                "mass_kg": link.inertial.mass_kg if link.inertial is not None else None,
+            }
+        )
+
+    joints_payload: list[dict[str, object]] = [
+        {
+            "name": j.name,
+            "joint_type": j.joint_type,
+            "parent_link": j.parent_link,
+            "child_link": j.child_link,
+            "origin_xyz": list(j.origin_xyz),
+            "origin_rpy": list(j.origin_rpy),
+            "axis_xyz": list(j.axis_xyz),
+            "lower": j.lower,
+            "upper": j.upper,
+            "max_velocity": j.max_velocity,
+            "max_effort": j.max_effort,
+        }
+        for j in design.tree.joints
+    ]
+
+    mounts_payload: list[dict[str, object]] = [
+        {
+            "name": m.name,
+            "parent_link": m.parent_link,
+            "origin_xyz": list(m.origin_xyz),
+            "origin_rpy": list(m.origin_rpy),
+            "accepted_categories": list(m.accepted_categories),
+        }
+        for m in design.manifest.mounts
+    ]
+
+    groups_payload: dict[str, dict[str, object]] = {
+        gname: {
+            "joints": list(gspec.joints),
+            "end_effector_link": gspec.end_effector_link,
+            "role": gspec.role,
+        }
+        for gname, gspec in design.manifest.kinematic_groups.items()
+    }
+
+    return {
+        **design.to_summary_dict(),
+        "description": design.manifest.description,
+        "floating_base": design.manifest.floating_base,
+        "mesh_url_prefix": prefix,
+        "kinematic_groups": groups_payload,
+        "mounts": mounts_payload,
+        "links": links_payload,
+        "joints": joints_payload,
+        "default_bindings": dict(design.manifest.default_bindings),
+    }
+
+
+def _parse_optional_visibility(raw: object) -> AssetVisibility | None:
+    if raw is None or raw == "":
+        return None
+    if raw == "local":
+        return "local"
+    if raw == "workspace":
+        return "workspace"
+    if raw == "community":
+        return "community"
+    raise StudioDesignBridgeError("invalid_request", f"invalid visibility {raw!r}")
+
+
+def _parse_optional_archetype(raw: object) -> DesignArchetype | None:
+    if raw is None or raw == "":
+        return None
+    if raw in (
+        "arm",
+        "bimanual",
+        "amr_diff",
+        "amr_skid",
+        "mobile_manipulator",
+        "gimbal",
+        "custom",
+    ):
+        return raw
+    raise StudioDesignBridgeError("invalid_request", f"invalid archetype {raw!r}")
+
+
+def _parse_optional_workspace_id(raw: object) -> str | None:
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or _SLUG_SEGMENT_RE.fullmatch(raw.strip()) is None:
+        raise StudioDesignBridgeError("invalid_request", "workspace_id must be a safe slug")
+    return raw.strip()
+
+
+def list_library_designs_document(
+    *,
+    library_root: Path,
+    workspace_id: str | None = None,
+    visibility: AssetVisibility | None = None,
+    archetype: DesignArchetype | None = None,
+    schema_version: str = "1",
+) -> dict[str, object]:
+    """Return a JSON-serializable listing of accessible designs from ``library_root``."""
+    provider = LocalFsLibraryProvider(library_root)
+    ctx = LibraryAccessContext(workspace_id=workspace_id)
+    entries = provider.list_entries(ctx, kind="robot_design", visibility=visibility)
+    filtered = [
+        e for e in entries if archetype is None or e.archetype_or_category == archetype
+    ]
+    return {
+        "schema_version": schema_version,
+        "action": "list",
+        "workspace_id": workspace_id,
+        "count": len(filtered),
+        "designs": [
+            {
+                "ref": e.ref,
+                "id": e.id,
+                "name": e.name,
+                "version": e.version,
+                "archetype": e.archetype_or_category,
+                "visibility": e.visibility,
+                "owner_workspace_id": e.owner_workspace_id,
+                "author": e.author,
+                "license": e.license,
+                "sha256": e.sha256,
+                "verified": e.verified,
+                "source_provider": e.source_provider,
+                "description": e.description,
+            }
+            for e in filtered
+        ],
+    }
+
+
+def handle_library_designs_rpc(
+    payload: Mapping[str, object],
+    *,
+    library_root: Path,
+    schema_version: str = "1",
+) -> dict[str, object]:
+    """Dispatch ``POST /api/v1/library/designs`` RPC actions."""
+    action = payload.get("action", "list")
+    if not isinstance(action, str):
+        raise StudioDesignBridgeError("invalid_request", "action must be a string")
+
+    workspace_id = _parse_optional_workspace_id(payload.get("workspace_id"))
+
+    if action == "list":
+        visibility = _parse_optional_visibility(payload.get("visibility"))
+        archetype = _parse_optional_archetype(payload.get("archetype"))
+        return list_library_designs_document(
+            library_root=library_root,
+            workspace_id=workspace_id,
+            visibility=visibility,
+            archetype=archetype,
+            schema_version=schema_version,
+        )
+
+    if action == "detail":
+        ref = payload.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise StudioDesignBridgeError("invalid_request", "ref is required for detail")
+        provider = LocalFsLibraryProvider(library_root)
+        ctx = LibraryAccessContext(workspace_id=workspace_id)
+        try:
+            design = provider.resolve_design(ref.strip(), ctx)
+        except LibraryAccessDeniedError as err:
+            raise StudioDesignBridgeError("request_rejected", str(err)) from err
+        except LibraryError as err:
+            raise StudioDesignBridgeError("not_found", str(err)) from err
+        if design is None:
+            raise StudioDesignBridgeError("not_found", f"design {ref!r} not found")
+        return {
+            "schema_version": schema_version,
+            "action": "detail",
+            "design": build_design_detail_document(design),
+        }
+
+    if action == "init_so101":
+        vis = _parse_optional_visibility(payload.get("visibility", "local")) or "local"
+        if vis == "workspace" and workspace_id is None:
+            raise StudioDesignBridgeError(
+                "invalid_request", "workspace_id is required when visibility='workspace'"
+            )
+        if vis == "workspace" and workspace_id is not None:
+            target_dir = (
+                library_root / "designs" / "workspaces" / workspace_id / "so101-arm" / "1.0.0"
+            )
+        else:
+            target_dir = library_root / "designs" / vis / "so101-arm" / "1.0.0"
+        design = write_so101_reference_design(
+            target_dir,
+            visibility=vis,
+            owner_workspace_id=workspace_id if vis == "workspace" else None,
+        )
+        return {
+            "schema_version": schema_version,
+            "action": "init_so101",
+            "design": build_design_detail_document(design),
+        }
+
+    raise StudioDesignBridgeError("invalid_request", f"unsupported library action {action!r}")
+
+
+def resolve_library_mesh_asset(
+    target_path: str,
+    *,
+    library_root: Path,
+) -> tuple[bytes, str]:
+    """Resolve and read a visual 3D mesh file strictly confined within ``library_root``.
+
+    Supported route shapes:
+    - ``/api/v1/library/mesh/local/<design_id>/<version>/<rel_path>``
+    - ``/api/v1/library/mesh/community/<design_id>/<version>/<rel_path>``
+    - ``/api/v1/library/mesh/workspace/<workspace_id>/<design_id>/<version>/<rel_path>``
+    """
+    prefix = "/api/v1/library/mesh/"
+    if not target_path.startswith(prefix):
+        raise StudioDesignBridgeError("not_found", "unknown mesh route")
+
+    rest = target_path[len(prefix) :]
+    if not rest or "\\" in rest or "%" in rest or "\x00" in rest or not rest.isascii():
+        raise StudioDesignBridgeError("invalid_request", "unsafe mesh path")
+
+    pure = PurePosixPath(rest)
+    parts = pure.parts
+    if any(part in {"", ".", ".."} for part in parts):
+        raise StudioDesignBridgeError("invalid_request", "path traversal is forbidden")
+
+    scope = parts[0]
+    designs_root = (library_root / "designs").resolve()
+    if scope in {"local", "community"}:
+        if len(parts) < 4:
+            raise StudioDesignBridgeError("invalid_request", "incomplete mesh path")
+        design_id, version = parts[1], parts[2]
+        rel_parts = parts[3:]
+        if (
+            _SLUG_SEGMENT_RE.fullmatch(design_id) is None
+            or _SLUG_SEGMENT_RE.fullmatch(version) is None
+        ):
+            raise StudioDesignBridgeError("invalid_request", "invalid design id or version")
+        design_dir = (designs_root / scope / design_id / version).resolve()
+    elif scope == "workspace":
+        if len(parts) < 5:
+            raise StudioDesignBridgeError("invalid_request", "incomplete workspace mesh path")
+        ws_id, design_id, version = parts[1], parts[2], parts[3]
+        rel_parts = parts[4:]
+        if (
+            _SLUG_SEGMENT_RE.fullmatch(ws_id) is None
+            or _SLUG_SEGMENT_RE.fullmatch(design_id) is None
+            or _SLUG_SEGMENT_RE.fullmatch(version) is None
+        ):
+            raise StudioDesignBridgeError("invalid_request", "invalid workspace or design segment")
+        design_dir = (designs_root / "workspaces" / ws_id / design_id / version).resolve()
+    else:
+        raise StudioDesignBridgeError("not_found", "unknown library visibility scope")
+
+    if designs_root not in design_dir.parents:
+        raise StudioDesignBridgeError("invalid_request", "mesh path escapes library root")
+
+    candidate = (design_dir / PurePosixPath(*rel_parts)).resolve()
+    if design_dir not in candidate.parents or not candidate.is_file():
+        raise StudioDesignBridgeError("not_found", "visual mesh asset not found")
+
+    content_type = _MESH_CONTENT_TYPES.get(candidate.suffix.lower())
+    if content_type is None:
+        raise StudioDesignBridgeError("invalid_request", "unsupported mesh content type")
+
+    size_bytes = candidate.stat().st_size
+    if size_bytes > MAX_MESH_RESPONSE_BYTES:
+        raise StudioDesignBridgeError("request_too_large", "mesh asset exceeds 10 MiB cap")
+
+    return candidate.read_bytes(), content_type

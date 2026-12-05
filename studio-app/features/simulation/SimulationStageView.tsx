@@ -24,6 +24,7 @@ import {
   Sparkles,
   StepForward,
   Unlock,
+  Upload,
   Workflow,
   X,
 } from "lucide-react";
@@ -33,6 +34,7 @@ import type {
   ForgeSimulationState,
   ForgeSyntheticDatasetSummary,
   ForgeVerificationReport,
+  LibraryDesignDetail,
   PolicyShieldEvaluation,
   PolicyShieldScenario,
   StudioApiClient,
@@ -59,9 +61,12 @@ import {
 } from "./ForgePhysicsPanel.tsx";
 import {
   WebGLRobotStage,
+  type LinkVisualMeshOverride,
   type StageCameraPreset,
   type StageContactVector,
+  type StageMountFrameSpec,
 } from "./WebGLRobotStage.tsx";
+import { detectCadMeshFormat } from "./meshLoader.ts";
 import type { ForgeKernelStatus } from "../configuration/simulationEngines.ts";
 import {
   createDefaultSharedScene,
@@ -229,9 +234,136 @@ export function SimulationStageView({
   const [policyScenario, setPolicyScenario] = useState<PolicyShieldScenario>("nominal");
   const [policyAudit, setPolicyAudit] = useState<PolicyShieldEvaluation | null>(null);
   const [auditingPolicy, setAuditingPolicy] = useState<boolean>(false);
+  const [activeDesign, setActiveDesign] = useState<LibraryDesignDetail | null>(null);
+  const [designLoading, setDesignLoading] = useState<boolean>(false);
+  const [designStatus, setDesignStatus] = useState<string | null>(null);
+  const [selectedMeshTarget, setSelectedMeshTarget] = useState<string>(
+    () => chain.joints[0]?.childLink ?? "base_link",
+  );
+  const [linkVisualMeshes, setLinkVisualMeshes] = useState<
+    Readonly<Record<string, LinkVisualMeshOverride>>
+  >({});
+  const [mountFrames, setMountFrames] = useState<readonly StageMountFrameSpec[]>([]);
+  const meshFileInputRef = useRef<HTMLInputElement | null>(null);
   const forgeSessionIdRef = useRef<string>("studio-forge-live");
   const forgeReady =
     physicsEngine === "mujoco" && apiClient !== null && forgeKernelStatus?.available === true;
+
+  const meshTargetOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: { readonly value: string; readonly label: string }[] = [];
+    const pushOpt = (value: string, label: string) => {
+      if (seen.has(value)) return;
+      seen.add(value);
+      opts.push({ value, label });
+    };
+    pushOpt(chain.baseLink, `${chain.baseLink} (Base)`);
+    chain.joints.forEach((j, idx) => {
+      pushOpt(j.childLink, `J${idx + 1} · ${j.childLink}`);
+    });
+    pushOpt("tool0", "tool0 (End Effector)");
+    return opts;
+  }, [chain]);
+
+  const handleLoadSo101Design = async () => {
+    setDesignLoading(true);
+    setDesignStatus(null);
+    try {
+      if (apiClient) {
+        const res = await apiClient.initSo101Design({ visibility: "local" });
+        const detail = res.design;
+        setActiveDesign(detail);
+        setMountFrames(
+          detail.mounts.map((m) => ({
+            name: m.name,
+            parentLink: m.parent_link,
+            originXyz: m.origin_xyz,
+            originRpy: m.origin_rpy,
+          })),
+        );
+        const remoteMeshes: Record<string, LinkVisualMeshOverride> = {};
+        for (const link of detail.links) {
+          for (const vis of link.visuals) {
+            if (
+              vis.kind === "mesh" &&
+              vis.mesh_url &&
+              (vis.mesh_format === "stl" ||
+                vis.mesh_format === "glb" ||
+                vis.mesh_format === "gltf")
+            ) {
+              remoteMeshes[link.name] = {
+                id: `${detail.sha256.slice(0, 8)}:${vis.mesh_url}`,
+                format: vis.mesh_format,
+                label: vis.mesh_filename ?? link.name,
+                url: vis.mesh_url,
+                originXyz: vis.origin_xyz,
+                originRpy: vis.origin_rpy,
+                scale: vis.mesh_scale,
+              };
+              break;
+            }
+          }
+        }
+        if (Object.keys(remoteMeshes).length > 0) {
+          setLinkVisualMeshes((prev) => ({ ...prev, ...remoteMeshes }));
+        }
+        setDesignStatus(`Loaded ${detail.ref} · ${detail.mounts.length} mounts`);
+      } else {
+        setMountFrames([
+          {
+            name: "wrist_camera_mount",
+            parentLink: chain.joints[chain.joints.length - 1]?.childLink ?? "tool0",
+            originXyz: [0.032, 0, 0.025],
+            originRpy: [0, 0.35, 0],
+          },
+          {
+            name: "tool0",
+            parentLink: chain.joints[chain.joints.length - 1]?.childLink ?? "tool0",
+            originXyz: [0, 0, 0.095],
+            originRpy: [0, 0, 0],
+          },
+        ]);
+        setDesignStatus("Previewing local/so101-arm@1.0.0 · 2 mounts");
+      }
+    } catch {
+      setDesignStatus("Could not load SO-101 design from local StudioHost");
+    } finally {
+      setDesignLoading(false);
+    }
+  };
+
+  const handleAttachLocalCadMesh = async (file: File | null) => {
+    if (!file) return;
+    const format = detectCadMeshFormat(file.name);
+    if (!format) {
+      setDesignStatus("Unsupported file. Choose .stl, .glb, or .gltf");
+      return;
+    }
+    const buffer = await file.arrayBuffer();
+    const target = selectedMeshTarget || chain.baseLink;
+    setLinkVisualMeshes((prev) => ({
+      ...prev,
+      [target]: {
+        id: `local:${target}:${file.name}:${file.size}:${Date.now()}`,
+        format,
+        label: file.name,
+        buffer,
+      },
+    }));
+    setDesignStatus(`Attached ${file.name} (${format.toUpperCase()}) → ${target}`);
+  };
+
+  const handleClearCadMeshes = () => {
+    setLinkVisualMeshes({});
+    setMountFrames([]);
+    setActiveDesign(null);
+    setDesignStatus(null);
+  };
+
+  const fetchLibraryMesh = useMemo(
+    () => (apiClient ? (meshPath: string) => apiClient.fetchLibraryMeshBuffer(meshPath) : undefined),
+    [apiClient],
+  );
 
   // Initialize local HIYELX Forge (MuJoCo) kernel session whenever Forge mode is active on StudioHost
   useEffect(() => {
@@ -1360,6 +1492,9 @@ export function SimulationStageView({
           selectedWorkpieceId={graspedPartId}
           contacts={stageContacts}
           showContactForces={showContactForces}
+          linkVisualMeshes={linkVisualMeshes}
+          mountFrames={mountFrames}
+          fetchMeshBuffer={fetchLibraryMesh}
         />
 
         {/* Floating Top-Left Context Pill + Logical Back-Link to Motion Planning */}
@@ -1957,6 +2092,85 @@ export function SimulationStageView({
                         Reset Scene
                       </button>
                     </div>
+                  </div>
+
+                  {/* Single-Source Robot Design & 3D CAD Visual Mesh Loader (STL / GLB) */}
+                  <div
+                    aria-label="Robot design and 3D CAD mesh loader"
+                    className="space-y-2 rounded-2xl border border-slate-200/90 bg-slate-50/70 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                        <Box className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                        Robot Design &amp; 3D Mesh
+                      </span>
+                      <span className="rounded-full bg-slate-200/70 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 uppercase">
+                        {activeDesign ? activeDesign.visibility : "local"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={designLoading}
+                        onClick={() => void handleLoadSo101Design()}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[10.5px] font-semibold text-emerald-700 transition hover:bg-emerald-600 hover:text-white disabled:opacity-50"
+                      >
+                        <Layers className="h-3 w-3" aria-hidden="true" />
+                        {designLoading ? "Loading…" : "Load SO-101"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => meshFileInputRef.current?.click()}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[10.5px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                      >
+                        <Upload className="h-3 w-3" aria-hidden="true" />
+                        Attach STL/GLB
+                      </button>
+                    </div>
+
+                    <input
+                      ref={meshFileInputRef}
+                      type="file"
+                      accept=".stl,.glb,.gltf"
+                      aria-label="Upload 3D CAD mesh file"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] ?? null;
+                        void handleAttachLocalCadMesh(file);
+                        event.target.value = "";
+                      }}
+                    />
+
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label="Target link for 3D CAD mesh"
+                        value={selectedMeshTarget}
+                        onChange={(event) => setSelectedMeshTarget(event.target.value)}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] text-slate-700 outline-none focus:border-blue-500"
+                      >
+                        {meshTargetOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      {(Object.keys(linkVisualMeshes).length > 0 || mountFrames.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={handleClearCadMeshes}
+                          className="shrink-0 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    {designStatus && (
+                      <div className="truncate rounded-lg border border-emerald-200/70 bg-white px-2 py-1 font-mono text-[9.5px] text-emerald-800">
+                        {designStatus}
+                      </div>
+                    )}
                   </div>
 
                   {/* Compact Live Joint Telemetry */}

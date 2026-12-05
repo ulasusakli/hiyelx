@@ -15,6 +15,14 @@ import type {
   EvaluatedWorkpieceState,
   SimObstacleSpec,
 } from "./sceneTypes.ts";
+import {
+  disposeCadMeshChildren,
+  loadCadMeshObject,
+  type LinkVisualMeshOverride,
+  type StageMountFrameSpec,
+} from "./meshLoader.ts";
+
+export type { LinkVisualMeshOverride, StageMountFrameSpec };
 
 export type StageCameraPreset = "iso" | "front" | "side" | "top";
 export type TrajectoryColorMode = "risk" | "speed" | "action";
@@ -59,6 +67,12 @@ export interface WebGLRobotStageProps {
   readonly collisionPoint?: readonly [number, number, number] | null;
   readonly contacts?: readonly StageContactVector[];
   readonly showContactForces?: boolean;
+  /** Optional real 3D CAD visual meshes (`.stl`/`.glb`/`.gltf`) keyed by link or joint name. */
+  readonly linkVisualMeshes?: Readonly<Record<string, LinkVisualMeshOverride>>;
+  /** Optional named RobotDesign mount frames (e.g. `wrist_camera_mount`, `tool0`). */
+  readonly mountFrames?: readonly StageMountFrameSpec[];
+  /** Capability-authenticated mesh fetcher for `/api/v1/library/mesh/...` URLs. */
+  readonly fetchMeshBuffer?: (meshPath: string) => Promise<ArrayBuffer>;
 }
 
 /** Converts Z-up robotics coordinates [x, y, z] to Y-up Three.js world coordinates. */
@@ -160,16 +174,26 @@ function buildFrameTriad(length = 0.055, radius = 0.0018): THREE.Group {
 
 interface JointRigNode {
   readonly name: string;
+  readonly childLink: string;
   readonly spinGroup: THREE.Group;
   readonly axisUnit: THREE.Vector3;
   readonly accentMeshes: THREE.Mesh[];
   readonly shellMeshes: THREE.Mesh[];
   readonly tfGroup: THREE.Group;
+  readonly parametricLinkGroup: THREE.Group | null;
+  readonly customMeshHost: THREE.Group;
+  readonly mountHost: THREE.Group;
 }
 
 interface BuiltRobotRig {
   readonly signature: string;
+  readonly baseLink: string;
   readonly root: THREE.Group;
+  readonly baseMeshHost: THREE.Group;
+  readonly baseMountHost: THREE.Group;
+  readonly toolGroup: THREE.Group;
+  readonly toolMeshHost: THREE.Group;
+  readonly toolMountHost: THREE.Group;
   readonly joints: readonly JointRigNode[];
   readonly toolTfGroup: THREE.Group;
   readonly jawLeft: THREE.Group | null;
@@ -202,6 +226,14 @@ function buildIndustrialRobotRig(
 ): BuiltRobotRig {
   const root = new THREE.Group();
   root.name = `hiyelx-rig-${chain.id}`;
+
+  const baseMeshHost = new THREE.Group();
+  baseMeshHost.name = `custom_mesh_${chain.baseLink}`;
+  root.add(baseMeshHost);
+
+  const baseMountHost = new THREE.Group();
+  baseMountHost.name = `mounts_${chain.baseLink}`;
+  root.add(baseMountHost);
 
   const accentMeshes: THREE.Mesh[] = [];
   const shellMeshes: THREE.Mesh[] = [];
@@ -377,6 +409,7 @@ function buildIndustrialRobotRig(
         : (chain.toolOffsetXyz ?? ([0, 0, 0.065] as const));
     const nextVec = new THREE.Vector3(nextOrigin[0], nextOrigin[1], nextOrigin[2]);
     const spanLen = nextVec.length();
+    let parametricLinkGroup: THREE.Group | null = null;
 
     if (isOpticalGimbal && i === 0 && spanLen > 0.01) {
       // Dedicated CNC Aluminum U-Yoke Fork for 2-Axis Optical Gimbal (Pan -> Tilt)
@@ -475,8 +508,19 @@ function buildIndustrialRobotRig(
       yokeCollar.position.y = Math.min(0.016, spanLen * 0.15);
       linkGroup.add(yokeCollar);
 
+      parametricLinkGroup = linkGroup;
       spinGroup.add(linkGroup);
     }
+
+    // Host for real uploaded/library STL or GLB visual CAD mesh on this link
+    const customMeshHost = new THREE.Group();
+    customMeshHost.name = `custom_mesh_${spec.childLink}`;
+    spinGroup.add(customMeshHost);
+
+    // Host for named RobotDesign mounts attached to this link
+    const mountHost = new THREE.Group();
+    mountHost.name = `mounts_${spec.childLink}`;
+    spinGroup.add(mountHost);
 
     // Per-joint toggleable RGB TF coordinate triad
     const tfGroup = buildFrameTriad(0.056, 0.0017);
@@ -485,11 +529,15 @@ function buildIndustrialRobotRig(
 
     jointNodes.push({
       name: spec.name,
+      childLink: spec.childLink,
       spinGroup,
       axisUnit,
       accentMeshes: jAccentMeshes,
       shellMeshes: jShellMeshes,
       tfGroup,
+      parametricLinkGroup,
+      customMeshHost,
+      mountHost,
     });
 
     parentGroup = spinGroup;
@@ -501,6 +549,14 @@ function buildIndustrialRobotRig(
   toolGroup.name = "tool0_frame";
   toolGroup.position.set(toolOffset[0], toolOffset[1], toolOffset[2]);
   parentGroup.add(toolGroup);
+
+  const toolMeshHost = new THREE.Group();
+  toolMeshHost.name = "custom_mesh_tool0";
+  toolGroup.add(toolMeshHost);
+
+  const toolMountHost = new THREE.Group();
+  toolMountHost.name = "mounts_tool0";
+  toolGroup.add(toolMountHost);
 
   const toolTfGroup = buildFrameTriad(0.072, 0.0021);
   toolTfGroup.visible = false;
@@ -625,7 +681,13 @@ function buildIndustrialRobotRig(
       tool: chain.toolOffsetXyz ?? null,
       hasGripper: Boolean(chain.gripper),
     }),
+    baseLink: chain.baseLink,
     root,
+    baseMeshHost,
+    baseMountHost,
+    toolGroup,
+    toolMeshHost,
+    toolMountHost,
     joints: jointNodes,
     toolTfGroup,
     jawLeft,
@@ -1006,8 +1068,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       metalness: 0.15,
     });
 
+    const mountCollarMat = new THREE.MeshStandardMaterial({
+      color: "#10b981",
+      emissive: "#059669",
+      emissiveIntensity: 0.25,
+      roughness: 0.3,
+      metalness: 0.45,
+    });
     const sharedMaterials = new Set<THREE.Material>([
       floorMat,
+      mountCollarMat,
       robotMats.ceramicShell,
       robotMats.ceramicAlert,
       robotMats.darkGraphite,
@@ -1079,6 +1149,11 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       controls.update();
     }
 
+    let disposed = false;
+    let meshSyncGeneration = 0;
+    const loadedMeshIdByHost = new Map<THREE.Group, string>();
+    let lastMountsSignature = "";
+
     function ensureRobotRig(chain: KinematicChainSpec): BuiltRobotRig {
       const nextSig = JSON.stringify({
         id: chain.id,
@@ -1090,9 +1165,123 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         return currentRig;
       }
       disposeChildren(robotMountHost);
+      loadedMeshIdByHost.clear();
+      lastMountsSignature = "";
       currentRig = buildIndustrialRobotRig(chain, robotMats);
       robotMountHost.add(currentRig.root);
       return currentRig;
+    }
+
+    function syncCustomCadMeshes(
+      rig: BuiltRobotRig,
+      overrides: Readonly<Record<string, LinkVisualMeshOverride>> | undefined,
+      fetchMeshBuffer: ((meshPath: string) => Promise<ArrayBuffer>) | undefined,
+    ) {
+      const slots: readonly {
+        readonly host: THREE.Group;
+        readonly parametric: THREE.Group | null;
+        readonly keys: readonly string[];
+      }[] = [
+        { host: rig.baseMeshHost, parametric: null, keys: [rig.baseLink, "base_link"] },
+        ...rig.joints.map((j) => ({
+          host: j.customMeshHost,
+          parametric: j.parametricLinkGroup,
+          keys: [j.childLink, j.name],
+        })),
+        { host: rig.toolMeshHost, parametric: null, keys: ["tool0", "end_effector"] },
+      ];
+
+      for (const slot of slots) {
+        let matched: LinkVisualMeshOverride | undefined;
+        if (overrides) {
+          for (const key of slot.keys) {
+            if (overrides[key]) {
+              matched = overrides[key];
+              break;
+            }
+          }
+        }
+        const currentId = loadedMeshIdByHost.get(slot.host) ?? "";
+        const nextId = matched?.id ?? "";
+        if (currentId === nextId) {
+          continue;
+        }
+        if (!matched) {
+          disposeCadMeshChildren(slot.host, sharedMaterials);
+          loadedMeshIdByHost.delete(slot.host);
+          if (slot.parametric) slot.parametric.visible = true;
+          continue;
+        }
+
+        const expectedGen = ++meshSyncGeneration;
+        const targetSpec = matched;
+        loadedMeshIdByHost.set(slot.host, nextId);
+        void loadCadMeshObject(targetSpec, robotMats.ceramicShell, fetchMeshBuffer)
+          .then((loadedObj) => {
+            if (
+              disposed ||
+              loadedMeshIdByHost.get(slot.host) !== targetSpec.id ||
+              meshSyncGeneration < expectedGen
+            ) {
+              disposeCadMeshChildren(loadedObj, sharedMaterials);
+              return;
+            }
+            disposeCadMeshChildren(slot.host, sharedMaterials);
+            slot.host.add(loadedObj);
+            if (slot.parametric) slot.parametric.visible = false;
+          })
+          .catch(() => {
+            // Keep parametric HIYELX geometry visible if mesh loading fails.
+            if (loadedMeshIdByHost.get(slot.host) === targetSpec.id) {
+              loadedMeshIdByHost.delete(slot.host);
+              if (slot.parametric) slot.parametric.visible = true;
+            }
+          });
+      }
+    }
+
+    function syncMountFrames(
+      rig: BuiltRobotRig,
+      mounts: readonly StageMountFrameSpec[] | undefined,
+    ) {
+      const nextSig = JSON.stringify(mounts ?? []);
+      if (nextSig === lastMountsSignature) return;
+      lastMountsSignature = nextSig;
+
+      disposeChildren(rig.baseMountHost);
+      disposeChildren(rig.toolMountHost);
+      for (const jNode of rig.joints) {
+        disposeChildren(jNode.mountHost);
+      }
+
+      if (!mounts || mounts.length === 0) return;
+
+      const hostByLink = new Map<string, THREE.Group>();
+      hostByLink.set(rig.baseLink, rig.baseMountHost);
+      hostByLink.set("base_link", rig.baseMountHost);
+      hostByLink.set("tool0", rig.toolMountHost);
+      for (const jNode of rig.joints) {
+        hostByLink.set(jNode.childLink, jNode.mountHost);
+        hostByLink.set(jNode.name, jNode.mountHost);
+      }
+
+      for (const mount of mounts) {
+        const parentHost = hostByLink.get(mount.parentLink) ?? rig.toolMountHost;
+        const frameGroup = new THREE.Group();
+        frameGroup.name = `mount_frame_${mount.name}`;
+        frameGroup.position.set(mount.originXyz[0], mount.originXyz[1], mount.originXyz[2]);
+        frameGroup.quaternion.setFromEuler(
+          new THREE.Euler(mount.originRpy[0], mount.originRpy[1], mount.originRpy[2], "ZYX"),
+        );
+
+        const collar = new THREE.Mesh(
+          new THREE.TorusGeometry(0.014, 0.0024, 10, 22),
+          mountCollarMat,
+        );
+        frameGroup.add(collar);
+        frameGroup.add(buildFrameTriad(0.044, 0.0015));
+        parentHost.add(frameGroup);
+      }
     }
 
     function ensureGhostRig(chain: KinematicChainSpec): BuiltRobotRig {
@@ -1124,6 +1313,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
 
       // 1. Update True SE(3) Hierarchical Robot Kinematics (O(DOF) zero-allocation joint rotation!)
       const rig = ensureRobotRig(p.chain);
+      syncCustomCadMeshes(rig, p.linkVisualMeshes, p.fetchMeshBuffer);
+      syncMountFrames(rig, p.mountFrames);
       for (const jNode of rig.joints) {
         const angle = p.activeJoints[jNode.name] ?? 0;
         jNode.spinGroup.quaternion.setFromAxisAngle(jNode.axisUnit, angle);
@@ -1577,6 +1768,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     resizeObserver?.observe(container);
 
     return () => {
+      disposed = true;
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       disposeChildren(robotMountHost);
@@ -1626,6 +1818,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.collisionPoint,
     props.contacts,
     props.showContactForces,
+    props.linkVisualMeshes,
+    props.mountFrames,
+    props.fetchMeshBuffer,
   ]);
 
   useEffect(() => {
@@ -1637,6 +1832,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
   }, [props.cameraPreset, props.maxReachM, props.orbitYawOffsetDeg]);
 
   if (isJsdom) {
+    const meshCount = Object.keys(props.linkVisualMeshes ?? {}).length;
+    const mountCount = (props.mountFrames ?? []).length;
     return (
       <div
         role="img"
@@ -1645,6 +1842,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       >
         HIYELX Robotics 3D Stage · {props.chain.joints.length}-DOF ·{" "}
         {(props.conveyors ?? []).length} conveyor(s) · {(props.workpieces ?? []).length} part(s)
+        {meshCount > 0 ? ` · ${meshCount} CAD mesh(es)` : ""}
+        {mountCount > 0 ? ` · ${mountCount} mount(s)` : ""}
       </div>
     );
   }

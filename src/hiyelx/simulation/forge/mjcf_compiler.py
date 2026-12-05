@@ -9,19 +9,28 @@ between ``HIYELXSolver`` and ``HIYELXForgeBackend``.
 from __future__ import annotations
 
 import re
+import struct
 from dataclasses import dataclass
 from math import cos, isfinite, pi, sin, sqrt
-from typing import Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 from xml.sax.saxutils import escape
 
 from hiyelx.config.v2.models import ComponentDefinition, RobotConfig
+from hiyelx.design.models import CollisionPrimitiveOverride, MountFrameSpec
+from hiyelx.design.urdf_tree import UrdfGeometry, UrdfJoint, UrdfLink
 from hiyelx.kinematics.urdf import KinematicChain
 from hiyelx.simulation.backend import DynamicBodySpec, SceneConveyor, SceneObstacle
+
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
 
 ForgeArchetype = Literal["arm", "diff_drive", "generic"]
 ForgeJointKind = Literal["hinge", "gripper", "wheel"]
 
 _ACTUATOR_MODELS = frozenset({"sim.servo", "sim.bldc", "sim.gripper", "mock.motor"})
+_MUJOCO_MESH_SUFFIXES = frozenset({".stl", ".obj"})
+_MAX_SINGLE_MESH_BYTES = 10 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +85,9 @@ class CompiledForgeScene:
     ee_site_name: str = "ee_site"
     wrist_ft_site_name: str = "wrist_ft_site"
     urdf_parity_active: bool = False
+    mount_site_names: tuple[tuple[str, str], ...] = ()
+    mesh_assets: tuple[tuple[str, bytes], ...] = ()
+    design_ref: str | None = None
 
 
 def _sanitize_name(raw: str) -> str:
@@ -309,10 +321,485 @@ def _link_geom_xml(
     )
 
 
-def compile_robot_to_mjcf(
+def _format_collision_override_geom(
+    geom_name: str,
+    override: CollisionPrimitiveOverride,
+    *,
+    is_root: bool,
+    has_visual_mesh: bool,
+) -> str:
+    ox, oy, oz = override.origin_xyz
+    qw, qx, qy, qz = _rpy_to_quat_wxyz(*override.origin_rpy)
+    contact_attr = 'contype="0" conaffinity="0"' if is_root else 'contype="1" conaffinity="1"'
+    rgba = "0.22 0.45 0.85 0.18" if has_visual_mesh else "0.22 0.45 0.85 0.92"
+    if override.shape == "box":
+        sx, sy, sz = override.size_xyz
+        size_attr = f'type="box" size="{sx * 0.5:.6f} {sy * 0.5:.6f} {sz * 0.5:.6f}"'
+    elif override.shape == "sphere":
+        size_attr = f'type="sphere" size="{override.radius_m:.6f}"'
+    elif override.shape == "cylinder":
+        size_attr = f'type="cylinder" size="{override.radius_m:.6f} {override.length_m * 0.5:.6f}"'
+    else:
+        size_attr = f'type="capsule" size="{override.radius_m:.6f} {override.length_m * 0.5:.6f}"'
+    return (
+        f'<geom name="{geom_name}" {size_attr} '
+        f'pos="{ox:.6f} {oy:.6f} {oz:.6f}" quat="{qw:.6f} {qx:.6f} {qy:.6f} {qz:.6f}" '
+        f'{contact_attr} condim="4" friction="1.1 0.02 0.005" '
+        f'solimp="0.95 0.99 0.001" solref="0.01 1.0" rgba="{rgba}"/>'
+    )
+
+
+def _format_urdf_primitive_geom(
+    geom_name: str,
+    geom: UrdfGeometry,
+    *,
+    is_collision: bool,
+    is_root: bool,
+    has_visual_mesh: bool,
+) -> str | None:
+    if geom.kind == "mesh":
+        return None
+    ox, oy, oz = geom.origin_xyz
+    qw, qx, qy, qz = _rpy_to_quat_wxyz(*geom.origin_rpy)
+    if geom.kind == "box":
+        sx, sy, sz = geom.size_xyz
+        shape_attr = f'type="box" size="{sx * 0.5:.6f} {sy * 0.5:.6f} {sz * 0.5:.6f}"'
+    elif geom.kind == "sphere":
+        shape_attr = f'type="sphere" size="{geom.radius_m:.6f}"'
+    else:
+        shape_attr = f'type="cylinder" size="{geom.radius_m:.6f} {geom.length_m * 0.5:.6f}"'
+    if is_collision:
+        contact_attr = 'contype="0" conaffinity="0"' if is_root else 'contype="1" conaffinity="1"'
+        rgba = "0.22 0.45 0.85 0.18" if has_visual_mesh else "0.22 0.45 0.85 0.92"
+        return (
+            f'<geom name="{geom_name}" {shape_attr} '
+            f'pos="{ox:.6f} {oy:.6f} {oz:.6f}" quat="{qw:.6f} {qx:.6f} {qy:.6f} {qz:.6f}" '
+            f'{contact_attr} condim="4" friction="1.1 0.02 0.005" '
+            f'solimp="0.95 0.99 0.001" solref="0.01 1.0" rgba="{rgba}"/>'
+        )
+    return (
+        f'<geom name="{geom_name}" {shape_attr} '
+        f'pos="{ox:.6f} {oy:.6f} {oz:.6f}" quat="{qw:.6f} {qx:.6f} {qy:.6f} {qz:.6f}" '
+        f'contype="0" conaffinity="0" rgba="0.68 0.74 0.84 1"/>'
+    )
+
+
+def _select_design_ee_target(design: LoadedRobotDesign) -> tuple[str, tuple[float, float, float]]:
+    for mount in design.manifest.mounts:
+        if mount.name == "tool0":
+            return (mount.parent_link, mount.origin_xyz)
+    link_names = set(design.tree.link_names)
+    for spec in design.manifest.kinematic_groups.values():
+        if spec.role == "manipulator":
+            if spec.end_effector_link is not None and spec.end_effector_link in link_names:
+                return (spec.end_effector_link, (0.0, 0.0, 0.0))
+            last_j = design.tree.joint_by_name(spec.joints[-1])
+            return (last_j.child_link, (0.0, 0.0, 0.0))
+    if design.tree.actuated_joints:
+        return (design.tree.actuated_joints[-1].child_link, (0.0, 0.0, 0.0))
+    return (design.tree.root_link, (0.0, 0.0, 0.0))
+
+
+def _match_design_components(
+    design: LoadedRobotDesign,
+    actuators: list[ComponentDefinition],
+) -> dict[str, ComponentDefinition]:
+    matched: dict[str, ComponentDefinition] = {}
+    joint_names = {j.name for j in design.tree.joints}
+    for comp in actuators:
+        if (
+            comp.bind_to is not None
+            and comp.bind_to.joint is not None
+            and comp.bind_to.joint in joint_names
+            and comp.bind_to.joint not in matched
+        ):
+            matched[comp.bind_to.joint] = comp
+    for comp in actuators:
+        if comp.bind_to is not None:
+            continue
+        if comp.id.value in joint_names and comp.id.value not in matched:
+            matched[comp.id.value] = comp
+    if not matched and len(actuators) == len(design.tree.actuated_joints):
+        for urdf_j, comp in zip(design.tree.actuated_joints, actuators, strict=True):
+            matched[urdf_j.name] = comp
+    return matched
+
+
+def _ensure_binary_stl(raw: bytes) -> bytes | None:
+    """Normalize binary or ASCII STL bytes into valid binary STL for MuJoCo ``stl_decoder``."""
+    if len(raw) >= 84:
+        tri_count = int(struct.unpack_from("<I", raw, 80)[0])
+        if 1 <= tri_count <= 200_000 and len(raw) == 84 + 50 * tri_count:
+            return raw
+
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if "vertex" not in text.lower():
+        return None
+
+    triangles: list[tuple[tuple[float, float, float], list[tuple[float, float, float]]]] = []
+    cur_normal: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    cur_verts: list[tuple[float, float, float]] = []
+    for line in text.splitlines():
+        parts = line.strip().split()
+        if not parts:
+            continue
+        head = parts[0].lower()
+        if head == "facet" and len(parts) >= 5 and parts[1].lower() == "normal":
+            try:
+                cur_normal = (float(parts[2]), float(parts[3]), float(parts[4]))
+            except ValueError:
+                cur_normal = (0.0, 0.0, 0.0)
+            cur_verts = []
+        elif head == "vertex" and len(parts) >= 4:
+            try:
+                v = (float(parts[1]), float(parts[2]), float(parts[3]))
+            except ValueError:
+                continue
+            if all(isfinite(c) for c in v):
+                cur_verts.append(v)
+                if len(cur_verts) == 3:
+                    triangles.append((cur_normal, list(cur_verts)))
+                    cur_verts = []
+
+    if not (1 <= len(triangles) <= 200_000):
+        return None
+    header = b"HIYELX Forge normalized binary STL".ljust(80, b"\x00")[:80]
+    chunks = [header, struct.pack("<I", len(triangles))]
+    for normal, verts in triangles:
+        chunks.append(
+            struct.pack(
+                "<12fH",
+                normal[0],
+                normal[1],
+                normal[2],
+                verts[0][0],
+                verts[0][1],
+                verts[0][2],
+                verts[1][0],
+                verts[1][1],
+                verts[1][2],
+                verts[2][0],
+                verts[2][1],
+                verts[2][2],
+                0,
+            )
+        )
+    return b"".join(chunks)
+
+
+def _compile_design_tree_bodies(
+    design: LoadedRobotDesign,
+    actuators: list[ComponentDefinition],
+    *,
+    joint_damping_scale: float,
+) -> tuple[
+    list[str],
+    list[str],
+    list[str],
+    list[CompiledForgeJoint],
+    list[tuple[str, str]],
+    list[tuple[str, bytes]],
+    str | None,
+]:
+    """Recursively compile a branching ``LoadedRobotDesign`` into MuJoCo MJCF bodies."""
+    matched_comps = _match_design_components(design, actuators)
+    mobile_base_joints: set[str] = set()
+    for gspec in design.manifest.kinematic_groups.values():
+        if gspec.role == "mobile_base":
+            mobile_base_joints.update(gspec.joints)
+
+    mounts_by_link: dict[str, list[MountFrameSpec]] = {}
+    for mount in design.manifest.mounts:
+        mounts_by_link.setdefault(mount.parent_link, []).append(mount)
+
+    ee_link, ee_offset = _select_design_ee_target(design)
+
+    compiled_joints: list[CompiledForgeJoint] = []
+    actuator_lines: list[str] = []
+    asset_lines: list[str] = []
+    mesh_assets: list[tuple[str, bytes]] = []
+    mesh_asset_registry: dict[str, tuple[str, str]] = {}
+    mount_site_names: list[tuple[str, str]] = []
+    body_lines: list[str] = []
+    used_body_names: set[str] = set()
+    used_geom_names: set[str] = set()
+    chassis_body_name: str | None = None
+
+    def _unique_name(base: str, used: set[str]) -> str:
+        candidate = _sanitize_name(base)
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        idx = 2
+        while f"{candidate}_{idx}" in used:
+            idx += 1
+        final = f"{candidate}_{idx}"
+        used.add(final)
+        return final
+
+    def _register_visual_mesh(rel_posix: str, scale: tuple[float, float, float]) -> str | None:
+        resolved_path = (design.root_dir / rel_posix).resolve()
+        if not resolved_path.is_file():
+            return None
+        suffix = resolved_path.suffix.lower()
+        if suffix not in _MUJOCO_MESH_SUFFIXES:
+            return None
+        size_bytes = resolved_path.stat().st_size
+        if size_bytes <= 0 or size_bytes > _MAX_SINGLE_MESH_BYTES:
+            return None
+        cache_key = f"{rel_posix}|{scale[0]:.6f},{scale[1]:.6f},{scale[2]:.6f}"
+        existing = mesh_asset_registry.get(cache_key)
+        if existing is not None:
+            return existing[0]
+        idx = len(mesh_asset_registry)
+        stem = _sanitize_name(Path(rel_posix).stem)
+        mj_mesh_name = f"m_{idx}_{stem}"
+        asset_file = f"mesh_{idx}_{stem}{suffix}"
+        raw_bytes = resolved_path.read_bytes()
+        if suffix == ".stl":
+            normalized_stl = _ensure_binary_stl(raw_bytes)
+            if normalized_stl is None:
+                return None
+            raw_bytes = normalized_stl
+        mesh_assets.append((asset_file, raw_bytes))
+        sx, sy, sz = scale
+        asset_lines.append(
+            f'    <mesh name="{mj_mesh_name}" file="{asset_file}" '
+            f'scale="{sx:.6f} {sy:.6f} {sz:.6f}"/>'
+        )
+        mesh_asset_registry[cache_key] = (mj_mesh_name, asset_file)
+        return mj_mesh_name
+
+    def _emit_link(
+        link: UrdfLink,
+        incoming_joint: UrdfJoint | None,
+        depth: int,
+    ) -> None:
+        nonlocal chassis_body_name
+        indent = "  " * depth
+        is_root = incoming_joint is None
+        mj_body = _unique_name(f"link_{link.name}", used_body_names)
+        if is_root and design.manifest.floating_base:
+            chassis_body_name = mj_body
+
+        if incoming_joint is None:
+            pos_str = "0.000000 0.000000 0.000000"
+            quat_str = "1.000000 0.000000 0.000000 0.000000"
+        else:
+            ox, oy, oz = incoming_joint.origin_xyz
+            qw, qx, qy, qz = _rpy_to_quat_wxyz(*incoming_joint.origin_rpy)
+            pos_str = f"{ox:.6f} {oy:.6f} {oz:.6f}"
+            quat_str = f"{qw:.6f} {qx:.6f} {qy:.6f} {qz:.6f}"
+
+        body_lines.append(f'{indent}<body name="{mj_body}" pos="{pos_str}" quat="{quat_str}">')
+
+        if is_root and design.manifest.floating_base:
+            body_lines.append(f'{indent}  <freejoint name="design_freejoint"/>')
+
+        # Explicit positive-definite inertial keeps MuJoCo stable even with open STL shells.
+        mass = (
+            max(0.015, link.inertial.mass_kg)
+            if link.inertial is not None
+            else (2.0 if is_root else 0.15)
+        )
+        com_x, com_y, com_z = (
+            link.inertial.origin_xyz if link.inertial is not None else (0.0, 0.0, 0.0)
+        )
+        diag_i = max(1e-5, mass * 0.0012)
+        body_lines.append(
+            f'{indent}  <inertial pos="{com_x:.6f} {com_y:.6f} {com_z:.6f}" '
+            f'mass="{mass:.4f}" diaginertia="{diag_i:.6f} {diag_i:.6f} {diag_i:.6f}"/>'
+        )
+
+        # Actuated or passive URDF joint
+        if incoming_joint is not None and incoming_joint.is_actuated:
+            comp = matched_comps.get(incoming_joint.name)
+            ax, ay, az = incoming_joint.axis_xyz
+            mj_jtype = "slide" if incoming_joint.joint_type == "prismatic" else "hinge"
+            if comp is not None:
+                safe_c = _sanitize_name(comp.id.value)
+                is_wheel = incoming_joint.joint_type == "continuous" and (
+                    incoming_joint.name in mobile_base_joints
+                    or "wheel" in incoming_joint.name.lower()
+                    or "wheel" in comp.id.value.lower()
+                )
+                j_kind: ForgeJointKind = "wheel" if is_wheel else "hinge"
+                urdf_lo = (
+                    None
+                    if incoming_joint.joint_type == "continuous"
+                    else incoming_joint.lower
+                )
+                urdf_hi = (
+                    None
+                    if incoming_joint.joint_type == "continuous"
+                    else incoming_joint.upper
+                )
+                spec = _build_joint_spec(
+                    comp,
+                    f"j_{safe_c}",
+                    f"act_{safe_c}",
+                    j_kind,
+                    urdf_lower=urdf_lo,
+                    urdf_upper=urdf_hi,
+                    urdf_max_vel=incoming_joint.max_velocity,
+                    urdf_max_effort=incoming_joint.max_effort,
+                )
+                compiled_joints.append(spec)
+                actuator_lines.append(
+                    f'    <motor name="{spec.mj_actuator_name}" joint="{spec.mj_joint_name}" '
+                    f'ctrllimited="true" ctrlrange="{-spec.max_torque_nm:.4f} '
+                    f'{spec.max_torque_nm:.4f}"/>'
+                )
+                eff_damp = max(0.02, min(0.5, spec.max_torque_nm * 0.025)) * joint_damping_scale
+                armature_val = max(0.002, min(0.025, spec.max_torque_nm * 0.0012))
+                eff_fric = max(0.002, min(0.05, spec.max_torque_nm * 0.002))
+                limit_attr = (
+                    'limited="false"'
+                    if incoming_joint.joint_type == "continuous"
+                    else f'limited="true" range="{spec.min_rad:.6f} {spec.max_rad:.6f}"'
+                )
+                body_lines.append(
+                    f'{indent}  <joint name="{spec.mj_joint_name}" type="{mj_jtype}" '
+                    f'axis="{ax:.6f} {ay:.6f} {az:.6f}" {limit_attr} '
+                    f'damping="{eff_damp:.4f}" armature="{armature_val:.4f}" '
+                    f'frictionloss="{eff_fric:.4f}"/>'
+                )
+            else:
+                passive_j = _sanitize_name(f"passive_{incoming_joint.name}")
+                limit_attr = (
+                    'limited="false"'
+                    if incoming_joint.joint_type == "continuous"
+                    else f'limited="true" range="{incoming_joint.lower:.6f} '
+                    f'{incoming_joint.upper:.6f}"'
+                )
+                body_lines.append(
+                    f'{indent}  <joint name="{passive_j}" type="{mj_jtype}" '
+                    f'axis="{ax:.6f} {ay:.6f} {az:.6f}" {limit_attr} '
+                    f'damping="{0.25 * joint_damping_scale:.4f}" armature="0.005"/>'
+                )
+
+        # Visual STL/OBJ meshes (STRICTLY contype="0" conaffinity="0", never collision!)
+        visual_mesh_emitted = False
+        for v_idx, vgeom in enumerate(link.visuals):
+            if vgeom.kind == "mesh" and vgeom.mesh_filename is not None:
+                mj_mesh_name = _register_visual_mesh(vgeom.mesh_filename, vgeom.mesh_scale)
+                if mj_mesh_name is not None:
+                    gname = _unique_name(f"vis_{link.name}_{v_idx}", used_geom_names)
+                    vox, voy, voz = vgeom.origin_xyz
+                    vqw, vqx, vqy, vqz = _rpy_to_quat_wxyz(*vgeom.origin_rpy)
+                    body_lines.append(
+                        f'{indent}  <geom name="{gname}" type="mesh" mesh="{mj_mesh_name}" '
+                        f'pos="{vox:.6f} {voy:.6f} {voz:.6f}" '
+                        f'quat="{vqw:.6f} {vqx:.6f} {vqy:.6f} {vqz:.6f}" '
+                        f'contype="0" conaffinity="0" rgba="0.72 0.78 0.88 1"/>'
+                    )
+                    visual_mesh_emitted = True
+
+        # Collision geometry: ALWAYS convex primitives (override > primitive URDF > safe fallback)
+        override = design.manifest.collision_overrides.get(link.name)
+        collision_emitted = False
+        if override is not None:
+            cname = _unique_name(f"col_{link.name}", used_geom_names)
+            body_lines.append(
+                f"{indent}  "
+                + _format_collision_override_geom(
+                    cname,
+                    override,
+                    is_root=is_root and not design.manifest.floating_base,
+                    has_visual_mesh=visual_mesh_emitted,
+                )
+            )
+            collision_emitted = True
+        else:
+            for c_idx, cgeom in enumerate(link.collisions):
+                cname = _unique_name(f"col_{link.name}_{c_idx}", used_geom_names)
+                cxml = _format_urdf_primitive_geom(
+                    cname,
+                    cgeom,
+                    is_collision=True,
+                    is_root=is_root and not design.manifest.floating_base,
+                    has_visual_mesh=visual_mesh_emitted,
+                )
+                if cxml is not None:
+                    body_lines.append(f"{indent}  {cxml}")
+                    collision_emitted = True
+
+        if not collision_emitted:
+            # Primitive visual fallback or safe convex capsule toward first child
+            children = design.tree.children_of(link.name)
+            span = children[0].origin_xyz if children else (0.0, 0.0, 0.0)
+            cname = _unique_name(f"col_{link.name}", used_geom_names)
+            dx, dy, dz = span
+            dist = sqrt(dx * dx + dy * dy + dz * dz)
+            contact_attr = (
+                'contype="0" conaffinity="0"'
+                if (is_root and not design.manifest.floating_base)
+                else 'contype="1" conaffinity="1"'
+            )
+            rgba = "0.22 0.45 0.85 0.18" if visual_mesh_emitted else "0.22 0.45 0.85 0.92"
+            if dist >= 0.015:
+                body_lines.append(
+                    f'{indent}  <geom name="{cname}" type="capsule" '
+                    f'fromto="0 0 0 {dx:.6f} {dy:.6f} {dz:.6f}" size="0.018" '
+                    f'{contact_attr} condim="4" friction="1.0 0.02 0.005" rgba="{rgba}"/>'
+                )
+            else:
+                body_lines.append(
+                    f'{indent}  <geom name="{cname}" type="sphere" size="0.016" '
+                    f'{contact_attr} condim="4" friction="1.0 0.02 0.005" rgba="{rgba}"/>'
+                )
+
+        # Named HIYELX mount sites attached to this link
+        for mount in mounts_by_link.get(link.name, ()):
+            site_name = f"mount_{_sanitize_name(mount.name)}"
+            mox, moy, moz = mount.origin_xyz
+            mqw, mqx, mqy, mqz = _rpy_to_quat_wxyz(*mount.origin_rpy)
+            body_lines.append(
+                f'{indent}  <site name="{site_name}" pos="{mox:.6f} {moy:.6f} {moz:.6f}" '
+                f'quat="{mqw:.6f} {mqx:.6f} {mqy:.6f} {mqz:.6f}" '
+                f'size="0.008" rgba="0.10 0.80 0.52 0.9"/>'
+            )
+            mount_site_names.append((mount.name, site_name))
+
+        # Core HIYELX sensor & end-effector sites on the selected EE link
+        if link.name == ee_link:
+            ex, ey, ez = ee_offset
+            body_lines.append(f'{indent}  <site name="imu_site" pos="{ex:.6f} {ey:.6f} {ez:.6f}"/>')
+            body_lines.append(f'{indent}  <site name="ee_site" pos="{ex:.6f} {ey:.6f} {ez:.6f}"/>')
+            body_lines.append(
+                f'{indent}  <site name="wrist_ft_site" pos="{ex:.6f} {ey:.6f} {ez:.6f}"/>'
+            )
+            body_lines.append(
+                f'{indent}  <site name="range_site" pos="{ex:.6f} {ey:.6f} {ez:.6f}" '
+                'zaxis="1 0 0"/>'
+            )
+
+        for child_joint in design.tree.children_of(link.name):
+            child_link = design.tree.link_by_name(child_joint.child_link)
+            _emit_link(child_link, child_joint, depth + 1)
+
+        body_lines.append(f"{indent}</body>")
+
+    root_link = design.tree.link_by_name(design.tree.root_link)
+    _emit_link(root_link, None, depth=2)
+    return (
+        body_lines,
+        actuator_lines,
+        asset_lines,
+        compiled_joints,
+        mount_site_names,
+        mesh_assets,
+        chassis_body_name,
+    )
+
+
+def compile_design_to_mjcf(
+    design: LoadedRobotDesign,
     config: RobotConfig,
     *,
-    kinematic_chain: KinematicChain | None = None,
     obstacles: tuple[SceneObstacle, ...] = (),
     conveyors: tuple[SceneConveyor, ...] = (),
     dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -321,19 +808,72 @@ def compile_robot_to_mjcf(
     floor_friction: float = 1.0,
     joint_damping_scale: float = 1.0,
 ) -> CompiledForgeScene:
-    """Compile a HIYELX ``RobotConfig`` (+ optional URDF chain & scene) into MJCF XML."""
+    """Compile a single-source ``LoadedRobotDesign`` + ``RobotConfig`` into MJCF XML."""
+    return compile_robot_to_mjcf(
+        config,
+        design=design,
+        obstacles=obstacles,
+        conveyors=conveyors,
+        dynamic_bodies=dynamic_bodies,
+        substep_dt=substep_dt,
+        gravity_xyz=gravity_xyz,
+        floor_friction=floor_friction,
+        joint_damping_scale=joint_damping_scale,
+    )
+
+
+def compile_robot_to_mjcf(
+    config: RobotConfig,
+    *,
+    kinematic_chain: KinematicChain | None = None,
+    design: LoadedRobotDesign | None = None,
+    obstacles: tuple[SceneObstacle, ...] = (),
+    conveyors: tuple[SceneConveyor, ...] = (),
+    dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
+    substep_dt: float = 0.002,
+    gravity_xyz: tuple[float, float, float] = (0.0, 0.0, -9.81),
+    floor_friction: float = 1.0,
+    joint_damping_scale: float = 1.0,
+) -> CompiledForgeScene:
+    """Compile a HIYELX ``RobotConfig`` (+ optional RobotDesign or URDF chain) into MJCF XML."""
     actuators = [c for c in config.components if _is_actuator_component(c)]
     sensor_comps = [c for c in config.components if not _is_actuator_component(c)]
     archetype = _detect_archetype(actuators)
 
     compiled_joints: list[CompiledForgeJoint] = []
     actuator_lines: list[str] = []
+    asset_lines: list[str] = []
     equality_lines: list[str] = []
     robot_body_lines: list[str] = []
+    mount_site_names: list[tuple[str, str]] = []
+    mesh_assets: list[tuple[str, bytes]] = []
     chassis_body_name: str | None = None
     urdf_parity_active = False
+    design_ref: str | None = None
 
-    if archetype == "diff_drive":
+    if design is not None:
+        urdf_parity_active = True
+        design_ref = design.manifest.qualified_ref
+        if design.manifest.archetype in {"amr_diff", "amr_skid"}:
+            archetype = "diff_drive"
+        elif design.manifest.archetype in {"arm", "bimanual", "mobile_manipulator", "gimbal"}:
+            archetype = "arm"
+        else:
+            archetype = _detect_archetype(actuators)
+        (
+            robot_body_lines,
+            actuator_lines,
+            asset_lines,
+            compiled_joints,
+            mount_site_names,
+            mesh_assets,
+            chassis_body_name,
+        ) = _compile_design_tree_bodies(
+            design,
+            actuators,
+            joint_damping_scale=joint_damping_scale,
+        )
+    elif archetype == "diff_drive":
         chassis_body_name = "rover_chassis"
         left_comp = next(c for c in actuators if "left_wheel" in c.id.value.lower())
         right_comp = next(c for c in actuators if "right_wheel" in c.id.value.lower())
@@ -675,6 +1215,11 @@ def compile_robot_to_mjcf(
 
     gx, gy, gz = gravity_xyz
     model_name = escape(_sanitize_name(config.robot.id))
+    asset_block = (
+        "\n  <asset>\n" + "\n".join(asset_lines) + "\n  </asset>"
+        if asset_lines
+        else ""
+    )
     equality_block = (
         "\n  <equality>\n" + "\n".join(equality_lines) + "\n  </equality>"
         if equality_lines
@@ -693,8 +1238,9 @@ def compile_robot_to_mjcf(
         f'<mujoco model="{model_name}">\n'
         f'  <compiler angle="radian" autolimits="true"/>\n'
         f'  <option timestep="{substep_dt:.6f}" gravity="{gx:.4f} {gy:.4f} {gz:.4f}" '
-        'integrator="implicitfast" solver="Newton" iterations="45"/>\n'
-        "  <worldbody>\n"
+        'integrator="implicitfast" solver="Newton" iterations="45"/>'
+        + asset_block
+        + "\n  <worldbody>\n"
         + "\n".join(worldbody_sections)
         + "\n  </worldbody>\n"
         "  <actuator>\n"
@@ -719,4 +1265,7 @@ def compile_robot_to_mjcf(
         ee_site_name="ee_site",
         wrist_ft_site_name="wrist_ft_site",
         urdf_parity_active=urdf_parity_active,
+        mount_site_names=tuple(mount_site_names),
+        mesh_assets=tuple(mesh_assets),
+        design_ref=design_ref,
     )
