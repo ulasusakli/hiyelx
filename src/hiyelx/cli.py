@@ -97,9 +97,15 @@ from hiyelx.runtime.history import (
 )
 from hiyelx.sdk import MotorDriverScaffoldError, create_motor_driver_scaffold
 from hiyelx.simulation import (
+    ControllerConfig,
+    DomainRandomizationSpec,
+    ForgeControllerKind,
     SimulatedMotor,
+    generate_synthetic_episodes,
+    is_mujoco_available,
     register_simulated_motor,
     render_simulation_preview_json,
+    run_domain_randomization_suite,
 )
 from hiyelx.studio.launcher import StudioLauncherError, launch_studio, resolve_web_app_root
 
@@ -177,6 +183,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=arguments.seed,
                 as_json=arguments.json,
             )
+    if arguments.command == "verify":
+        return _verify_forge_ci(
+            arguments.path,
+            plan_path=arguments.plan,
+            seeds=arguments.seeds,
+            base_seed=arguments.base_seed,
+            controller=arguments.controller,
+            mass_pct=arguments.mass_pct,
+            friction_pct=arguments.friction_pct,
+            damping_pct=arguments.damping_pct,
+            min_pass_rate=arguments.min_pass_rate,
+            export_episodes_dir=arguments.export_episodes,
+            as_json=arguments.json,
+        )
     if arguments.command == "deploy":
         if arguments.deploy == "plan":
             return _deploy_plan(arguments.path, as_json=arguments.json)
@@ -414,6 +434,63 @@ def _parser() -> argparse.ArgumentParser:
     m_bench.add_argument("path", type=Path, help="path to hiyelx.yaml robot configuration")
     m_bench.add_argument("--seed", type=int, default=42)
     m_bench.add_argument("--json", action="store_true")
+
+    verify_cmd = commands.add_parser(
+        "verify",
+        help="run headless HIYELX Forge Domain Randomization CI/CD verification gate",
+    )
+    verify_cmd.add_argument(
+        "path",
+        type=Path,
+        help="path to a HIYELX project directory or hiyelx.yaml configuration",
+    )
+    verify_cmd.add_argument(
+        "--plan",
+        type=Path,
+        default=None,
+        help="optional signed MotionPlanSnapshot JSON to verify in HIYELX Forge",
+    )
+    verify_cmd.add_argument(
+        "--seeds", type=int, default=5, help="number of randomized physics seeds"
+    )
+    verify_cmd.add_argument("--base-seed", type=int, default=42, help="deterministic base seed")
+    verify_cmd.add_argument(
+        "--controller",
+        choices=("computed_torque", "pid_ff", "impedance"),
+        default="computed_torque",
+        help="Forge dynamics control law",
+    )
+    verify_cmd.add_argument(
+        "--mass-pct",
+        type=float,
+        default=15.0,
+        help="mass randomization bound (+/- percent)",
+    )
+    verify_cmd.add_argument(
+        "--friction-pct",
+        type=float,
+        default=20.0,
+        help="friction randomization bound (+/- percent)",
+    )
+    verify_cmd.add_argument(
+        "--damping-pct",
+        type=float,
+        default=15.0,
+        help="joint damping randomization bound (+/- percent)",
+    )
+    verify_cmd.add_argument(
+        "--min-pass-rate",
+        type=float,
+        default=100.0,
+        help="minimum pass rate percentage required for CI exit code 0",
+    )
+    verify_cmd.add_argument(
+        "--export-episodes",
+        type=Path,
+        default=None,
+        help="optional directory to export labeled 50 Hz synthetic episodes (manifest.json + JSON)",
+    )
+    verify_cmd.add_argument("--json", action="store_true", help="emit machine-readable JSON report")
 
     deploy_parser = commands.add_parser(
         "deploy",
@@ -1313,6 +1390,158 @@ def _motion_benchmark(config_path: Path, *, seed: int, as_json: bool) -> int:
                 f"peak_torque={stats['peak_torque_ratio'] * 100.0:.1f}%"
             )
     return SUCCESS
+
+
+def _verify_forge_ci(
+    path: Path,
+    *,
+    plan_path: Path | None,
+    seeds: int,
+    base_seed: int,
+    controller: str,
+    mass_pct: float,
+    friction_pct: float,
+    damping_pct: float,
+    min_pass_rate: float,
+    export_episodes_dir: Path | None,
+    as_json: bool,
+) -> int:
+    """Execute headless Domain Randomization CI/CD verification in HIYELX Forge."""
+    if not is_mujoco_available():
+        print(
+            "error: HIYELX Forge requires optional 'hiyelx[mujoco]' extra "
+            "(install with: uv add 'hiyelx[mujoco]')",
+            file=sys.stderr,
+        )
+        return FAILURE
+
+    config_path = path / "hiyelx.yaml" if path.is_dir() else path
+    try:
+        config = load_robot_config(config_path)
+    except (ConfigurationError, OSError) as error:
+        print(f"error: failed to load robot config {config_path}: {error}", file=sys.stderr)
+        return FAILURE
+
+    urdf_candidate = config_path.parent / "models" / "robot.urdf"
+    kinematic_chain = None
+    if urdf_candidate.is_file():
+        try:
+            solver = HIYELXSolver.from_project(config_path, urdf_path=urdf_candidate)
+            kinematic_chain = solver.chain
+        except Exception:
+            kinematic_chain = None
+
+    frames: list[dict[str, float]] = []
+    dt = 0.02
+    plan_id: str | None = None
+    if plan_path is not None:
+        try:
+            snapshot = load_plan_snapshot(plan_path, verify=True)
+        except (MotionPlanStoreError, OSError) as error:
+            print(f"error: invalid signed motion plan {plan_path}: {error}", file=sys.stderr)
+            return FAILURE
+        plan_id = snapshot.plan_id
+        dt = snapshot.trajectory.dt_s
+        names = snapshot.trajectory.joint_names
+        frames = [
+            dict(zip(names, pt.positions, strict=True))
+            for pt in snapshot.trajectory.points
+        ]
+    elif kinematic_chain is not None and kinematic_chain.dof > 0:
+        defaults = kinematic_chain.default_joint_positions()
+        bounds = {j.name: (j.limit.lower_rad, j.limit.upper_rad) for j in kinematic_chain.joints}
+        goal_q: dict[str, float] = {}
+        for idx, (jname, mid) in enumerate(defaults.items()):
+            lo, hi = bounds[jname]
+            delta = 0.18 if idx % 2 == 0 else -0.14
+            goal_q[jname] = max(lo + 0.05, min(hi - 0.05, mid + delta))
+        for step_idx in range(30):
+            alpha = step_idx / 29.0
+            smooth = alpha * alpha * (3.0 - 2.0 * alpha)
+            frames.append(
+                {
+                    jname: defaults[jname] + (goal_q[jname] - defaults[jname]) * smooth
+                    for jname in defaults
+                }
+            )
+    else:
+        joint_ids = [c.id.value for c in config.components if c.category.value == "actuator"]
+        for step_idx in range(25):
+            alpha = step_idx / 24.0
+            frames.append({jid: 0.25 * alpha for jid in joint_ids})
+
+    clamped_seeds = max(1, min(50, seeds))
+    dr_spec = DomainRandomizationSpec(
+        mass_scale_pct=max(0.0, mass_pct),
+        friction_scale_pct=max(0.0, friction_pct),
+        damping_scale_pct=max(0.0, damping_pct),
+        seed_count=clamped_seeds,
+        base_seed=base_seed,
+    )
+    ctrl_kind: ForgeControllerKind = (
+        "pid_ff"
+        if controller == "pid_ff"
+        else "impedance"
+        if controller == "impedance"
+        else "computed_torque"
+    )
+    ctrl_cfg = ControllerConfig(architecture=ctrl_kind)
+
+    try:
+        summary = run_domain_randomization_suite(
+            config,
+            frames,
+            spec=dr_spec,
+            dt=dt,
+            kinematic_chain=kinematic_chain,
+            controller=ctrl_cfg,
+        )
+        dataset_summary: dict[str, object] | None = None
+        if export_episodes_dir is not None:
+            bundle = generate_synthetic_episodes(
+                config,
+                frames,
+                spec=dr_spec,
+                dt=dt,
+                kinematic_chain=kinematic_chain,
+                controller=ctrl_cfg,
+                output_dir=export_episodes_dir,
+            )
+            dataset_summary = bundle.to_summary_dict()
+    except Exception as error:
+        print(f"error: HIYELX Forge CI verification failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    gate_passed = summary.pass_rate_pct >= min_pass_rate
+    report_doc: dict[str, object] = {
+        "schema_version": "1",
+        "engine": "hiyelx.forge",
+        "robot_id": config.robot.id,
+        "plan_id": plan_id,
+        "controller": ctrl_kind,
+        "min_pass_rate_pct": min_pass_rate,
+        "gate_passed": gate_passed,
+        "summary": summary.to_dict(),
+        "synthetic_dataset": dataset_summary,
+    }
+    if as_json:
+        print(json.dumps(report_doc, indent=2, sort_keys=True))
+    else:
+        status_label = "PASS" if gate_passed else "FAIL"
+        print(
+            f"hiyelx_verify={status_label} robot={config.robot.id} controller={ctrl_kind} "
+            f"passed={summary.passed_runs}/{summary.total_runs} ({summary.pass_rate_pct:.1f}%) "
+            f"worst_rms_deg={summary.worst_rms_error_deg:.2f} "
+            f"worst_torque_pct={summary.worst_torque_ratio_pct:.1f}"
+        )
+        if dataset_summary is not None:
+            print(
+                f"synthetic_dataset={export_episodes_dir} "
+                f"episodes={dataset_summary['total_episodes']} "
+                f"success={dataset_summary['success_count']} "
+                f"edge_cases={dataset_summary['edge_case_count']}"
+            )
+    return SUCCESS if gate_passed else FAILURE
 
 
 def _deploy_plan(path: Path, *, as_json: bool) -> int:

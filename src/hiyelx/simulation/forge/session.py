@@ -27,11 +27,17 @@ from hiyelx.simulation.backend import (
     SimulationState,
 )
 from hiyelx.simulation.forge.backend import HIYELXForgeBackend, get_forge_kernel_info
-from hiyelx.simulation.forge.verifier import verify_trajectory_in_forge
+from hiyelx.simulation.forge.dataset import generate_synthetic_episodes
+from hiyelx.simulation.forge.verifier import (
+    DomainRandomizationSpec,
+    run_domain_randomization_suite,
+    verify_trajectory_in_forge,
+)
 
 MAX_FORGE_SESSIONS = 4
 MAX_FORGE_STEPS_PER_CALL = 10
 MAX_VERIFY_TRAJECTORY_FRAMES = 400
+MAX_DR_SEEDS = 10
 
 
 def build_simulation_capabilities_document(schema_version: str = "1") -> dict[str, object]:
@@ -326,6 +332,12 @@ class ForgeSessionManager:
         if action == "verify_trajectory":
             return self._handle_verify_trajectory(session_id, entry, payload, schema_version)
 
+        if action == "domain_randomization":
+            return self._handle_domain_randomization(session_id, entry, payload, schema_version)
+
+        if action == "generate_episodes":
+            return self._handle_generate_episodes(session_id, entry, payload, schema_version)
+
         if action == "step":
             return self._handle_step(session_id, entry, payload, schema_version)
 
@@ -522,6 +534,122 @@ class ForgeSessionManager:
             "kernel_version": entry.kernel_version,
             "state": serialize_simulation_state(entry.backend.read_state()),
             "verification": report.to_dict(),
+        }
+
+    def _parse_frames_and_dr_spec(
+        self,
+        payload: Mapping[str, object],
+    ) -> tuple[list[dict[str, float]], float, DomainRandomizationSpec]:
+        raw_frames = payload.get("frames")
+        if not isinstance(raw_frames, list):
+            raise ForgeSessionError("invalid_request", "frames must be a list of joint maps")
+        raw_list = cast(list[object], raw_frames)
+        if len(raw_list) == 0 or len(raw_list) > MAX_VERIFY_TRAJECTORY_FRAMES:
+            raise ForgeSessionError(
+                "invalid_request",
+                f"frames must have 1..{MAX_VERIFY_TRAJECTORY_FRAMES} entries",
+            )
+        parsed_frames: list[dict[str, float]] = []
+        for idx, item in enumerate(raw_list):
+            fmap = _as_float_map(item, f"frames[{idx}]")
+            if fmap is None:
+                raise ForgeSessionError("invalid_request", f"frames[{idx}] must be an object")
+            parsed_frames.append(fmap)
+
+        dt = max(0.005, min(0.05, _as_float(payload.get("dt"), 0.02, "dt")))
+        raw_seeds = payload.get("seed_count", 5)
+        seed_count = (
+            int(raw_seeds)
+            if isinstance(raw_seeds, int) and not isinstance(raw_seeds, bool)
+            else 5
+        )
+        raw_base = payload.get("base_seed", 42)
+        base_seed = (
+            int(raw_base)
+            if isinstance(raw_base, int) and not isinstance(raw_base, bool)
+            else 42
+        )
+        mass_pct = _as_float(payload.get("mass_scale_pct"), 15.0, "mass_scale_pct")
+        fric_pct = _as_float(payload.get("friction_scale_pct"), 20.0, "friction_scale_pct")
+        damp_pct = _as_float(payload.get("damping_scale_pct"), 15.0, "damping_scale_pct")
+        dr = DomainRandomizationSpec(
+            mass_scale_pct=max(0.0, min(50.0, mass_pct)),
+            friction_scale_pct=max(0.0, min(50.0, fric_pct)),
+            damping_scale_pct=max(0.0, min(50.0, damp_pct)),
+            seed_count=max(1, min(MAX_DR_SEEDS, seed_count)),
+            base_seed=max(0, min(999_999, base_seed)),
+        )
+        return parsed_frames, dt, dr
+
+    def _handle_domain_randomization(
+        self,
+        session_id: str,
+        entry: _ForgeSessionEntry,
+        payload: Mapping[str, object],
+        schema_version: str,
+    ) -> dict[str, object]:
+        if entry.forge is None:
+            raise ForgeSessionError(
+                "forge_unavailable",
+                "native Forge kernel required for domain_randomization",
+            )
+        parsed_frames, dt, dr = self._parse_frames_and_dr_spec(payload)
+        summary = run_domain_randomization_suite(
+            entry.config,
+            parsed_frames,
+            spec=dr,
+            dt=dt,
+            obstacles=entry.obstacles,
+            conveyors=entry.conveyors,
+            dynamic_bodies=entry.dynamic_bodies,
+            controller=entry.forge.controller_config,
+        )
+        return {
+            "schema_version": schema_version,
+            "session_id": session_id,
+            "native_physics_active": entry.native_physics_active,
+            "kernel_version": entry.kernel_version,
+            "state": serialize_simulation_state(entry.backend.read_state()),
+            "domain_randomization": summary.to_dict(),
+        }
+
+    def _handle_generate_episodes(
+        self,
+        session_id: str,
+        entry: _ForgeSessionEntry,
+        payload: Mapping[str, object],
+        schema_version: str,
+    ) -> dict[str, object]:
+        if entry.forge is None:
+            raise ForgeSessionError(
+                "forge_unavailable",
+                "native Forge kernel required for generate_episodes",
+            )
+        parsed_frames, dt, dr = self._parse_frames_and_dr_spec(payload)
+        raw_inst = payload.get("task_instruction")
+        instruction = (
+            raw_inst.strip()
+            if isinstance(raw_inst, str) and raw_inst.strip()
+            else "Execute verified 50 Hz trajectory under physical randomization."
+        )
+        bundle = generate_synthetic_episodes(
+            entry.config,
+            parsed_frames,
+            spec=dr,
+            dt=dt,
+            obstacles=entry.obstacles,
+            conveyors=entry.conveyors,
+            dynamic_bodies=entry.dynamic_bodies,
+            controller=entry.forge.controller_config,
+            task_instruction=instruction,
+        )
+        return {
+            "schema_version": schema_version,
+            "session_id": session_id,
+            "native_physics_active": entry.native_physics_active,
+            "kernel_version": entry.kernel_version,
+            "state": serialize_simulation_state(entry.backend.read_state()),
+            "synthetic_dataset": bundle.to_summary_dict(),
         }
 
     def _parse_obstacles(self, raw: object) -> tuple[SceneObstacle, ...]:

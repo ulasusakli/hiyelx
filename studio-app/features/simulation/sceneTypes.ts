@@ -94,6 +94,25 @@ export interface SharedMotionHandoff {
   readonly updatedAt: string;
 }
 
+export type RealToSimFaultKind =
+  | "torque_saturation"
+  | "latency"
+  | "packet_loss"
+  | "sensor_disconnect"
+  | "obstacle_collision";
+
+export interface RealToSimHandoff {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly sequence: number;
+  readonly offsetMs: number;
+  readonly faultCode: string | null;
+  readonly resourceIdentity: string | null;
+  readonly summary: string;
+  readonly suggestedFaultKind: RealToSimFaultKind | null;
+  readonly createdAt: string;
+}
+
 export interface EvaluatedConveyorState {
   readonly spec: ConveyorBeltSpec;
   readonly instantSpeedMps: number;

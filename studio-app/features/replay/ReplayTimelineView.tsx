@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Box,
   History,
   Pause,
   Play,
@@ -12,6 +13,18 @@ import {
 } from "lucide-react";
 import type { ReplayRunSummary, ReplayTimeline } from "@hiyelx/api-client";
 import type { StructuredLogRecord } from "@hiyelx/telemetry";
+import type { RealToSimFaultKind, RealToSimHandoff } from "../simulation/sceneTypes.ts";
+
+function mapFaultCodeToSimKind(faultCode: string | null): RealToSimFaultKind | null {
+  if (!faultCode) return null;
+  const upper = faultCode.toUpperCase();
+  if (upper.includes("TORQUE")) return "torque_saturation";
+  if (upper.includes("LATENCY") || upper.includes("DEADLINE")) return "latency";
+  if (upper.includes("PACKET")) return "packet_loss";
+  if (upper.includes("SENSOR") || upper.includes("DISCONNECT")) return "sensor_disconnect";
+  if (upper.includes("COLLISION") || upper.includes("OBSTACLE")) return "obstacle_collision";
+  return null;
+}
 
 const SPEED_OPTIONS = [0.5, 1.0, 2.0] as const;
 
@@ -295,6 +308,7 @@ export function ReplayTimelineView({
   onSelectRun,
   onRefreshRuns,
   onCorrelateFault,
+  onReplayInForge,
 }: {
   readonly connectedOrigin: string | null;
   readonly liveRuns: readonly ReplayRunSummary[];
@@ -302,6 +316,7 @@ export function ReplayTimelineView({
   readonly onSelectRun: (runId: string) => void;
   readonly onRefreshRuns: () => void;
   readonly onCorrelateFault: (record: StructuredLogRecord) => void;
+  readonly onReplayInForge?: (handoff: RealToSimHandoff) => void;
 }) {
   const isLive = connectedOrigin !== null && liveRuns.length > 0;
   const availableRuns: readonly ReplayRunSummary[] = useMemo(
@@ -394,6 +409,21 @@ export function ReplayTimelineView({
       correlation_id: `replay-${activeTimeline.run.run_id.slice(0, 8)}-seq-${currentFrame.sequence}`,
       fault_code: currentFrame.fault_code,
       message: currentFrame.summary,
+    });
+  }
+
+  function handleSendCurrentToForge() {
+    if (!currentFrame || !activeTimeline || !onReplayInForge) return;
+    onReplayInForge({
+      runId: activeTimeline.run.run_id,
+      sessionId: activeTimeline.run.session_id,
+      sequence: currentFrame.sequence,
+      offsetMs: currentFrame.offset_ms,
+      faultCode: currentFrame.fault_code,
+      resourceIdentity: currentFrame.resource_identity,
+      summary: currentFrame.summary,
+      suggestedFaultKind: mapFaultCodeToSimKind(currentFrame.fault_code),
+      createdAt: new Date().toISOString(),
     });
   }
 
@@ -514,16 +544,28 @@ export function ReplayTimelineView({
                   </p>
                 </div>
 
-                {currentFrame.fault_code && (
-                  <button
-                    type="button"
-                    onClick={handleSendCurrentToDiagnostics}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-600 hover:text-white"
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                    Inspect in Diagnostics
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {onReplayInForge && (
+                    <button
+                      type="button"
+                      onClick={handleSendCurrentToForge}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-600 hover:text-white"
+                    >
+                      <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                      Replay in Forge
+                    </button>
+                  )}
+                  {currentFrame.fault_code && (
+                    <button
+                      type="button"
+                      onClick={handleSendCurrentToDiagnostics}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] font-medium text-rose-700 transition hover:bg-rose-600 hover:text-white"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                      Inspect in Diagnostics
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="flex min-h-0 flex-1 flex-col gap-3">

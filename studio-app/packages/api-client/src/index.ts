@@ -336,6 +336,46 @@ export const forgeVerificationReportSchema = z
   })
   .strict();
 
+export const forgeDomainRandomizationSummarySchema = z
+  .object({
+    total_runs: z.number().int().nonnegative(),
+    passed_runs: z.number().int().nonnegative(),
+    pass_rate_pct: z.number().nonnegative(),
+    worst_rms_error_deg: z.number().nonnegative(),
+    worst_torque_ratio_pct: z.number().nonnegative(),
+    reports: z.array(forgeVerificationReportSchema),
+  })
+  .strict();
+
+export const forgeSyntheticDatasetSummarySchema = z
+  .object({
+    schema: z.literal("hiyelx.synthetic_dataset.v2"),
+    robot_id: z.string(),
+    task_instruction: z.string(),
+    total_episodes: z.number().int().nonnegative(),
+    success_count: z.number().int().nonnegative(),
+    edge_case_count: z.number().int().nonnegative(),
+    total_frames: z.number().int().nonnegative(),
+    exported_dir: z.string().nullable(),
+    episodes: z.array(
+      z
+        .object({
+          episode_id: z.string(),
+          seed: z.number().int(),
+          label: z.enum(["success", "negative_edge_case"]),
+          passed: z.boolean(),
+          failure_reason: z.string().nullable(),
+          frame_count: z.number().int().nonnegative(),
+          rms_tracking_error_deg: z.number().nonnegative(),
+          peak_torque_ratio_pct: z.number().nonnegative(),
+          mass_multiplier: z.number(),
+          friction_multiplier: z.number(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
 export const forgeSessionResponseSchema = z
   .object({
     schema_version: z.literal("1"),
@@ -344,6 +384,8 @@ export const forgeSessionResponseSchema = z
     kernel_version: z.string().nullable(),
     state: forgeSimulationStateSchema,
     verification: forgeVerificationReportSchema.optional(),
+    domain_randomization: forgeDomainRandomizationSummarySchema.optional(),
+    synthetic_dataset: forgeSyntheticDatasetSummarySchema.optional(),
   })
   .strict();
 
@@ -355,6 +397,8 @@ export type ForgeContact = z.infer<typeof forgeContactSchema>;
 export type ForgeWristFt = z.infer<typeof forgeWristFtSchema>;
 export type ForgeSimulationState = z.infer<typeof forgeSimulationStateSchema>;
 export type ForgeVerificationReport = z.infer<typeof forgeVerificationReportSchema>;
+export type ForgeDomainRandomizationSummary = z.infer<typeof forgeDomainRandomizationSummarySchema>;
+export type ForgeSyntheticDatasetSummary = z.infer<typeof forgeSyntheticDatasetSummarySchema>;
 export type ForgeSessionResponse = z.infer<typeof forgeSessionResponseSchema>;
 
 export interface ForgeControllerPayload {
@@ -449,6 +493,29 @@ export type ForgeCommandPayload =
       readonly session_id: string;
       readonly dt?: number;
       readonly frames: readonly Readonly<Record<string, number>>[];
+    }
+  | {
+      readonly action: "domain_randomization";
+      readonly session_id: string;
+      readonly dt?: number;
+      readonly frames: readonly Readonly<Record<string, number>>[];
+      readonly seed_count?: number;
+      readonly base_seed?: number;
+      readonly mass_scale_pct?: number;
+      readonly friction_scale_pct?: number;
+      readonly damping_scale_pct?: number;
+    }
+  | {
+      readonly action: "generate_episodes";
+      readonly session_id: string;
+      readonly dt?: number;
+      readonly frames: readonly Readonly<Record<string, number>>[];
+      readonly seed_count?: number;
+      readonly base_seed?: number;
+      readonly mass_scale_pct?: number;
+      readonly friction_scale_pct?: number;
+      readonly damping_scale_pct?: number;
+      readonly task_instruction?: string;
     }
   | {
       readonly action: "reset";

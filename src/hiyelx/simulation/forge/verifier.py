@@ -82,6 +82,16 @@ class DomainRandomizationSummary:
     worst_torque_ratio_pct: float
     reports: tuple[ForgeVerificationReport, ...]
 
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "total_runs": self.total_runs,
+            "passed_runs": self.passed_runs,
+            "pass_rate_pct": self.pass_rate_pct,
+            "worst_rms_error_deg": self.worst_rms_error_deg,
+            "worst_torque_ratio_pct": self.worst_torque_ratio_pct,
+            "reports": [r.to_dict() for r in self.reports],
+        }
+
 
 def verify_trajectory_in_forge(
     config: RobotConfig,

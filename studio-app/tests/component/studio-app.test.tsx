@@ -453,4 +453,38 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("2 steps")).toBeInTheDocument();
     expect(screen.getByText(/Approach \(\+60mm\)/)).toBeInTheDocument();
   });
+
+  it("closes Real-to-Sim loop (Observe -> Replay in Forge -> Reproduce Incident) and runs Sim-to-Real DR Suite + Synthetic Dataset export", () => {
+    enterCanonicalRoverMachine();
+
+    // 1. Observe: jump to persisted TORQUE_SATURATION fault frame and send to HIYELX Forge
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
+    fireEvent.click(screen.getByRole("button", { name: /Jump to Fault/ }));
+    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Replay in Forge/ }));
+
+    // 2. Simulate opens with Real-to-Sim incident reproduction banner
+    expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
+    const incidentCard = screen.getByLabelText("Real-to-Sim incident reproduction");
+    expect(incidentCard).toHaveTextContent("shoulder_servo");
+    expect(incidentCard).toHaveTextContent("torque_saturation");
+
+    // 3. Reproduce the field incident directly in Forge -> SAFE-STOP ACTIVE
+    fireEvent.click(screen.getByRole("button", { name: /Reproduce Incident in Forge/ }));
+    expect(screen.getByText("SAFE-STOP ACTIVE")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("TORQUE_SATURATION");
+
+    // 4. Reset scene, run 5-seed Domain Randomization CI suite, and generate synthetic dataset
+    fireEvent.click(screen.getByRole("button", { name: /Reset Scene/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Run DR Suite/ }));
+    expect(screen.getByLabelText("Domain randomization CI summary")).toHaveTextContent(
+      "DR CI 5/5 (100%)",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Synthetic Data/ }));
+    const datasetSummary = screen.getByLabelText("Synthetic dataset summary");
+    expect(datasetSummary).toHaveTextContent("5 episodes");
+    expect(screen.getByRole("button", { name: /Export JSON/ })).toBeEnabled();
+  });
 });

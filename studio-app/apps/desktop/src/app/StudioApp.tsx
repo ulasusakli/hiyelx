@@ -134,6 +134,7 @@ import { SimulationStageView } from "../../../../features/simulation/SimulationS
 import {
   createDefaultSharedScene,
   findEnvironmentTemplate,
+  type RealToSimHandoff,
   type SharedMotionHandoff,
   type SharedSimulationScene,
 } from "../../../../features/simulation/sceneTypes.ts";
@@ -249,6 +250,7 @@ function StudioWorkbench() {
     }));
   }
   const [motionHandoff, setMotionHandoff] = useState<SharedMotionHandoff | null>(null);
+  const [realToSimHandoff, setRealToSimHandoff] = useState<RealToSimHandoff | null>(null);
   // Incremented on Save so Motion Lab & 3D Simulation immediately re-sync with saved robot.yaml
   const [savedConfigRevision, setSavedConfigRevision] = useState<number>(0);
   const [builderPanelRequest, setBuilderPanelRequest] = useState<"environment" | null>(null);
@@ -2635,6 +2637,8 @@ function StudioWorkbench() {
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
             motionHandoff={motionHandoff}
+            realToSimHandoff={realToSimHandoff}
+            onDismissRealToSim={() => setRealToSimHandoff(null)}
             onOpenMotion={() => setActiveView("kinematics")}
             onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
             onChangePhysicsEngine={(engine: PhysicsEngine) => {
@@ -2661,6 +2665,13 @@ function StudioWorkbench() {
             onCorrelateFault={(record) => {
               setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
               setActiveView("diagnostics");
+            }}
+            onReplayInForge={(handoff) => {
+              setRealToSimHandoff(handoff);
+              if (validation.ok && validation.config.physics_engine !== "mujoco") {
+                applyConfigUpdate({ ...validation.config, physics_engine: "mujoco" });
+              }
+              setActiveView("simulation");
             }}
           />
         )}
