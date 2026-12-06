@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from math import isfinite
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Literal, cast
 
+from hiyelx.config.v2.models import BackendMode, JointCalibration, PhysicsEngine
+from hiyelx.design.binding import (
+    dump_robot_config_v2_yaml,
+    generate_bound_robot_config,
+    verify_robot_design_binding,
+)
 from hiyelx.design.models import AssetVisibility, DesignArchetype
 from hiyelx.design.package import LoadedRobotDesign
-from hiyelx.design.presets import write_so101_reference_design
+from hiyelx.design.presets import write_bimanual_starter_design, write_so101_reference_design
 from hiyelx.library.provider import (
     LibraryAccessContext,
     LibraryAccessDeniedError,
@@ -117,6 +124,7 @@ def build_design_detail_document(
     return {
         **design.to_summary_dict(),
         "description": design.manifest.description,
+        "forked_from": design.manifest.forked_from,
         "floating_base": design.manifest.floating_base,
         "mesh_url_prefix": prefix,
         "kinematic_groups": groups_payload,
@@ -204,6 +212,45 @@ def list_library_designs_document(
     }
 
 
+def _parse_calibrations(raw: object) -> dict[str, JointCalibration]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise StudioDesignBridgeError("invalid_request", "calibrations must be an object")
+    out: dict[str, JointCalibration] = {}
+    for jname, item in cast(Mapping[object, object], raw).items():
+        if not isinstance(jname, str) or not jname.strip() or not isinstance(item, Mapping):
+            raise StudioDesignBridgeError(
+                "invalid_request", "calibrations must map joint names to calibration objects"
+            )
+        m = cast(Mapping[str, object], item)
+        zero_raw = m.get("zero_offset_rad", 0.0)
+        trim_raw = m.get("trim_rad", 0.0)
+        dir_raw = m.get("direction", 1)
+        if (
+            isinstance(zero_raw, bool)
+            or not isinstance(zero_raw, (int, float))
+            or not isfinite(float(zero_raw))
+            or isinstance(trim_raw, bool)
+            or not isinstance(trim_raw, (int, float))
+            or not isfinite(float(trim_raw))
+        ):
+            raise StudioDesignBridgeError(
+                "invalid_request", f"invalid calibration offsets for {jname!r}"
+            )
+        if dir_raw not in (-1, 1):
+            raise StudioDesignBridgeError(
+                "invalid_request", f"calibration direction for {jname!r} must be 1 or -1"
+            )
+        direction: Literal[-1, 1] = -1 if dir_raw == -1 else 1
+        out[jname.strip()] = JointCalibration(
+            zero_offset_rad=float(zero_raw),
+            direction=direction,
+            trim_rad=float(trim_raw),
+        )
+    return out
+
+
 def handle_library_designs_rpc(
     payload: Mapping[str, object],
     *,
@@ -227,6 +274,21 @@ def handle_library_designs_rpc(
             archetype=archetype,
             schema_version=schema_version,
         )
+
+    if action == "seed_starters":
+        so101_dir = library_root / "designs" / "community" / "so101-arm" / "1.0.0"
+        if not (so101_dir / "design.yaml").is_file():
+            write_so101_reference_design(so101_dir, visibility="community")
+        bim_dir = library_root / "designs" / "community" / "hiyelx-bimanual-starter" / "1.0.0"
+        if not (bim_dir / "design.yaml").is_file():
+            write_bimanual_starter_design(bim_dir, visibility="community")
+        listed = list_library_designs_document(
+            library_root=library_root,
+            workspace_id=workspace_id,
+            schema_version=schema_version,
+        )
+        listed["action"] = "seed_starters"
+        return listed
 
     if action == "detail":
         ref = payload.get("ref")
@@ -269,6 +331,155 @@ def handle_library_designs_rpc(
             "schema_version": schema_version,
             "action": "init_so101",
             "design": build_design_detail_document(design),
+        }
+
+    if action == "fork":
+        ref = payload.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise StudioDesignBridgeError("invalid_request", "ref is required for fork")
+        target_vis = (
+            _parse_optional_visibility(payload.get("target_visibility", "local")) or "local"
+        )
+        target_ws = _parse_optional_workspace_id(
+            payload.get("target_workspace_id", workspace_id)
+        )
+        if target_vis == "workspace" and target_ws is None:
+            raise StudioDesignBridgeError(
+                "invalid_request", "target_workspace_id is required when forking to workspace"
+            )
+        new_id_raw = payload.get("new_id")
+        new_id: str | None = None
+        if new_id_raw is not None and new_id_raw != "":
+            if not isinstance(new_id_raw, str) or not new_id_raw.strip():
+                raise StudioDesignBridgeError("invalid_request", "new_id must be a string")
+            new_id = new_id_raw.strip().lower()
+        provider = LocalFsLibraryProvider(library_root)
+        ctx = LibraryAccessContext(workspace_id=workspace_id)
+        try:
+            forked = provider.fork_design(
+                ref.strip(),
+                ctx,
+                target_visibility=target_vis,
+                target_workspace_id=target_ws,
+                new_id=new_id,
+            )
+        except LibraryAccessDeniedError as err:
+            raise StudioDesignBridgeError("request_rejected", str(err)) from err
+        except (LibraryError, ValueError) as err:
+            raise StudioDesignBridgeError("invalid_request", str(err)) from err
+        return {
+            "schema_version": schema_version,
+            "action": "fork",
+            "design": build_design_detail_document(forked),
+        }
+
+    if action == "publish":
+        ref = payload.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise StudioDesignBridgeError("invalid_request", "ref is required for publish")
+        raw_tvis = payload.get("target_visibility", "community")
+        if raw_tvis not in ("workspace", "community"):
+            raise StudioDesignBridgeError(
+                "invalid_request", "publish target_visibility must be 'workspace' or 'community'"
+            )
+        pub_vis: Literal["workspace", "community"] = (
+            "workspace" if raw_tvis == "workspace" else "community"
+        )
+        target_ws = _parse_optional_workspace_id(
+            payload.get("target_workspace_id", workspace_id)
+        )
+        if pub_vis == "workspace" and target_ws is None:
+            raise StudioDesignBridgeError(
+                "invalid_request", "workspace_id is required when publishing to workspace"
+            )
+        run_smoke = bool(payload.get("run_forge_smoke", False))
+        provider = LocalFsLibraryProvider(library_root)
+        ctx = LibraryAccessContext(workspace_id=workspace_id)
+        try:
+            source = provider.resolve_design(ref.strip(), ctx)
+        except LibraryAccessDeniedError as err:
+            raise StudioDesignBridgeError("request_rejected", str(err)) from err
+        if source is None:
+            raise StudioDesignBridgeError("not_found", f"design {ref!r} not found")
+        try:
+            stored, entry_doc = provider.publish_design(
+                source.root_dir,
+                target_visibility=pub_vis,
+                owner_workspace_id=target_ws if pub_vis == "workspace" else None,
+                run_forge_smoke=run_smoke,
+            )
+        except (LibraryError, ValueError) as err:
+            raise StudioDesignBridgeError("invalid_request", str(err)) from err
+        return {
+            "schema_version": schema_version,
+            "action": "publish",
+            "design": build_design_detail_document(stored),
+            "registry_entry": entry_doc,
+        }
+
+    if action == "scaffold_config":
+        ref = payload.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            raise StudioDesignBridgeError("invalid_request", "ref is required for scaffold_config")
+        raw_backend = payload.get("backend", "sim")
+        if raw_backend not in ("sim", "hardware"):
+            raise StudioDesignBridgeError("invalid_request", "backend must be 'sim' or 'hardware'")
+        backend_mode: BackendMode = "hardware" if raw_backend == "hardware" else "sim"
+        raw_phys = payload.get("physics_engine", "mujoco")
+        if raw_phys not in ("kinematic", "mujoco", "pybullet"):
+            raise StudioDesignBridgeError("invalid_request", "invalid physics_engine")
+        phys_engine: PhysicsEngine = (
+            "kinematic"
+            if raw_phys == "kinematic"
+            else "pybullet"
+            if raw_phys == "pybullet"
+            else "mujoco"
+        )
+        raw_model = payload.get("actuator_model")
+        actuator_model = (
+            raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else None
+        )
+        raw_robot_id = payload.get("robot_id")
+        robot_id = (
+            raw_robot_id.strip()
+            if isinstance(raw_robot_id, str) and raw_robot_id.strip()
+            else None
+        )
+        raw_robot_name = payload.get("robot_name")
+        robot_name = (
+            raw_robot_name.strip()
+            if isinstance(raw_robot_name, str) and raw_robot_name.strip()
+            else None
+        )
+        include_mounts = bool(payload.get("include_mounts", True))
+        calibrations = _parse_calibrations(payload.get("calibrations"))
+
+        provider = LocalFsLibraryProvider(library_root)
+        ctx = LibraryAccessContext(workspace_id=workspace_id)
+        try:
+            design = provider.resolve_design(ref.strip(), ctx)
+        except LibraryAccessDeniedError as err:
+            raise StudioDesignBridgeError("request_rejected", str(err)) from err
+        if design is None:
+            raise StudioDesignBridgeError("not_found", f"design {ref!r} not found")
+
+        config = generate_bound_robot_config(
+            design,
+            robot_id=robot_id,
+            robot_name=robot_name,
+            backend=backend_mode,
+            physics_engine=phys_engine,
+            actuator_model=actuator_model,
+            include_mounts=include_mounts,
+            calibrations=calibrations,
+        )
+        verification = verify_robot_design_binding(config, design)
+        return {
+            "schema_version": schema_version,
+            "action": "scaffold_config",
+            "design_ref": design.manifest.qualified_ref,
+            "robot_yaml": dump_robot_config_v2_yaml(config),
+            "verification": verification.to_dict(),
         }
 
     raise StudioDesignBridgeError("invalid_request", f"unsupported library action {action!r}")

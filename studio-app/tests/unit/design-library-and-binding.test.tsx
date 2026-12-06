@@ -1,0 +1,264 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StudioApiClient } from "@hiyelx/api-client";
+import {
+  hardwareToLogicalRad,
+  logicalToHardwareRad,
+  patchRobotConfigYamlRoundTrip,
+  validateRobotConfigYaml,
+} from "@hiyelx/config-engine";
+import type { Workspace } from "@hiyelx/workspace-engine";
+import { DesignLibraryPanel } from "../../features/configuration/DesignLibraryPanel.tsx";
+
+const MOCK_WORKSPACE: Workspace = {
+  id: "ws-lab-1",
+  name: "HIYELX Robotics Lab",
+  slug: "ws-lab",
+  description: "Local bench robotics lab",
+  planTier: "local",
+  dataRegion: "local-only",
+  seatLimit: 1,
+  invitePolicy: "post_seed_locked",
+  defaultPhysicsEngine: "mujoco",
+  defaultMotionProfile: "toppra",
+  billing: {
+    planName: "Pre-Seed Local",
+    billingEmail: "lab@hiyelx.local",
+    companyName: "HIYELX",
+    taxId: "",
+    country: "TR",
+    monthlyUsd: 0,
+    paymentStatus: "preseed_free",
+    cardLast4: null,
+  },
+  createdAt: "2026-12-05T00:00:00Z",
+  members: [],
+};
+
+describe("@hiyelx/config-engine RobotDesign v2 bindings & calibration", () => {
+  it("validates and round-trips design_ref, bind_to, and calibration cleanly", () => {
+    const yaml = `
+# Bench SO-101 config
+schema_version: "2"
+backend: hardware
+physics_engine: mujoco
+robot:
+  id: so101-bench
+  name: SO-101 Bench
+  version: 1.0.0
+  design_ref: community/so101-arm@1.0.0
+components:
+  - id: shoulder_pan
+    category: actuator
+    model: sts3215.servo
+    bind_to:
+      joint: shoulder_pan
+    calibration:
+      zero_offset_rad: 0.25
+      direction: -1
+      trim_rad: 0.04
+    settings:
+      bus_id: 1
+  - id: wrist_camera
+    category: spatial
+    model: sim.range_sensor
+    bind_to:
+      mount: wrist_camera_mount
+    settings:
+      min_range_m: 0.03
+      max_range_m: 2.0
+      fov_deg: 60.0
+`;
+    const parsed = validateRobotConfigYaml(yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    expect(parsed.config.robot.design_ref).toBe("community/so101-arm@1.0.0");
+    const pan = parsed.config.components[0]!;
+    expect(pan.bind_to?.joint).toBe("shoulder_pan");
+    expect(pan.calibration?.direction).toBe(-1);
+
+    const hw = logicalToHardwareRad(0.5, pan.calibration!);
+    expect(hardwareToLogicalRad(hw, pan.calibration!)).toBeCloseTo(0.5, 9);
+
+    const patched = patchRobotConfigYamlRoundTrip(yaml, {
+      ...parsed.config,
+      robot: { ...parsed.config.robot, name: "SO-101 Calibrated" },
+    });
+    expect(patched).toContain("# Bench SO-101 config");
+    expect(patched).toContain("design_ref: community/so101-arm@1.0.0");
+    expect(patched).toContain("joint: shoulder_pan");
+    expect(patched).toContain("zero_offset_rad: 0.25");
+  });
+
+  it("rejects bind_to when both joint and mount are set", () => {
+    const invalidYaml = `
+schema_version: "2"
+robot:
+  id: bad-bind
+  name: Bad Bind
+components:
+  - id: j1
+    category: actuator
+    model: sim.servo
+    bind_to:
+      joint: shoulder_pan
+      mount: tool0
+`;
+    const parsed = validateRobotConfigYaml(invalidYaml);
+    expect(parsed.ok).toBe(false);
+  });
+});
+
+describe("StudioApiClient fork / publish / scaffold_config RPCs", () => {
+  it("validates seedStarterDesigns, forkLibraryDesign, and scaffoldDesignConfig responses", async () => {
+    const validCap = "B".repeat(43);
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("X-HIYELX-Studio-Capability")).toBe(validCap);
+      const body = JSON.parse(String(init?.body ?? "{}")) as { action?: string };
+
+      if (body.action === "seed_starters") {
+        return new Response(
+          JSON.stringify({
+            schema_version: "1",
+            action: "seed_starters",
+            workspace_id: "ws-lab",
+            count: 2,
+            designs: [
+              {
+                ref: "community/so101-arm@1.0.0",
+                id: "so101-arm",
+                name: "SO-101",
+                version: "1.0.0",
+                archetype: "arm",
+                visibility: "community",
+                owner_workspace_id: null,
+                author: "hiyelx",
+                license: "Apache-2.0",
+                sha256: "aaa111",
+              },
+              {
+                ref: "community/hiyelx-bimanual-starter@1.0.0",
+                id: "hiyelx-bimanual-starter",
+                name: "Bimanual",
+                version: "1.0.0",
+                archetype: "bimanual",
+                visibility: "community",
+                owner_workspace_id: null,
+                author: "hiyelx",
+                license: "Apache-2.0",
+                sha256: "bbb222",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (body.action === "scaffold_config") {
+        return new Response(
+          JSON.stringify({
+            schema_version: "1",
+            action: "scaffold_config",
+            design_ref: "community/so101-arm@1.0.0",
+            robot_yaml: 'schema_version: "2"\nrobot:\n  id: so101\n  name: SO101\ncomponents: []\n',
+            verification: {
+              valid: true,
+              design_ref: "community/so101-arm@1.0.0",
+              bound_joints: ["shoulder_pan"],
+              unbound_actuated_joints: [],
+              bound_mounts: ["wrist_camera_mount"],
+              calibrated_components: ["shoulder_pan"],
+              errors: [],
+              warnings: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("not found", { status: 404 });
+    });
+
+    const client = new StudioApiClient({
+      origin: "http://127.0.0.1:43124",
+      capability: validCap,
+      fetchImpl: fetchMock,
+    });
+
+    const seeded = await client.seedStarterDesigns("ws-lab");
+    expect(seeded.count).toBe(2);
+
+    const scaf = await client.scaffoldDesignConfig({
+      ref: "community/so101-arm@1.0.0",
+      backend: "hardware",
+      actuator_model: "sts3215.servo",
+      calibrations: {
+        shoulder_pan: { zero_offset_rad: 0.1, direction: -1, trim_rad: 0.0 },
+      },
+    });
+    expect(scaf.verification.valid).toBe(true);
+    expect(scaf.design_ref).toBe("community/so101-arm@1.0.0");
+  });
+});
+
+describe("DesignLibraryPanel (Local / Workspace / Community & Hardware Binding UI)", () => {
+  it("forks a Community design to Workspace, calibrates a joint, and binds valid hiyelx.yaml", async () => {
+    const appliedCalls: { yaml: string; ref: string }[] = [];
+
+    render(
+      <DesignLibraryPanel
+        workspace={MOCK_WORKSPACE}
+        onApplyBoundRobotYaml={(yaml, ref) => appliedCalls.push({ yaml, ref })}
+        onClose={() => undefined}
+      />,
+    );
+
+    // Filter to Community scope and verify SO-101 & Bimanual are present
+    fireEvent.click(screen.getByRole("tab", { name: /Community/i }));
+    expect(screen.getAllByText(/SO-101 Desktop Manipulator/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/HIYELX Dual-Arm Bimanual Starter/i).length).toBeGreaterThan(0);
+
+    // Fork SO-101 into private Workspace scope
+    fireEvent.click(screen.getByRole("button", { name: /Fork to Workspace/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/workspace\/ws-lab\/so101-arm-ws@1\.0\.0/i).length).toBeGreaterThan(0);
+    });
+
+    // Switch to hardware mode + STS3215 driver + invert shoulder_pan direction & set zero offset
+    fireEvent.change(screen.getByLabelText(/Binding runtime backend/i), {
+      target: { value: "hardware" },
+    });
+    fireEvent.change(screen.getByLabelText(/Actuator driver preset/i), {
+      target: { value: "sts3215.servo" },
+    });
+    fireEvent.change(screen.getByLabelText(/Zero offset for shoulder_pan/i), {
+      target: { value: "0.25" },
+    });
+    fireEvent.click(screen.getByLabelText(/Invert direction for shoulder_pan/i));
+
+    // Apply bound config into machine robot.yaml
+    fireEvent.click(screen.getByRole("button", { name: /Bind & Apply to robot\.yaml/i }));
+
+    await waitFor(() => {
+      expect(appliedCalls).toHaveLength(1);
+    });
+
+    const applied = appliedCalls[0]!;
+    expect(applied.ref).toBe("workspace/ws-lab/so101-arm-ws@1.0.0");
+    const validated = validateRobotConfigYaml(applied.yaml);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+
+    expect(validated.config.backend).toBe("hardware");
+    expect(validated.config.robot.design_ref).toBe("workspace/ws-lab/so101-arm-ws@1.0.0");
+    const pan = validated.config.components.find((c) => c.id === "shoulder_pan");
+    expect(pan?.model).toBe("sts3215.servo");
+    expect(pan?.bind_to?.joint).toBe("shoulder_pan");
+    expect(pan?.calibration?.direction).toBe(-1);
+    expect(pan?.calibration?.zero_offset_rad).toBeCloseTo(0.25, 6);
+    const cam = validated.config.components.find((c) => c.id === "wrist_camera_mount");
+    expect(cam?.bind_to?.mount).toBe("wrist_camera_mount");
+  });
+});

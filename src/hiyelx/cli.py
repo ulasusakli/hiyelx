@@ -21,7 +21,7 @@ from hiyelx.acceptance import (
 )
 from hiyelx.components.mock import register_mock_components
 from hiyelx.config import ConfigurationError, RuntimeConfig, load_config
-from hiyelx.config.v2 import RobotConfig, load_robot_config
+from hiyelx.config.v2 import BackendMode, PhysicsEngine, RobotConfig, load_robot_config
 from hiyelx.config.v3 import (
     ZeroTouchProvisioningSpec,
     load_machine_config_v3,
@@ -31,8 +31,12 @@ from hiyelx.design import (
     AssetVisibility,
     DesignArchetype,
     DesignPackageError,
+    dump_robot_config_v2_yaml,
+    generate_bound_robot_config,
     import_urdf_design,
+    load_robot_design,
     validate_robot_design,
+    verify_robot_design_binding,
     write_so101_reference_design,
 )
 from hiyelx.drivers.dynamixel import register_dynamixel_xl430_motor
@@ -268,6 +272,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 library_root=arguments.root,
                 forge_smoke=arguments.forge_smoke,
                 registry_out=arguments.registry_out,
+                as_json=arguments.json,
+            )
+        if arguments.design == "bind":
+            return _design_bind(
+                arguments.design_target,
+                out_path=arguments.out,
+                backend=arguments.backend,
+                physics_engine=arguments.physics,
+                actuator_model=arguments.actuator_model,
+                library_root=arguments.root,
+                workspace_id=arguments.workspace,
                 as_json=arguments.json,
             )
     if arguments.command == "deploy":
@@ -687,6 +702,35 @@ def _parser() -> argparse.ArgumentParser:
         help="optional output path for static community-registry entry JSON",
     )
     d_pub.add_argument("--json", action="store_true")
+
+    d_bind = design_sub.add_parser(
+        "bind",
+        help="generate a bound hiyelx.yaml v2 (design_ref + bind_to + calibration) for a design",
+    )
+    d_bind.add_argument(
+        "design_target",
+        help="local Robot Design directory path or scoped library ref (e.g. local/so101-arm@1.0.0)",
+    )
+    d_bind.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="optional output path for generated hiyelx.yaml (prints to stdout when omitted)",
+    )
+    d_bind.add_argument("--backend", choices=("sim", "hardware"), default="sim")
+    d_bind.add_argument(
+        "--physics",
+        choices=("kinematic", "mujoco", "pybullet"),
+        default="mujoco",
+    )
+    d_bind.add_argument(
+        "--actuator-model",
+        default=None,
+        help="override actuator model (e.g. sim.servo, dynamixel.xl430, sts3215.servo, pwm.mg996r)",
+    )
+    d_bind.add_argument("--root", type=Path, default=None, help="override local library directory")
+    d_bind.add_argument("--workspace", default=None, help="caller workspace id for private scope")
+    d_bind.add_argument("--json", action="store_true")
 
     deploy_parser = commands.add_parser(
         "deploy",
@@ -1992,6 +2036,75 @@ def _design_publish(
             f"dir={stored.root_dir}"
         )
     return SUCCESS
+
+
+def _design_bind(
+    design_target: str,
+    *,
+    out_path: Path | None,
+    backend: str,
+    physics_engine: str,
+    actuator_model: str | None,
+    library_root: Path | None,
+    workspace_id: str | None,
+    as_json: bool,
+) -> int:
+    candidate_dir = Path(design_target)
+    try:
+        if candidate_dir.is_dir() and (candidate_dir / "design.yaml").is_file():
+            loaded = load_robot_design(candidate_dir)
+        else:
+            provider = LocalFsLibraryProvider(library_root)
+            ctx = LibraryAccessContext(workspace_id=workspace_id)
+            resolved = provider.resolve_design(design_target, ctx)
+            if resolved is None:
+                print(f"error: robot design {design_target!r} not found", file=sys.stderr)
+                return FAILURE
+            loaded = resolved
+    except (LibraryError, DesignPackageError, OSError) as error:
+        print(f"error: failed to load design {design_target!r}: {error}", file=sys.stderr)
+        return FAILURE
+
+    backend_mode: BackendMode = "hardware" if backend == "hardware" else "sim"
+    phys: PhysicsEngine = (
+        "kinematic"
+        if physics_engine == "kinematic"
+        else "pybullet"
+        if physics_engine == "pybullet"
+        else "mujoco"
+    )
+    cfg = generate_bound_robot_config(
+        loaded,
+        backend=backend_mode,
+        physics_engine=phys,
+        actuator_model=actuator_model,
+    )
+    report = verify_robot_design_binding(cfg, loaded)
+    rendered_yaml = dump_robot_config_v2_yaml(cfg)
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered_yaml, encoding="utf-8")
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "design_ref": loaded.manifest.qualified_ref,
+                    "written": str(out_path) if out_path is not None else None,
+                    "verification": report.to_dict(),
+                    "robot_yaml": rendered_yaml,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    elif out_path is not None:
+        print(f"design_ref={loaded.manifest.qualified_ref}")
+        print(f"written={out_path}")
+        print(f"bound_joints={len(report.bound_joints)} bound_mounts={len(report.bound_mounts)}")
+    else:
+        print(rendered_yaml, end="")
+    return SUCCESS if report.valid else FAILURE
 
 
 def _deploy_plan(path: Path, *, as_json: bool) -> int:

@@ -751,6 +751,7 @@ export const libraryDesignMountSchema = z.object({
 });
 
 export const libraryDesignDetailSchema = libraryDesignSummarySchema.extend({
+  forked_from: z.string().nullable().optional(),
   root_link: z.string().min(1),
   floating_base: z.boolean(),
   mesh_url_prefix: z.string(),
@@ -770,7 +771,7 @@ export const libraryDesignDetailSchema = libraryDesignSummarySchema.extend({
 
 export const libraryDesignListResponseSchema = z.object({
   schema_version: z.literal("1"),
-  action: z.literal("list"),
+  action: z.enum(["list", "seed_starters"]),
   workspace_id: z.string().nullable(),
   count: z.number().int().nonnegative(),
   designs: z.array(libraryDesignSummarySchema),
@@ -778,8 +779,28 @@ export const libraryDesignListResponseSchema = z.object({
 
 export const libraryDesignDetailResponseSchema = z.object({
   schema_version: z.literal("1"),
-  action: z.enum(["detail", "init_so101"]),
+  action: z.enum(["detail", "init_so101", "fork", "publish"]),
   design: libraryDesignDetailSchema,
+  registry_entry: z.record(z.string(), z.unknown()).optional(),
+});
+
+export const bindingVerificationReportSchema = z.object({
+  valid: z.boolean(),
+  design_ref: z.string(),
+  bound_joints: z.array(z.string()),
+  unbound_actuated_joints: z.array(z.string()),
+  bound_mounts: z.array(z.string()),
+  calibrated_components: z.array(z.string()),
+  errors: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+
+export const libraryScaffoldConfigResponseSchema = z.object({
+  schema_version: z.literal("1"),
+  action: z.literal("scaffold_config"),
+  design_ref: z.string().min(1),
+  robot_yaml: z.string().min(1),
+  verification: bindingVerificationReportSchema,
 });
 
 export type LibraryDesignSummary = z.infer<typeof libraryDesignSummarySchema>;
@@ -787,6 +808,8 @@ export type LibraryDesignDetail = z.infer<typeof libraryDesignDetailSchema>;
 export type LibraryDesignMount = z.infer<typeof libraryDesignMountSchema>;
 export type LibraryDesignListResponse = z.infer<typeof libraryDesignListResponseSchema>;
 export type LibraryDesignDetailResponse = z.infer<typeof libraryDesignDetailResponseSchema>;
+export type BindingVerificationReport = z.infer<typeof bindingVerificationReportSchema>;
+export type LibraryScaffoldConfigResponse = z.infer<typeof libraryScaffoldConfigResponseSchema>;
 
 export interface StudioApiClientOptions {
   readonly origin: string;
@@ -1175,6 +1198,93 @@ export class StudioApiClient {
     return this.postLibraryDesigns(
       { action: "init_so101", ...options },
       libraryDesignDetailResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Seeds canonical community starter designs (SO-101 arm + Bimanual dual-arm) locally.
+   */
+  async seedStarterDesigns(
+    workspaceId?: string,
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignListResponse> {
+    return this.postLibraryDesigns(
+      { action: "seed_starters", ...(workspaceId ? { workspace_id: workspaceId } : {}) },
+      libraryDesignListResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Forks an accessible Robot Design into a private workspace or local copy.
+   */
+  async forkLibraryDesign(
+    options: {
+      readonly ref: string;
+      readonly workspace_id?: string;
+      readonly target_visibility?: LibraryVisibility;
+      readonly target_workspace_id?: string;
+      readonly new_id?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignDetailResponse> {
+    return this.postLibraryDesigns(
+      { action: "fork", ...options },
+      libraryDesignDetailResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Validates and publishes a Robot Design into workspace or community scope.
+   */
+  async publishLibraryDesign(
+    options: {
+      readonly ref: string;
+      readonly workspace_id?: string;
+      readonly target_visibility: "workspace" | "community";
+      readonly target_workspace_id?: string;
+      readonly run_forge_smoke?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignDetailResponse> {
+    return this.postLibraryDesigns(
+      { action: "publish", ...options },
+      libraryDesignDetailResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Generates a bound `hiyelx.yaml` v2 (`design_ref` + `bind_to` + `calibration`) for a design.
+   */
+  async scaffoldDesignConfig(
+    options: {
+      readonly ref: string;
+      readonly workspace_id?: string;
+      readonly backend?: "sim" | "hardware";
+      readonly physics_engine?: "kinematic" | "mujoco" | "pybullet";
+      readonly actuator_model?: string;
+      readonly robot_id?: string;
+      readonly robot_name?: string;
+      readonly include_mounts?: boolean;
+      readonly calibrations?: Readonly<
+        Record<
+          string,
+          {
+            readonly zero_offset_rad: number;
+            readonly direction: 1 | -1;
+            readonly trim_rad: number;
+          }
+        >
+      >;
+    },
+    signal?: AbortSignal,
+  ): Promise<LibraryScaffoldConfigResponse> {
+    return this.postLibraryDesigns(
+      { action: "scaffold_config", ...options },
+      libraryScaffoldConfigResponseSchema,
       signal,
     );
   }

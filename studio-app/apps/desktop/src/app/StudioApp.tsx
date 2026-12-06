@@ -2566,6 +2566,7 @@ function StudioWorkbench() {
             dagValidation={dagValidation}
             connectedOrigin={connectedOrigin}
             connectionError={connectionError}
+            apiClient={apiClientRef.current}
             forgeKernelStatus={forgeKernelStatus}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}

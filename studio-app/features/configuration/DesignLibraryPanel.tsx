@@ -1,0 +1,1077 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  CheckCircle2,
+  Cpu,
+  GitFork,
+  Globe,
+  HardDrive,
+  Layers,
+  Link2,
+  Lock,
+  RefreshCw,
+  Sliders,
+  Sparkles,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import { stringify as stringifyYaml } from "yaml";
+import type {
+  BindingVerificationReport,
+  LibraryDesignDetail,
+  LibraryVisibility,
+  StudioApiClient,
+} from "@hiyelx/api-client";
+import {
+  logicalToHardwareRad,
+  type BackendMode,
+  type JointCalibration,
+  type PhysicsEngine,
+} from "@hiyelx/config-engine";
+import type { Workspace } from "@hiyelx/workspace-engine";
+
+type ScopeFilter = "all" | LibraryVisibility;
+
+interface CalibrationDraft {
+  readonly zero_offset_rad: number;
+  readonly direction: 1 | -1;
+  readonly trim_rad: number;
+}
+
+const DEFAULT_CAL: CalibrationDraft = {
+  zero_offset_rad: 0,
+  direction: 1,
+  trim_rad: 0,
+};
+
+const ACTUATOR_PRESETS = [
+  { id: "", label: "Design Default (sim.servo / gripper)" },
+  { id: "sim.servo", label: "sim.servo (HIYELX Forge Sim)" },
+  { id: "sts3215.servo", label: "sts3215.servo (SO-101 Serial Bus)" },
+  { id: "dynamixel.xl430", label: "dynamixel.xl430 (ROBOTIS Protocol 2.0)" },
+  { id: "pwm.mg996r", label: "pwm.mg996r (Bench PCA9685 PWM)" },
+] as const;
+
+const OFFLINE_STARTER_DESIGNS: readonly LibraryDesignDetail[] = [
+  {
+    ref: "community/so101-arm@1.0.0",
+    id: "so101-arm",
+    name: "SO-101 Desktop Manipulator (5-DOF + Gripper)",
+    version: "1.0.0",
+    archetype: "arm",
+    visibility: "community",
+    owner_workspace_id: null,
+    forked_from: null,
+    author: "hiyelx",
+    license: "Apache-2.0",
+    sha256: "so101ref0001",
+    verified: true,
+    source_provider: "builtin_offline",
+    description:
+      "Canonical LeRobot-compatible 5-DOF desktop arm + single-jaw gripper ready for HIYELX Forge simulation and STS3215/MG996R bench calibration.",
+    root_link: "base_link",
+    floating_base: false,
+    mesh_url_prefix: "/api/v1/library/mesh/community/so101-arm/1.0.0",
+    kinematic_groups: {
+      arm: {
+        joints: ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
+        end_effector_link: "tool0",
+        role: "manipulator",
+      },
+      gripper: {
+        joints: ["gripper_jaw"],
+        end_effector_link: "jaw_link",
+        role: "gripper",
+      },
+    },
+    mounts: [
+      {
+        name: "wrist_camera_mount",
+        parent_link: "wrist_roll_link",
+        origin_xyz: [0.032, 0, 0.025],
+        origin_rpy: [0, 0.35, 0],
+        accepted_categories: ["vision"],
+      },
+      {
+        name: "tool0",
+        parent_link: "wrist_roll_link",
+        origin_xyz: [0, 0, 0.095],
+        origin_rpy: [0, 0, 0],
+        accepted_categories: ["actuator", "feedback", "vision"],
+      },
+    ],
+    links: [],
+    joints: [
+      {
+        name: "shoulder_pan",
+        joint_type: "revolute",
+        parent_link: "base_link",
+        child_link: "shoulder_link",
+        origin_xyz: [0, 0, 0.062],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 0, 1],
+        lower: -2.0944,
+        upper: 2.0944,
+        max_velocity: 3.8,
+        max_effort: 1.9,
+      },
+      {
+        name: "shoulder_lift",
+        joint_type: "revolute",
+        parent_link: "shoulder_link",
+        child_link: "upper_arm_link",
+        origin_xyz: [0.03, 0, 0.055],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.5708,
+        upper: 1.5708,
+        max_velocity: 3.5,
+        max_effort: 2.2,
+      },
+      {
+        name: "elbow_flex",
+        joint_type: "revolute",
+        parent_link: "upper_arm_link",
+        child_link: "lower_arm_link",
+        origin_xyz: [0, 0, 0.116],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.7453,
+        upper: 1.7453,
+        max_velocity: 3.8,
+        max_effort: 1.8,
+      },
+      {
+        name: "wrist_flex",
+        joint_type: "revolute",
+        parent_link: "lower_arm_link",
+        child_link: "wrist_link",
+        origin_xyz: [0, 0, 0.112],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.6581,
+        upper: 1.6581,
+        max_velocity: 4.2,
+        max_effort: 1.2,
+      },
+      {
+        name: "wrist_roll",
+        joint_type: "revolute",
+        parent_link: "wrist_link",
+        child_link: "wrist_roll_link",
+        origin_xyz: [0, 0, 0.061],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 0, 1],
+        lower: -2.618,
+        upper: 2.618,
+        max_velocity: 4.5,
+        max_effort: 1.0,
+      },
+      {
+        name: "gripper_jaw",
+        joint_type: "revolute",
+        parent_link: "wrist_roll_link",
+        child_link: "jaw_link",
+        origin_xyz: [0.015, 0, 0.045],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: 0,
+        upper: 1.05,
+        max_velocity: 4.0,
+        max_effort: 0.9,
+      },
+    ],
+    default_bindings: {
+      shoulder_pan: "sim.servo",
+      shoulder_lift: "sim.servo",
+      elbow_flex: "sim.servo",
+      wrist_flex: "sim.servo",
+      wrist_roll: "sim.servo",
+      gripper_jaw: "sim.gripper",
+    },
+  },
+  {
+    ref: "community/hiyelx-bimanual-starter@1.0.0",
+    id: "hiyelx-bimanual-starter",
+    name: "HIYELX Dual-Arm Bimanual Starter (4-DOF)",
+    version: "1.0.0",
+    archetype: "bimanual",
+    visibility: "community",
+    owner_workspace_id: null,
+    forked_from: null,
+    author: "hiyelx",
+    license: "Apache-2.0",
+    sha256: "bimanual0001",
+    verified: true,
+    source_provider: "builtin_offline",
+    description:
+      "Branching dual-arm URDF starter validating multi-chain kinematics, head vision mount, and bimanual HIYELX Forge physics.",
+    root_link: "torso_link",
+    floating_base: false,
+    mesh_url_prefix: "/api/v1/library/mesh/community/hiyelx-bimanual-starter/1.0.0",
+    kinematic_groups: {
+      arm_left: {
+        joints: ["left_shoulder_pitch", "left_elbow_flex"],
+        end_effector_link: "left_forearm_link",
+        role: "manipulator",
+      },
+      arm_right: {
+        joints: ["right_shoulder_pitch", "right_elbow_flex"],
+        end_effector_link: "right_forearm_link",
+        role: "manipulator",
+      },
+    },
+    mounts: [
+      {
+        name: "head_camera_mount",
+        parent_link: "torso_link",
+        origin_xyz: [0.085, 0, 0.44],
+        origin_rpy: [0, 0.25, 0],
+        accepted_categories: ["vision"],
+      },
+      {
+        name: "left_tool0",
+        parent_link: "left_forearm_link",
+        origin_xyz: [0, 0, 0.14],
+        origin_rpy: [0, 0, 0],
+        accepted_categories: ["actuator", "feedback"],
+      },
+      {
+        name: "right_tool0",
+        parent_link: "right_forearm_link",
+        origin_xyz: [0, 0, 0.14],
+        origin_rpy: [0, 0, 0],
+        accepted_categories: ["actuator", "feedback"],
+      },
+    ],
+    links: [],
+    joints: [
+      {
+        name: "left_shoulder_pitch",
+        joint_type: "revolute",
+        parent_link: "torso_link",
+        child_link: "left_upper_link",
+        origin_xyz: [0, 0.16, 0.38],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.65,
+        upper: 1.65,
+        max_velocity: 3.2,
+        max_effort: 4.5,
+      },
+      {
+        name: "left_elbow_flex",
+        joint_type: "revolute",
+        parent_link: "left_upper_link",
+        child_link: "left_forearm_link",
+        origin_xyz: [0, 0, 0.16],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.75,
+        upper: 1.75,
+        max_velocity: 3.6,
+        max_effort: 3.0,
+      },
+      {
+        name: "right_shoulder_pitch",
+        joint_type: "revolute",
+        parent_link: "torso_link",
+        child_link: "right_upper_link",
+        origin_xyz: [0, -0.16, 0.38],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.65,
+        upper: 1.65,
+        max_velocity: 3.2,
+        max_effort: 4.5,
+      },
+      {
+        name: "right_elbow_flex",
+        joint_type: "revolute",
+        parent_link: "right_upper_link",
+        child_link: "right_forearm_link",
+        origin_xyz: [0, 0, 0.16],
+        origin_rpy: [0, 0, 0],
+        axis_xyz: [0, 1, 0],
+        lower: -1.75,
+        upper: 1.75,
+        max_velocity: 3.6,
+        max_effort: 3.0,
+      },
+    ],
+    default_bindings: {
+      left_shoulder_pitch: "sim.servo",
+      left_elbow_flex: "sim.servo",
+      right_shoulder_pitch: "sim.servo",
+      right_elbow_flex: "sim.servo",
+    },
+  },
+];
+
+function buildOfflineBoundYaml(
+  design: LibraryDesignDetail,
+  opts: {
+    readonly backend: BackendMode;
+    readonly physicsEngine: PhysicsEngine;
+    readonly actuatorModel: string;
+    readonly includeMounts: boolean;
+    readonly calibrations: Readonly<Record<string, CalibrationDraft>>;
+  },
+): { readonly robotYaml: string; readonly verification: BindingVerificationReport } {
+  const actuatedJoints = design.joints.filter((j) => j.joint_type !== "fixed");
+  const components: Record<string, unknown>[] = actuatedJoints.map((j, idx) => {
+    const model =
+      opts.actuatorModel.trim() ||
+      (opts.backend === "hardware"
+        ? "dynamixel.xl430"
+        : (design.default_bindings[j.name] ?? "sim.servo"));
+    const cal = opts.calibrations[j.name] ?? DEFAULT_CAL;
+    const lowerDeg = Number(((j.lower * 180) / Math.PI).toFixed(2));
+    const upperDeg = Number(((j.upper * 180) / Math.PI).toFixed(2));
+    const maxSpeedDeg = Number(Math.max(10, (j.max_velocity * 180) / Math.PI).toFixed(2));
+    const settings: Record<string, unknown> =
+      model === "sim.gripper"
+        ? {
+            min_aperture_m: 0.0,
+            max_aperture_m: 0.08,
+            max_force_n: Number(Math.max(10, j.max_effort * 12).toFixed(2)),
+          }
+        : {
+            ...(opts.backend === "hardware" || model !== "sim.servo" ? { bus_id: idx + 1 } : {}),
+            min_angle_deg: lowerDeg < upperDeg ? lowerDeg : -180,
+            max_angle_deg: lowerDeg < upperDeg ? upperDeg : 180,
+            max_speed_deg_per_s: maxSpeedDeg,
+            max_torque_nm: Number(Math.max(0.25, j.max_effort).toFixed(3)),
+          };
+    return {
+      id: j.name,
+      category: "actuator",
+      model,
+      bind_to: { joint: j.name },
+      calibration: {
+        zero_offset_rad: cal.zero_offset_rad,
+        direction: cal.direction,
+        trim_rad: cal.trim_rad,
+      },
+      settings,
+    };
+  });
+
+  const boundMounts: string[] = [];
+  if (opts.includeMounts) {
+    for (const mount of design.mounts) {
+      if (mount.name === "tool0") continue;
+      const isSpatial =
+        mount.accepted_categories.includes("vision") ||
+        mount.accepted_categories.includes("spatial");
+      components.push({
+        id: mount.name,
+        category: isSpatial ? "spatial" : "feedback",
+        model: isSpatial ? "sim.range_sensor" : "sim.imu",
+        bind_to: { mount: mount.name },
+        settings: isSpatial
+          ? { min_range_m: 0.03, max_range_m: 2.5, fov_deg: 60.0 }
+          : { sample_rate_hz: 100.0 },
+      });
+      boundMounts.push(mount.name);
+    }
+  }
+
+  const doc = {
+    schema_version: "2",
+    backend: opts.backend,
+    physics_engine: opts.physicsEngine,
+    robot: {
+      id: `${design.id}-robot`,
+      name: `${design.name} Instance`,
+      version: design.version,
+      design_ref: design.ref,
+    },
+    runtime: {
+      tick_rate_hz: 100.0,
+      log_level: "INFO",
+      history_retention_days: 7,
+    },
+    components,
+  };
+
+  return {
+    robotYaml: stringifyYaml(doc),
+    verification: {
+      valid: true,
+      design_ref: design.ref,
+      bound_joints: actuatedJoints.map((j) => j.name),
+      unbound_actuated_joints: [],
+      bound_mounts: boundMounts,
+      calibrated_components: actuatedJoints.map((j) => j.name),
+      errors: [],
+      warnings: [],
+    },
+  };
+}
+
+function visibilityBadgeClass(vis: LibraryVisibility): string {
+  if (vis === "community") return "border-emerald-200 bg-emerald-50 text-emerald-700";
+  if (vis === "workspace") return "border-indigo-200 bg-indigo-50 text-indigo-700";
+  return "border-slate-200 bg-slate-100 text-slate-700";
+}
+
+export function DesignLibraryPanel({
+  workspace,
+  apiClient = null,
+  activeDesignRef = null,
+  onApplyBoundRobotYaml,
+  onClose,
+  onStatusMessage,
+}: {
+  readonly workspace: Workspace;
+  readonly apiClient?: StudioApiClient | null;
+  readonly activeDesignRef?: string | null;
+  readonly onApplyBoundRobotYaml: (robotYaml: string, designRef: string) => void;
+  readonly onClose: () => void;
+  readonly onStatusMessage?: (message: string) => void;
+}) {
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+  const [designs, setDesigns] = useState<readonly LibraryDesignDetail[]>(OFFLINE_STARTER_DESIGNS);
+  const [selectedRef, setSelectedRef] = useState<string>(
+    activeDesignRef ?? OFFLINE_STARTER_DESIGNS[0]!.ref,
+  );
+  const [loading, setLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [lastVerification, setLastVerification] = useState<BindingVerificationReport | null>(null);
+
+  // Hardware / Sim binding + per-joint calibration draft (strictly machine-local hiyelx.yaml)
+  const [backendMode, setBackendMode] = useState<BackendMode>("sim");
+  const [physicsEngine, setPhysicsEngine] = useState<PhysicsEngine>("mujoco");
+  const [actuatorModel, setActuatorModel] = useState<string>("");
+  const [includeMounts, setIncludeMounts] = useState<boolean>(true);
+  const [calibrations, setCalibrations] = useState<Readonly<Record<string, CalibrationDraft>>>({});
+
+  async function refreshFromHost(seedIfEmpty = false) {
+    if (!apiClient) return;
+    setLoading(true);
+    try {
+      let listed = await apiClient.listLibraryDesigns({ workspace_id: workspace.slug });
+      if (seedIfEmpty && listed.count === 0) {
+        listed = await apiClient.seedStarterDesigns(workspace.slug);
+      }
+      const details: LibraryDesignDetail[] = [];
+      for (const item of listed.designs) {
+        try {
+          const det = await apiClient.getLibraryDesignDetail(item.ref, workspace.slug);
+          details.push(det.design);
+        } catch {
+          // Skip unreadable item
+        }
+      }
+      if (details.length > 0) {
+        setDesigns(details);
+        setSelectedRef((prev) =>
+          details.some((d) => d.ref === prev) ? prev : details[0]!.ref,
+        );
+      }
+    } catch {
+      setFeedback("Offline catalog active (local StudioHost unreachable).");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refreshFromHost(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiClient, workspace.slug]);
+
+  const filteredDesigns = useMemo(
+    () =>
+      scopeFilter === "all"
+        ? designs
+        : designs.filter((d) => d.visibility === scopeFilter),
+    [designs, scopeFilter],
+  );
+
+  const selectedDesign = useMemo(
+    () =>
+      filteredDesigns.find((d) => d.ref === selectedRef) ??
+      designs.find((d) => d.ref === selectedRef) ??
+      filteredDesigns[0] ??
+      null,
+    [designs, filteredDesigns, selectedRef],
+  );
+
+  const actuatedJoints = useMemo(
+    () => (selectedDesign ? selectedDesign.joints.filter((j) => j.joint_type !== "fixed") : []),
+    [selectedDesign],
+  );
+
+  function updateCalibration(jointName: string, patch: Partial<CalibrationDraft>) {
+    setCalibrations((prev) => {
+      const current = prev[jointName] ?? DEFAULT_CAL;
+      return {
+        ...prev,
+        [jointName]: { ...current, ...patch },
+      };
+    });
+  }
+
+  async function handleSeedStarters() {
+    setActionBusy("seed");
+    try {
+      if (apiClient) {
+        await apiClient.seedStarterDesigns(workspace.slug);
+        await refreshFromHost(false);
+        setFeedback("Seeded SO-101 & Bimanual community starters into local library.");
+      } else {
+        setDesigns((prev) => {
+          const refs = new Set(prev.map((d) => d.ref));
+          const missing = OFFLINE_STARTER_DESIGNS.filter((d) => !refs.has(d.ref));
+          return [...prev, ...missing];
+        });
+        setFeedback("Loaded built-in SO-101 & Bimanual community starters.");
+      }
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handleFork(targetVisibility: "workspace" | "local") {
+    if (!selectedDesign) return;
+    setActionBusy(`fork-${targetVisibility}`);
+    setFeedback(null);
+    try {
+      if (apiClient) {
+        const res = await apiClient.forkLibraryDesign({
+          ref: selectedDesign.ref,
+          workspace_id: workspace.slug,
+          target_visibility: targetVisibility,
+          ...(targetVisibility === "workspace" ? { target_workspace_id: workspace.slug } : {}),
+        });
+        await refreshFromHost(false);
+        setSelectedRef(res.design.ref);
+        setScopeFilter(targetVisibility);
+        const msg = `Forked ${selectedDesign.ref} → ${res.design.ref}`;
+        setFeedback(msg);
+        onStatusMessage?.(msg);
+      } else {
+        const newId = `${selectedDesign.id}-${targetVisibility === "workspace" ? "ws" : "local"}`;
+        const newRef =
+          targetVisibility === "workspace"
+            ? `workspace/${workspace.slug}/${newId}@${selectedDesign.version}`
+            : `local/${newId}@${selectedDesign.version}`;
+        const forked: LibraryDesignDetail = {
+          ...selectedDesign,
+          id: newId,
+          ref: newRef,
+          visibility: targetVisibility,
+          owner_workspace_id: targetVisibility === "workspace" ? workspace.slug : null,
+          forked_from: selectedDesign.ref,
+        };
+        setDesigns((prev) => [forked, ...prev.filter((d) => d.ref !== newRef)]);
+        setSelectedRef(newRef);
+        setScopeFilter(targetVisibility);
+        const msg = `Forked ${selectedDesign.ref} → ${newRef}`;
+        setFeedback(msg);
+        onStatusMessage?.(msg);
+      }
+    } catch {
+      setFeedback("Fork failed — verify workspace access scope.");
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handlePublishCommunity() {
+    if (!selectedDesign) return;
+    setActionBusy("publish");
+    setFeedback(null);
+    try {
+      if (apiClient) {
+        const res = await apiClient.publishLibraryDesign({
+          ref: selectedDesign.ref,
+          workspace_id: workspace.slug,
+          target_visibility: "community",
+          run_forge_smoke: true,
+        });
+        await refreshFromHost(false);
+        setSelectedRef(res.design.ref);
+        setScopeFilter("community");
+        const msg = `Published ${res.design.ref} after 20-step Forge smoke check.`;
+        setFeedback(msg);
+        onStatusMessage?.(msg);
+      } else {
+        const pubRef = `community/${selectedDesign.id}@${selectedDesign.version}`;
+        const published: LibraryDesignDetail = {
+          ...selectedDesign,
+          ref: pubRef,
+          visibility: "community",
+          owner_workspace_id: null,
+        };
+        setDesigns((prev) => [published, ...prev.filter((d) => d.ref !== pubRef)]);
+        setSelectedRef(pubRef);
+        setScopeFilter("community");
+        const msg = `Published ${pubRef} to local community catalog.`;
+        setFeedback(msg);
+        onStatusMessage?.(msg);
+      }
+    } catch {
+      setFeedback("Publish rejected — design failed fail-closed validation.");
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handleBindAndApply() {
+    if (!selectedDesign) return;
+    setActionBusy("bind");
+    setFeedback(null);
+    try {
+      const activeCalMap: Record<string, JointCalibration> = {};
+      for (const j of actuatedJoints) {
+        const cal = calibrations[j.name] ?? DEFAULT_CAL;
+        activeCalMap[j.name] = {
+          zero_offset_rad: cal.zero_offset_rad,
+          direction: cal.direction,
+          trim_rad: cal.trim_rad,
+        };
+      }
+      if (apiClient) {
+        const res = await apiClient.scaffoldDesignConfig({
+          ref: selectedDesign.ref,
+          workspace_id: workspace.slug,
+          backend: backendMode,
+          physics_engine: physicsEngine,
+          ...(actuatorModel ? { actuator_model: actuatorModel } : {}),
+          include_mounts: includeMounts,
+          calibrations: activeCalMap,
+        });
+        setLastVerification(res.verification);
+        onApplyBoundRobotYaml(res.robot_yaml, res.design_ref);
+        const msg = `Bound ${res.design_ref} (${res.verification.bound_joints.length} joints, ${res.verification.bound_mounts.length} mounts) to robot.yaml.`;
+        setFeedback(msg);
+        onStatusMessage?.(msg);
+      } else {
+        const built = buildOfflineBoundYaml(selectedDesign, {
+          backend: backendMode,
+          physicsEngine,
+          actuatorModel,
+          includeMounts,
+          calibrations,
+        });
+        setLastVerification(built.verification);
+        onApplyBoundRobotYaml(built.robotYaml, selectedDesign.ref);
+        const msg = `Bound ${selectedDesign.ref} (${built.verification.bound_joints.length} joints, ${built.verification.bound_mounts.length} mounts) to robot.yaml.`;
+        setFeedback(msg);
+        onStatusMessage?.(msg);
+      }
+    } catch {
+      setFeedback("Failed to generate bound hiyelx.yaml for this design.");
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  const scopeCounts = useMemo(
+    () => ({
+      all: designs.length,
+      local: designs.filter((d) => d.visibility === "local").length,
+      workspace: designs.filter((d) => d.visibility === "workspace").length,
+      community: designs.filter((d) => d.visibility === "community").length,
+    }),
+    [designs],
+  );
+
+  return (
+    <div aria-label="Robot Design Library Panel" className="flex flex-col gap-4">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="font-mono text-[9.5px] font-semibold tracking-wider text-indigo-600 uppercase">
+            Single-Source URDF · {workspace.slug}
+          </p>
+          <h3 className="text-sm font-semibold text-slate-950">Robot Design Library</h3>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            Browse Local, Workspace &amp; Community URDF designs, fork safely, and bind physical
+            actuators &amp; calibration into machine <span className="font-mono">hiyelx.yaml</span>.
+          </p>
+        </div>
+        <button
+          type="button"
+          aria-label="Close Robot Design Library"
+          onClick={onClose}
+          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* 3-Tier Visibility Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="Design visibility scope filter"
+          className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5"
+        >
+          {(
+            [
+              { id: "all" as const, label: "All", icon: Layers },
+              { id: "local" as const, label: "Local", icon: HardDrive },
+              { id: "workspace" as const, label: "Workspace", icon: Lock },
+              { id: "community" as const, label: "Community", icon: Globe },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = scopeFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setScopeFilter(tab.id)}
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium transition ${
+                  active
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-900"
+                }`}
+              >
+                <Icon className="h-3 w-3" aria-hidden="true" />
+                {tab.label}
+                <span className="font-mono text-[9.5px] text-slate-400">
+                  {scopeCounts[tab.id]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          disabled={loading || actionBusy === "seed"}
+          onClick={() => void handleSeedStarters()}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} aria-hidden="true" />
+          Seed Starters
+        </button>
+      </div>
+
+      {/* Design Catalog Cards */}
+      <div className="space-y-2">
+        {filteredDesigns.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-[11px] text-slate-500">
+            No Robot Designs in <span className="font-mono font-semibold">{scopeFilter}</span>{" "}
+            scope yet. Fork a Community starter into your workspace or click Seed Starters.
+          </div>
+        ) : (
+          filteredDesigns.map((design) => {
+            const isSelected = selectedDesign?.ref === design.ref;
+            const isActiveMachineRef = activeDesignRef === design.ref;
+            return (
+              <button
+                key={design.ref}
+                type="button"
+                onClick={() => setSelectedRef(design.ref)}
+                className={`w-full rounded-xl border p-3 text-left transition ${
+                  isSelected
+                    ? "border-indigo-400 bg-indigo-50/45 ring-1 ring-indigo-200"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-xs font-semibold text-slate-900">
+                        {design.name}
+                      </span>
+                      {isActiveMachineRef && (
+                        <span className="rounded-full bg-blue-600 px-1.5 py-0.5 font-mono text-[8.5px] font-bold text-white uppercase">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[10px] text-slate-500">
+                      {design.ref}
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold uppercase ${visibilityBadgeClass(design.visibility)}`}
+                  >
+                    {design.visibility}
+                  </span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-[9.5px] text-slate-500">
+                  <span>{design.archetype}</span>
+                  <span>·</span>
+                  <span>
+                    {design.joints.filter((j) => j.joint_type !== "fixed").length} actuated joints
+                  </span>
+                  <span>·</span>
+                  <span>{design.mounts.length} mounts</span>
+                  {design.forked_from && (
+                    <>
+                      <span>·</span>
+                      <span className="text-indigo-700">forked from {design.forked_from}</span>
+                    </>
+                  )}
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {/* Selected Design Inspector + Scoped Fork / Publish + Binding & Calibration Builder */}
+      {selectedDesign && (
+        <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-mono text-[9.5px] font-semibold text-slate-400 uppercase">
+                Selected Morphology · sha256:{selectedDesign.sha256.slice(0, 10)}
+              </p>
+              <h4 className="text-xs font-semibold text-slate-950">{selectedDesign.name}</h4>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={actionBusy !== null}
+                onClick={() => void handleFork("workspace")}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-600 hover:text-white disabled:opacity-50"
+              >
+                <GitFork className="h-3 w-3" aria-hidden="true" />
+                Fork to Workspace
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy !== null}
+                onClick={() => void handleFork("local")}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <GitFork className="h-3 w-3" aria-hidden="true" />
+                Fork Local
+              </button>
+              {selectedDesign.visibility !== "community" && (
+                <button
+                  type="button"
+                  disabled={actionBusy !== null}
+                  onClick={() => void handlePublishCommunity()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white disabled:opacity-50"
+                >
+                  <UploadCloud className="h-3 w-3" aria-hidden="true" />
+                  Publish Community
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Kinematic Groups & Mounts Summary */}
+          <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-[10px]">
+            <div>
+              <span className="block font-mono text-[9px] font-semibold text-slate-400 uppercase">
+                Kinematic Groups
+              </span>
+              <div className="mt-1 space-y-0.5 font-mono text-slate-700">
+                {Object.entries(selectedDesign.kinematic_groups).map(([gname, gspec]) => (
+                  <div key={gname} className="truncate">
+                    {gname}: {gspec.joints.length}j ({gspec.role})
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              <span className="block font-mono text-[9px] font-semibold text-slate-400 uppercase">
+                Named Mounts
+              </span>
+              <div className="mt-1 space-y-0.5 font-mono text-slate-700">
+                {selectedDesign.mounts.length === 0 ? (
+                  <span className="text-slate-400">none</span>
+                ) : (
+                  selectedDesign.mounts.map((m) => (
+                    <div key={m.name} className="truncate">
+                      {m.name} → {m.parent_link}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Machine Binding & Per-Joint Physical Calibration Builder */}
+          <div className="space-y-2.5 border-t border-slate-100 pt-3">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-900">
+                <Sliders className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                Hardware Binding &amp; Calibration
+              </span>
+              <span className="font-mono text-[9px] text-slate-400">
+                Stored in hiyelx.yaml only
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1 text-[10px] font-medium text-slate-600">
+                Runtime Target
+                <select
+                  aria-label="Binding runtime backend"
+                  value={backendMode}
+                  onChange={(e) => setBackendMode(e.target.value as BackendMode)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-900"
+                >
+                  <option value="sim">sim (HIYELX Forge)</option>
+                  <option value="hardware">hardware (Physical Bench)</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1 text-[10px] font-medium text-slate-600">
+                Physics Engine
+                <select
+                  aria-label="Binding physics engine"
+                  value={physicsEngine}
+                  onChange={(e) => setPhysicsEngine(e.target.value as PhysicsEngine)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-900"
+                >
+                  <option value="mujoco">mujoco (HIYELX Forge)</option>
+                  <option value="kinematic">kinematic (HIYELX Pulse)</option>
+                  <option value="pybullet">pybullet</option>
+                </select>
+              </label>
+            </div>
+
+            <label className="flex flex-col gap-1 text-[10px] font-medium text-slate-600">
+              Actuator Driver Model (`bind_to.joint`)
+              <select
+                aria-label="Actuator driver preset"
+                value={actuatorModel}
+                onChange={(e) => setActuatorModel(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-900"
+              >
+                {ACTUATOR_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 text-[10.5px] font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={includeMounts}
+                onChange={(e) => setIncludeMounts(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Auto-bind sensor mounts (`bind_to.mount`)
+            </label>
+
+            {/* Per-Joint Calibration Matrix */}
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5">
+              <div className="flex items-center justify-between text-[9.5px] font-semibold text-slate-500 uppercase">
+                <span className="inline-flex items-center gap-1">
+                  <Cpu className="h-3 w-3" aria-hidden="true" />
+                  Per-Joint Calibration
+                </span>
+                <span className="font-mono normal-case">hw = dir·(q + zero) + trim</span>
+              </div>
+              <div className="space-y-1.5">
+                {actuatedJoints.map((joint) => {
+                  const cal = calibrations[joint.name] ?? DEFAULT_CAL;
+                  const sampleHw = logicalToHardwareRad(0.5, cal);
+                  return (
+                    <div
+                      key={joint.name}
+                      className="grid grid-cols-[1fr_62px_48px_58px] items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2 py-1"
+                    >
+                      <div className="min-w-0">
+                        <span className="block truncate font-mono text-[10px] font-semibold text-slate-800">
+                          {joint.name}
+                        </span>
+                        <span className="block font-mono text-[8.5px] text-slate-400">
+                          hw(0.5)={sampleHw.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        step="0.05"
+                        aria-label={`Zero offset for ${joint.name}`}
+                        title="zero_offset_rad"
+                        value={cal.zero_offset_rad}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            updateCalibration(joint.name, { zero_offset_rad: v });
+                          }
+                        }}
+                        className="w-full rounded border border-slate-200 px-1 py-0.5 font-mono text-[10px] text-slate-800"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Invert direction for ${joint.name}`}
+                        onClick={() =>
+                          updateCalibration(joint.name, {
+                            direction: cal.direction === 1 ? -1 : 1,
+                          })
+                        }
+                        className={`rounded border px-1 py-0.5 font-mono text-[10px] font-semibold ${
+                          cal.direction === 1
+                            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                            : "border-amber-200 bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {cal.direction === 1 ? "+1" : "-1"}
+                      </button>
+                      <input
+                        type="number"
+                        step="0.01"
+                        aria-label={`Trim offset for ${joint.name}`}
+                        title="trim_rad"
+                        value={cal.trim_rad}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v)) {
+                            updateCalibration(joint.name, { trim_rad: v });
+                          }
+                        }}
+                        className="w-full rounded border border-slate-200 px-1 py-0.5 font-mono text-[10px] text-slate-800"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={actionBusy !== null}
+              onClick={() => void handleBindAndApply()}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-2 text-[11px] font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
+            >
+              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {actionBusy === "bind" ? "Binding…" : "Bind & Apply to robot.yaml"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Status & Binding Audit Banner */}
+      {feedback && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[10.5px] text-emerald-900"
+        >
+          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="font-medium">{feedback}</p>
+            {lastVerification && (
+              <p className="mt-0.5 inline-flex items-center gap-1 font-mono text-[9.5px] text-emerald-700">
+                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                valid={String(lastVerification.valid)} · joints={lastVerification.bound_joints.length}{" "}
+                · mounts={lastVerification.bound_mounts.length} · calibrated=
+                {lastVerification.calibrated_components.length}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

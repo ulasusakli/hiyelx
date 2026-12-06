@@ -222,3 +222,167 @@ def write_so101_reference_design(
     )
     (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
     return load_robot_design(out)
+
+
+BIMANUAL_STARTER_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_bimanual_starter">
+  <link name="torso_link">
+    <inertial><mass value="4.2"/><origin xyz="0 0 0.22"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.22"/>
+      <geometry><box size="0.16 0.26 0.44"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.22"/>
+      <geometry><box size="0.16 0.26 0.44"/></geometry>
+    </collision>
+  </link>
+
+  <link name="left_upper_link">
+    <inertial><mass value="0.32"/><origin xyz="0 0 0.08"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.08"/>
+      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.08"/>
+      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_shoulder_pitch" type="revolute">
+    <parent link="torso_link"/>
+    <child link="left_upper_link"/>
+    <origin xyz="0.0 0.16 0.38" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.65" upper="1.65" velocity="3.2" effort="4.5"/>
+  </joint>
+
+  <link name="left_forearm_link">
+    <inertial><mass value="0.20"/><origin xyz="0 0 0.07"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.07"/>
+      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.07"/>
+      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_elbow_flex" type="revolute">
+    <parent link="left_upper_link"/>
+    <child link="left_forearm_link"/>
+    <origin xyz="0 0 0.16" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.75" upper="1.75" velocity="3.6" effort="3.0"/>
+  </joint>
+
+  <link name="right_upper_link">
+    <inertial><mass value="0.32"/><origin xyz="0 0 0.08"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.08"/>
+      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.08"/>
+      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_shoulder_pitch" type="revolute">
+    <parent link="torso_link"/>
+    <child link="right_upper_link"/>
+    <origin xyz="0.0 -0.16 0.38" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.65" upper="1.65" velocity="3.2" effort="4.5"/>
+  </joint>
+
+  <link name="right_forearm_link">
+    <inertial><mass value="0.20"/><origin xyz="0 0 0.07"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.07"/>
+      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.07"/>
+      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_elbow_flex" type="revolute">
+    <parent link="right_upper_link"/>
+    <child link="right_forearm_link"/>
+    <origin xyz="0 0 0.16" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.75" upper="1.75" velocity="3.6" effort="3.0"/>
+  </joint>
+</robot>
+"""
+
+
+def write_bimanual_starter_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+) -> LoadedRobotDesign:
+    """Write a branching Dual-Arm Bimanual reference Robot Design package to ``dest_dir``."""
+    out = Path(dest_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.urdf").write_text(BIMANUAL_STARTER_URDF_XML, encoding="utf-8")
+
+    manifest = RobotDesignManifest(
+        id="hiyelx-bimanual-starter",
+        name="HIYELX Dual-Arm Bimanual Starter (4-DOF)",
+        version="1.0.0",
+        archetype="bimanual",
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        license="Apache-2.0",
+        description=(
+            "Branching dual-arm URDF starter validating multi-chain kinematics, "
+            "head vision mount, and bimanual HIYELX Forge physics."
+        ),
+        urdf="model.urdf",
+        floating_base=False,
+        kinematic_groups={
+            "arm_left": KinematicGroupSpec(
+                joints=("left_shoulder_pitch", "left_elbow_flex"),
+                end_effector_link="left_forearm_link",
+                role="manipulator",
+            ),
+            "arm_right": KinematicGroupSpec(
+                joints=("right_shoulder_pitch", "right_elbow_flex"),
+                end_effector_link="right_forearm_link",
+                role="manipulator",
+            ),
+        },
+        mounts=(
+            MountFrameSpec(
+                name="head_camera_mount",
+                parent_link="torso_link",
+                origin_xyz=(0.085, 0.0, 0.44),
+                origin_rpy=(0.0, 0.25, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="left_tool0",
+                parent_link="left_forearm_link",
+                origin_xyz=(0.0, 0.0, 0.14),
+                accepted_categories=("actuator", "feedback"),
+            ),
+            MountFrameSpec(
+                name="right_tool0",
+                parent_link="right_forearm_link",
+                origin_xyz=(0.0, 0.0, 0.14),
+                accepted_categories=("actuator", "feedback"),
+            ),
+        ),
+        default_bindings={
+            "left_shoulder_pitch": "sim.servo",
+            "left_elbow_flex": "sim.servo",
+            "right_shoulder_pitch": "sim.servo",
+            "right_elbow_flex": "sim.servo",
+        },
+    )
+    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
+    return load_robot_design(out)

@@ -26,6 +26,7 @@ export const robotMetadataSchema = z
     name: nonBlank,
     version: nonBlank.default("0.1.0"),
     description: z.string().nullable().optional(),
+    design_ref: nonBlank.nullable().optional(),
   })
   .strict();
 
@@ -37,12 +38,50 @@ export const runtimeSettingsSchema = z
   })
   .strict();
 
+export const componentBindingSchema = z
+  .object({
+    joint: nonBlank.nullable().optional(),
+    mount: nonBlank.nullable().optional(),
+  })
+  .strict()
+  .superRefine((binding, ctx) => {
+    const hasJoint = typeof binding.joint === "string" && binding.joint.trim().length > 0;
+    const hasMount = typeof binding.mount === "string" && binding.mount.trim().length > 0;
+    if (hasJoint === hasMount) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'bind_to must specify exactly one of "joint" or "mount"',
+      });
+    }
+  });
+
+export const jointCalibrationSchema = z
+  .object({
+    zero_offset_rad: z.number().finite().default(0.0),
+    direction: z.union([z.literal(1), z.literal(-1)]).default(1),
+    trim_rad: z.number().finite().default(0.0),
+  })
+  .strict();
+
+export type ComponentBinding = z.infer<typeof componentBindingSchema>;
+export type JointCalibration = z.infer<typeof jointCalibrationSchema>;
+
+export function logicalToHardwareRad(logicalRad: number, cal: JointCalibration): number {
+  return cal.direction * (logicalRad + cal.zero_offset_rad) + cal.trim_rad;
+}
+
+export function hardwareToLogicalRad(hardwareRad: number, cal: JointCalibration): number {
+  return cal.direction * (hardwareRad - cal.trim_rad) - cal.zero_offset_rad;
+}
+
 export const componentDefinitionSchema = z
   .object({
     id: nonBlank,
     category: z.enum(RUNTIME_COMPONENT_CATEGORIES),
     model: nonBlank,
     driver: nonBlank.nullable().optional(),
+    bind_to: componentBindingSchema.nullable().optional(),
+    calibration: jointCalibrationSchema.nullable().optional(),
     settings: z.record(z.string(), z.unknown()).default({}),
     depends_on: z.array(nonBlank).default([]),
   })
@@ -455,6 +494,19 @@ export function patchRobotConfigYamlRoundTrip(
       model: comp.model,
     };
     if (comp.driver !== undefined && comp.driver !== null) out["driver"] = comp.driver;
+    if (comp.bind_to !== undefined && comp.bind_to !== null) {
+      out["bind_to"] =
+        comp.bind_to.joint !== undefined && comp.bind_to.joint !== null
+          ? { joint: comp.bind_to.joint }
+          : { mount: comp.bind_to.mount };
+    }
+    if (comp.calibration !== undefined && comp.calibration !== null) {
+      out["calibration"] = {
+        zero_offset_rad: comp.calibration.zero_offset_rad,
+        direction: comp.calibration.direction,
+        trim_rad: comp.calibration.trim_rad,
+      };
+    }
     if (comp.depends_on.length > 0) out["depends_on"] = [...comp.depends_on];
     out["settings"] = { ...comp.settings };
     return out;
@@ -491,6 +543,9 @@ export function patchRobotConfigYamlRoundTrip(
   doc.setIn(["robot", "version"], validated.robot.version);
   if (validated.robot.description !== undefined && validated.robot.description !== null) {
     doc.setIn(["robot", "description"], validated.robot.description);
+  }
+  if (validated.robot.design_ref !== undefined && validated.robot.design_ref !== null) {
+    doc.setIn(["robot", "design_ref"], validated.robot.design_ref);
   }
   doc.setIn(["runtime", "tick_rate_hz"], validated.runtime.tick_rate_hz);
   doc.setIn(["runtime", "log_level"], validated.runtime.log_level);
