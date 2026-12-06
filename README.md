@@ -21,7 +21,8 @@
 ## Why HIYELX
 
 - **Local-first, zero cloud lock-in:** Runs 100% offline over `127.0.0.1` loopback with local SQLite WAL (`history.sqlite3`) replay — no required SaaS account or external control plane.
-- **Dual-engine physics behind HAL:** Zero-dependency 50 Hz **`HIYELX Pulse`** kinematics for instant iteration, plus optional 500 Hz **`HIYELX Forge`** (`MuJoCo`) rigid-body dynamics with 1:1 URDF/conveyor MJCF compilation, Computed Torque/PID/Impedance controllers, 6-axis Wrist F/T, and `condim="4"` grasping.
+- **Single-source `RobotDesign` & hardware binding:** Define robot geometry once (`design.yaml` + branching URDF + `mounts` + STL/GLB meshes), browse/fork across scoped `Local / Workspace / Community` libraries, and bind actuators/sensors + physical `calibration` strictly in per-machine `hiyelx.yaml` without mutating shared designs.
+- **Dual-engine physics behind HAL:** Zero-dependency 50 Hz **`HIYELX Pulse`** kinematics for instant iteration, plus optional 500 Hz **`HIYELX Forge`** (`MuJoCo`) rigid-body dynamics with 1:1 branching URDF/mesh/conveyor MJCF compilation, Computed Torque/PID/Impedance controllers, 6-axis Wrist F/T, and `condim="4"` grasping.
 - **Robotics CI/CD & Real-to-Sim:** Headless `hiyelx verify` runs seeded Domain Randomization suites and exports synthetic episodes; `Observe → Replay in Forge` reproduces recorded field faults inside physics.
 - **Physical-AI `PolicyShield` & LeRobot `v2.1`:** Fail-closed runtime safety filter (`PolicyShield`) validates/clips external policy action chunks before actuator dispatch, triggers `safe_stop()` on collision/torque/`NaN` breaches, and records validated **LeRobot `v2.1`** datasets with zero mandatory ML dependencies.
 
@@ -112,7 +113,7 @@ One TypeScript/React codebase (`studio-app/`) serves both offline Local Mode (`1
 
 | Workspace | Capabilities |
 |---|---|
-| **Configure (`Connection · Builder · Code`)** | Sim-first topology (`HIYELX Pulse` / `HIYELX Forge`), draggable DAG flowchart, VS Code-style component tree, 4-section inspector, Working Environment (`environment.yaml`), Automation CRUD, and `#0d1117` dark code IDE with diff & schema validator |
+| **Configure (`Connection · Builder · Code`)** | Sim-first topology (`HIYELX Pulse` / `HIYELX Forge`), **Robot Design Library** (`Local / Workspace / Community` fork, publish, calibration matrix & 1-click `Bind & Apply`), draggable DAG flowchart, VS Code-style component tree, 4-section inspector, Working Environment (`environment.yaml`), Automation CRUD, and `#0d1117` dark code IDE with diff & schema validator |
 | **Motion (3-Pane CAD Studio)** | 6-DOF SE(3) RPY IK, Tool (TCP) frame & Approach step, Named Poses, 3D Ghost target, Risk/Speed trajectory coloring, 6-stage `BiRRT-Connect → CHOMP → 50 Hz TOPP-RA` via local Python RPC (`POST /api/v1/motion/plan`) |
 | **Simulate (`Run · Physics · Faults`)** | Live 500 Hz `HIYELX Forge` MuJoCo physics sync (6-DOF quaternions, contact vectors, Wrist F/T, Computed Torque / Impedance), 5-seed DR CI suite, Synthetic & **LeRobot `v2.1`** export, Fault Injection → `safe_stop()`, and live **`PolicyShield Gate`** |
 | **Observe & Replay** | 15–30 Hz loopback SSE telemetry, Diagnostics, `history.sqlite3` timeline replay, and 1-click **`Replay in Forge`** Real-to-Sim incident reproduction |
@@ -176,9 +177,11 @@ cd studio-app && pnpm typecheck && pnpm test && pnpm build && pnpm build:cloud
 
 | Milestone | Focus | Status |
 |---|---|---|
-| **`v1.0`** | Local-first Runtime, 6-DOF Motion Studio, **`HIYELX Forge`** (500 Hz MuJoCo), `hiyelx verify` CI/CD, Real-to-Sim, **`PolicyShield` + LeRobot `v2.1`** | **Ready** |
-| **`v1.5`** | Physical bench acceptance (`XL430` + `STM32/CAN`), Linux edge `hiyelx deploy` (SSH/`systemd`), shareable `routes/*.yaml`, Camera/IMU HAL drivers | **Next** |
-| **`v2.0`** | Optional `OnnxPolicyAdapter`, production `auth.hiyelx.com` (OIDC + Team RBAC), opt-in mTLS Fleet Relay, Community Registry, Rust/C++ RT bridge | **Target** |
+| **`v1.0.0`** | Local-first Runtime, 6-DOF Motion Studio, **`HIYELX Forge`** (500 Hz MuJoCo), `hiyelx verify` CI/CD, Real-to-Sim, **`PolicyShield` + LeRobot `v2.1`** | **Done (Tagged)** |
+| **`v1.1`** | Single-source URDF **`RobotDesign`** (`mounts` + STL/GLB meshes), branching Forge MJCF & Three.js loader, scoped **`Local / Workspace / Community`** Library, `bind_to` & `calibration` flow | **Done (Current)** |
+| **`v1.2`** | Runtime `calibration` / `bind_to` enforcement, multi-limb / bimanual kinematic groups & self-collision, guided Studio Calibration Wizard, shareable `routes/*.yaml` | **Next** |
+| **`v1.5`** | Physical bench acceptance (`XL430` / `STS3215` / `STM32/CAN`), Linux edge `hiyelx deploy` (SSH/`systemd`), USB Camera & Serial IMU HAL drivers, HIL Real-to-Sim reports | **Planned** |
+| **`v2.0`** | Optional `OnnxPolicyAdapter` (`hiyelx[onnx]`), production `auth.hiyelx.com` (OIDC + Team RBAC), opt-in mTLS Fleet Relay, remote Community Registry, Rust/C++ RT bridge | **Target** |
 
 ---
 

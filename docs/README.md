@@ -1,6 +1,6 @@
 # HIYELX Documentation
 
-Authoritative, minimal documentation for **HIYELX `v1.0`** and the **`v1.0` → `v2.0`** delivery plan.
+Authoritative, minimal documentation for **HIYELX (`v1.1` on `v1.0.0`)** and the **`v1.0` → `v2.0`** delivery plan.
 
 ## Start Here
 

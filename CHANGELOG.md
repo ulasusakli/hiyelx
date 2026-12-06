@@ -5,6 +5,20 @@ The repository follows semantic milestone staging toward the `v1.0` public relea
 
 ---
 
+## [v1.1.0] — 2026-12-06 (Single-Source `RobotDesign`, Branching Forge/Studio Meshes & Scoped Design Library)
+
+### Single-Source `RobotDesign` & Scoped Library (`src/hiyelx/design/`, `src/hiyelx/library/`)
+- **Canonical URDF Design Packages:** Added `design.yaml` manifest, branching `urdf_tree` kinematic parser (supporting serial arms, bimanual topologies, and multi-limb/mobile bases), typed `mounts` (camera/IMU/tool frames), asset bundling, URDF/xacro importer, and starter presets (`SO-101` single-arm + `community/hiyelx-bimanual-starter@1.0.0`).
+- **Scoped File-Backed `LibraryProvider`:** Added `local`, `workspace`, and `community` design tiers with strict `workspace_id` isolation, `forked_from` lineage tracking, and `hiyelx design init|import|validate|inspect|library|bind` CLI commands.
+- **Hardware Binding & Physical Calibration Engine (`src/hiyelx/design/binding.py`):** Added `hiyelx.yaml` v2 `design_ref`, XOR-validated `bind_to` (`joint` / `mount`), and per-joint `calibration` (`zero_offset_rad`, `direction: +1/-1`, `trim_rad`) with verified `logical_to_hardware_rad` ↔ `hardware_to_logical_rad` math — keeping physical calibration strictly in `hiyelx.yaml` and out of shared `design.yaml`.
+
+### Branching `HIYELX Forge` Meshes & Studio Design Library UI
+- **Branching Forge MJCF Compiler:** Upgraded `HIYELX Forge` to compile branching `RobotDesign` trees with `mounts`, STL collision/visual `<mesh>` assets, and staged `meshdir` directories into MuJoCo.
+- **`StudioHost` Lifecycle RPCs & Three.js Mesh Loader:** Added `/api/v1/library/designs` (`seed_starters`, `fork`, `publish` with optional 20-step Forge smoke test, `scaffold_config`) and `/assets` streaming, plus Three.js `STL`/`GLB` mesh loading in Studio's 3D stage.
+- **Studio `DesignLibraryPanel` & Round-Trip `config-engine`:** Added lossless YAML round-trip patching (`@hiyelx/config-engine`) and Builder's interactive **Robot Design Library** panel (`All / Local / Workspace / Community`, `Seed Starters`, `Fork`, `Publish`, live calibration matrix preview, and 1-click `Bind & Apply to robot.yaml`).
+
+---
+
 ## [v1.0.0] — 2026-12-05 (Local-First RDE, HIYELX Forge & PolicyShield Core)
 
 ### Physics, Robotics CI/CD & Real-to-Sim
