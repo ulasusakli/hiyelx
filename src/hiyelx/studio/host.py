@@ -68,6 +68,7 @@ MAX_API_RESPONSE_BYTES = 32_768
 MAX_REPLAY_RESPONSE_BYTES = 131_072
 MAX_STATIC_RESPONSE_BYTES = 65_536
 MAX_WEB_APP_ASSET_BYTES = 8_388_608
+MAX_LIBRARY_IMPORT_REQUEST_BYTES = 24 * 1024 * 1024
 REQUEST_READ_TIMEOUT_SECONDS = 3.0
 APPLICATION_TIMEOUT_SECONDS = 4.0
 LIFECYCLE_TIMEOUT_SECONDS = 3.0
@@ -1145,7 +1146,12 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 "/api/v1/library/designs",
             }:
                 raise _RequestInvalid
-            if length > 65536:
+            max_body_bytes = (
+                MAX_LIBRARY_IMPORT_REQUEST_BYTES
+                if target == "/api/v1/library/designs"
+                else 65536
+            )
+            if length > max_body_bytes:
                 raise _RequestTooLarge
             try:
                 body = await reader.readexactly(length)

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
+import tempfile
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Mapping
 from math import isfinite
 from pathlib import Path, PurePosixPath
@@ -14,9 +19,11 @@ from hiyelx.design.binding import (
     generate_bound_robot_config,
     verify_robot_design_binding,
 )
+from hiyelx.design.importer import import_urdf_design
 from hiyelx.design.models import AssetVisibility, DesignArchetype
-from hiyelx.design.package import LoadedRobotDesign
+from hiyelx.design.package import DesignPackageError, LoadedRobotDesign, validate_robot_design
 from hiyelx.design.presets import write_bimanual_starter_design, write_so101_reference_design
+from hiyelx.kinematics.types import URDFParseError
 from hiyelx.library.provider import (
     LibraryAccessContext,
     LibraryAccessDeniedError,
@@ -25,6 +32,7 @@ from hiyelx.library.provider import (
 )
 
 MAX_MESH_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB cap per visual CAD mesh
+MAX_IMPORT_BUNDLE_RAW_BYTES = 16 * 1024 * 1024  # 16 MiB cap per uploaded .urdf / .zip bundle
 _SLUG_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 _MESH_CONTENT_TYPES: Mapping[str, str] = {
     ".stl": "model/stl",
@@ -480,6 +488,117 @@ def handle_library_designs_rpc(
             "design_ref": design.manifest.qualified_ref,
             "robot_yaml": dump_robot_config_v2_yaml(config),
             "verification": verification.to_dict(),
+        }
+
+    if action == "import_bundle":
+        raw_filename = payload.get("filename")
+        raw_b64 = payload.get("content_base64")
+        if not isinstance(raw_filename, str) or not raw_filename.strip():
+            raise StudioDesignBridgeError("invalid_request", "filename is required for import")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            raise StudioDesignBridgeError(
+                "invalid_request", "content_base64 is required for import"
+            )
+        safe_name = Path(raw_filename.strip()).name
+        suffix = Path(safe_name).suffix.lower()
+        if suffix not in {".urdf", ".zip"}:
+            raise StudioDesignBridgeError(
+                "invalid_request", "only .urdf and .zip robot packages can be imported"
+            )
+        # Approximate base64 byte bound before decoding to stay memory-bounded
+        if len(raw_b64) > ((MAX_IMPORT_BUNDLE_RAW_BYTES * 4) // 3) + 16:
+            raise StudioDesignBridgeError(
+                "request_too_large", "import bundle exceeds 16 MiB cap"
+            )
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except (binascii.Error, ValueError) as err:
+            raise StudioDesignBridgeError(
+                "invalid_request", "content_base64 must be valid base64"
+            ) from err
+        if not raw_bytes:
+            raise StudioDesignBridgeError("invalid_request", "import file is empty")
+        if len(raw_bytes) > MAX_IMPORT_BUNDLE_RAW_BYTES:
+            raise StudioDesignBridgeError(
+                "request_too_large", "import bundle exceeds 16 MiB cap"
+            )
+
+        target_vis = (
+            _parse_optional_visibility(payload.get("target_visibility", "workspace"))
+            or "workspace"
+        )
+        if target_vis == "community":
+            raise StudioDesignBridgeError(
+                "invalid_request",
+                "direct import targets 'local' or 'workspace'; publish to community separately",
+            )
+        target_ws = _parse_optional_workspace_id(
+            payload.get("target_workspace_id", workspace_id)
+        )
+        if target_vis == "workspace" and target_ws is None:
+            raise StudioDesignBridgeError(
+                "invalid_request", "workspace_id is required when importing to workspace"
+            )
+
+        raw_design_id = payload.get("design_id")
+        design_id = (
+            raw_design_id.strip()
+            if isinstance(raw_design_id, str) and raw_design_id.strip()
+            else None
+        )
+        raw_name = payload.get("name")
+        friendly_name = (
+            raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+        )
+        overwrite = bool(payload.get("overwrite", True))
+
+        provider = LocalFsLibraryProvider(library_root)
+        with tempfile.TemporaryDirectory(prefix="hiyelx-studio-import-") as tmp_str:
+            tmp_dir = Path(tmp_str)
+            upload_path = tmp_dir / f"upload{suffix}"
+            upload_path.write_bytes(raw_bytes)
+            staged_dir = tmp_dir / "staged_design"
+            try:
+                imported = import_urdf_design(
+                    upload_path,
+                    staged_dir,
+                    design_id=design_id,
+                    name=friendly_name,
+                    visibility=target_vis,
+                    owner_workspace_id=target_ws if target_vis == "workspace" else None,
+                    author=target_ws or "local",
+                    overwrite=True,
+                )
+                validation = validate_robot_design(imported.root_dir, run_forge_smoke=False)
+                if not validation.valid:
+                    raise StudioDesignBridgeError(
+                        "invalid_request",
+                        "; ".join(validation.errors) or "imported design failed validation",
+                    )
+                stored = provider.save_design(
+                    imported.root_dir,
+                    visibility=target_vis,
+                    owner_workspace_id=target_ws if target_vis == "workspace" else None,
+                    overwrite=overwrite,
+                )
+            except StudioDesignBridgeError:
+                raise
+            except (
+                DesignPackageError,
+                LibraryError,
+                URDFParseError,
+                ET.ParseError,
+                zipfile.BadZipFile,
+                UnicodeDecodeError,
+                ValueError,
+            ) as err:
+                raise StudioDesignBridgeError("invalid_request", str(err)) from err
+
+        return {
+            "schema_version": schema_version,
+            "action": "import_bundle",
+            "design": build_design_detail_document(stored),
+            "warnings": list(validation.warnings),
         }
 
     raise StudioDesignBridgeError("invalid_request", f"unsupported library action {action!r}")

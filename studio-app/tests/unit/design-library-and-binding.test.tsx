@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+afterEach(cleanup);
 import { StudioApiClient } from "@hiyelx/api-client";
 import {
   hardwareToLogicalRad,
@@ -206,6 +208,61 @@ describe("StudioApiClient fork / publish / scaffold_config RPCs", () => {
         );
       }
 
+      if (body.action === "import_bundle") {
+        return new Response(
+          JSON.stringify({
+            schema_version: "1",
+            action: "import_bundle",
+            design: {
+              ref: "workspace/ws-lab/custom-arm@1.0.0",
+              id: "custom-arm",
+              name: "Custom Imported Arm",
+              version: "1.0.0",
+              archetype: "arm",
+              visibility: "workspace",
+              owner_workspace_id: "ws-lab",
+              forked_from: null,
+              author: "ws-lab",
+              license: "Apache-2.0",
+              sha256: "imp12345",
+              root_link: "base_link",
+              floating_base: false,
+              mesh_url_prefix: "/api/v1/library/mesh/workspace/ws-lab/custom-arm/1.0.0",
+              kinematic_groups: {
+                primary: {
+                  joints: ["joint_1"],
+                  end_effector_link: "link_1",
+                  role: "manipulator",
+                },
+              },
+              mounts: [],
+              links: [
+                { name: "base_link", visuals: [], has_collision_override: false, mass_kg: 1.0 },
+                { name: "link_1", visuals: [], has_collision_override: false, mass_kg: 0.4 },
+              ],
+              joints: [
+                {
+                  name: "joint_1",
+                  joint_type: "revolute",
+                  parent_link: "base_link",
+                  child_link: "link_1",
+                  origin_xyz: [0, 0, 0.1],
+                  origin_rpy: [0, 0, 0],
+                  axis_xyz: [0, 0, 1],
+                  lower: -1.5,
+                  upper: 1.5,
+                  max_velocity: 3.0,
+                  max_effort: 2.0,
+                },
+              ],
+              default_bindings: { joint_1: "sim.servo" },
+            },
+            warnings: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
       return new Response("not found", { status: 404 });
     });
 
@@ -217,6 +274,16 @@ describe("StudioApiClient fork / publish / scaffold_config RPCs", () => {
 
     const seeded = await client.seedStarterDesigns("ws-lab");
     expect(seeded.count).toBe(2);
+
+    const imported = await client.importLibraryDesignBundle({
+      filename: "custom_arm.zip",
+      content_base64: "UEsDBA==",
+      workspace_id: "ws-lab",
+      target_visibility: "workspace",
+      name: "Custom Imported Arm",
+    });
+    expect(imported.action).toBe("import_bundle");
+    expect(imported.design.ref).toBe("workspace/ws-lab/custom-arm@1.0.0");
 
     const scaf = await client.scaffoldDesignConfig({
       ref: "community/so101-arm@1.0.0",
@@ -288,5 +355,80 @@ describe("DesignLibraryPanel (Local / Workspace / Community & Hardware Binding U
     expect(pan?.calibration?.zero_offset_rad).toBeCloseTo(0.25, 6);
     const cam = validated.config.components.find((c) => c.id === "wrist_camera_mount");
     expect(cam?.bind_to?.mount).toBe("wrist_camera_mount");
+  });
+
+  it("keeps advanced calibration collapsed in default sim mode and supports 1-click URDF import", async () => {
+    const appliedCalls: { yaml: string; ref: string }[] = [];
+
+    render(
+      <DesignLibraryPanel
+        workspace={MOCK_WORKSPACE}
+        onApplyBoundRobotYaml={(yaml, ref) => appliedCalls.push({ yaml, ref })}
+        onClose={() => undefined}
+      />,
+    );
+
+    // Progressive disclosure: advanced per-joint calibration inputs are hidden by default in sim mode
+    expect(screen.queryByLabelText(/Zero offset for shoulder_pan/i)).toBeNull();
+
+    // Open 1-click Import URDF / ZIP drawer
+    fireEvent.click(screen.getByRole("button", { name: /Import URDF \/ ZIP/i }));
+    fireEvent.change(screen.getByLabelText(/Imported robot display name/i), {
+      target: { value: "My Custom 2-DOF Arm" },
+    });
+
+    // Reject unsupported file extensions cleanly with an accessible alert
+    const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+    const fileInput = screen.getByLabelText(/Choose URDF or ZIP robot file/i);
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toMatch(/\.urdf/i);
+    });
+
+    // Import valid standalone .urdf directly in browser offline mode
+    const customUrdf = `<?xml version="1.0"?>
+<robot name="custom_two_dof">
+  <link name="base_link"/>
+  <link name="arm_link_1"/>
+  <link name="arm_link_2"/>
+  <joint name="base_yaw" type="revolute">
+    <parent link="base_link"/>
+    <child link="arm_link_1"/>
+    <origin xyz="0 0 0.08"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.5" upper="1.5" velocity="3.0" effort="2.0"/>
+  </joint>
+  <joint name="elbow_pitch" type="revolute">
+    <parent link="arm_link_1"/>
+    <child link="arm_link_2"/>
+    <origin xyz="0 0 0.16"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.2" upper="1.2" velocity="3.0" effort="1.5"/>
+  </joint>
+</robot>`;
+    const urdfFile = new File([customUrdf], "custom_two_dof.urdf", {
+      type: "application/xml",
+    });
+    fireEvent.change(fileInput, { target: { files: [urdfFile] } });
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/My Custom 2-DOF Arm/i).length).toBeGreaterThan(0);
+    });
+    expect(
+      screen.getAllByText(/workspace\/ws-lab\/my-custom-2-dof-arm@1\.0\.0/i).length,
+    ).toBeGreaterThan(0);
+
+    // Apply imported robot straight to robot.yaml in 1 click
+    fireEvent.click(screen.getByRole("button", { name: /Bind & Apply to robot\.yaml/i }));
+    await waitFor(() => {
+      expect(appliedCalls).toHaveLength(1);
+    });
+    const validated = validateRobotConfigYaml(appliedCalls[0]!.yaml);
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(validated.config.robot.design_ref).toBe(
+      "workspace/ws-lab/my-custom-2-dof-arm@1.0.0",
+    );
+    expect(validated.config.components.map((c) => c.id)).toEqual(["base_yaw", "elbow_pitch"]);
   });
 });

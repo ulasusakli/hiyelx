@@ -779,9 +779,10 @@ export const libraryDesignListResponseSchema = z.object({
 
 export const libraryDesignDetailResponseSchema = z.object({
   schema_version: z.literal("1"),
-  action: z.enum(["detail", "init_so101", "fork", "publish"]),
+  action: z.enum(["detail", "init_so101", "fork", "publish", "import_bundle"]),
   design: libraryDesignDetailSchema,
   registry_entry: z.record(z.string(), z.unknown()).optional(),
+  warnings: z.array(z.string()).optional(),
 });
 
 export const bindingVerificationReportSchema = z.object({
@@ -1251,6 +1252,30 @@ export class StudioApiClient {
   ): Promise<LibraryDesignDetailResponse> {
     return this.postLibraryDesigns(
       { action: "publish", ...options },
+      libraryDesignDetailResponseSchema,
+      signal,
+    );
+  }
+
+  /**
+   * Imports a user-supplied `.urdf` or `.zip` (URDF + STL/GLB/OBJ meshes) into the
+   * scoped local or workspace design library.
+   */
+  async importLibraryDesignBundle(
+    options: {
+      readonly filename: string;
+      readonly content_base64: string;
+      readonly workspace_id?: string;
+      readonly target_visibility?: "local" | "workspace";
+      readonly target_workspace_id?: string;
+      readonly design_id?: string;
+      readonly name?: string;
+      readonly overwrite?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<LibraryDesignDetailResponse> {
+    return this.postLibraryDesigns(
+      { action: "import_bundle", ...options },
       libraryDesignDetailResponseSchema,
       signal,
     );
