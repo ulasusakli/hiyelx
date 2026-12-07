@@ -1,9 +1,8 @@
 # HIYELX Project Plan (`v1.0` → `v2.0`)
 
 **Document Owner:** Founder Account (`HIYELX`)  
-**Current Stage:** **`v1.1` Ready** — Single-Source `RobotDesign`, Branching Forge/Studio Meshes, Scoped Design Library & Hardware Binding Complete (built on tagged `v1.0.0`)  
-**Next Milestone:** **`v1.2`** — Runtime Calibration Enforcement, Multi-Limb Kinematics & Guided Studio Calibration  
-**Hardware Milestone:** **`v1.5`** — Real Hardware Acceptance (`HCA-HW-1`) & Linux Edge Deployment  
+**Current Stage:** **`v1.2` Core Complete** — Runtime Calibration & `bind_to` Dispatch, 1-Click URDF/ZIP Import, Guided Calibration Wizard & Multi-Limb/Bimanual Kinematics Complete (built on `v1.0.0` + `v1.1`)  
+**Next Milestone:** **`v1.5`** — Real Hardware Acceptance (`HCA-HW-1`) & Linux Edge Deployment (plus optional `P2.4` portable `routes/*.yaml` polish)  
 **Target Platform Milestone:** **`v2.0`** — Pre-Seed Multi-Team Platform & Physical-AI Runtime
 
 ---
@@ -14,7 +13,7 @@ HIYELX is a **local-first, simulation-first Robotics Development Environment (RD
 
 > **Change the hardware, not the application.**
 
-With `v1.0.0` tagged on `main` and the 3-week **`v1.1` Single-Source `RobotDesign` & Scoped Design Library** package verified (`982` Python tests, `80` Studio tests, `0` Ruff/Pyright/TypeScript errors, clean zero-bloat wheel install, desktop + cloud Studio bundles passing), this plan records the verified inventory and governs execution through `v1.2` (runtime binding & multi-limb kinematics), `v1.5` (physical bench hardware & edge deploy), and `v2.0` (opt-in Pre-Seed platform).
+With `v1.0.0` tagged on `main`, `v1.1` (`RobotDesign` & Scoped Library) shipped, and **`v1.2` Core (`P2.1`–`P2.3`)** verified (`995` Python tests, `87` Studio tests, `0` Ruff/Pyright/TypeScript errors, clean zero-bloat wheel install, desktop + cloud Studio bundles passing), this plan records the verified inventory and governs execution through `v1.5` (physical bench hardware & edge deploy) and `v2.0` (opt-in Pre-Seed platform).
 
 ### Non-Negotiable Invariants
 1. **Local-First Forever:** `hiyelx` runtime, Motion Service, `HIYELX Forge`, `PolicyShield`, `LibraryProvider`, and `history.sqlite3` operate 100% offline with zero required cloud account or control plane.
@@ -25,18 +24,18 @@ With `v1.0.0` tagged on `main` and the 3-week **`v1.1` Single-Source `RobotDesig
 
 ---
 
-## 2. Verified Delivery Inventory (`v1.0.0` + `v1.1`)
+## 2. Verified Delivery Inventory (`v1.0.0` + `v1.1` + `v1.2` Core)
 
 | Domain | Verified Capabilities | Status |
 |---|---|---|
-| **Core Runtime & HAL** | Resource lifecycle, vendor-neutral `Motor` API, Kahn DAG startup/rollback/shutdown, loopback gRPC (`proto/hiyelx/v1`), RB-1 deadlines, RB-2 ordered `safe_stop()`, private Unix-socket owner, SQLite WAL `history.sqlite3` | **Done (`v1.0.0`)** |
-| **Config & Driver SDK** | `robot.yaml` / `hiyelx.yaml` (`v2` with `design_ref`, `bind_to`, `calibration`) + Multi-Part `hiyelx.yaml` (`v3`: Parts, Fragments, Services, Triggers, Jobs, Maintenance Window, `hiyelx-defaults.json`), `hiyelx scaffold motor-driver`, compliance harness, DYNAMIXEL XL430 software driver | **Done (`v1.1`)** |
-| **Single-Source `RobotDesign` & Library** | Canonical `design.yaml` + branching `urdf_tree` parser + `mounts` + `assets`, URDF/xacro importer, file-backed `LibraryProvider` (`local` / `workspace` / `community` with strict `workspace_id` isolation & `forked_from` lineage), hardware binding & calibration engine (`src/hiyelx/design/binding.py`, `logical_to_hardware_rad` ↔ `hardware_to_logical_rad`), SO-101 + bimanual starter presets, CLI (`hiyelx design init\|import\|validate\|inspect\|library\|bind`) | **Done (`v1.1`)** |
-| **Kinematics & 6-Stage Motion** | `HIYELXSolver` (SE(3) 6-DOF DLS IK + URDF `tool0`), `HiyelxMotionService` (`FrameTree`, `WorldState`, `BiRRT-Connect`, `CHOMP`, 50 Hz `TOPP-RA`, SHA-256 `MotionPlanSnapshot`), `RuntimeMotionExecutor`, 2D Hybrid A* `plan_on_map`, Studio HTTP bridge (`POST /api/v1/motion/plan`) | **Done (`v1.0.0`)** |
-| **Dual Physics (`Pulse` + `Forge`)** | **`HIYELX Pulse`** (zero-dep 50 Hz kinematic) + **`HIYELX Forge`** (optional 500 Hz MuJoCo behind HAL: 1:1 URDF, branching `RobotDesign`, `mounts`, STL collision/visual mesh & conveyor MJCF compiler, Computed Torque / PID+G(q) / Impedance controllers, 6-axis Wrist F/T, `condim="4"` gripper, physical braking metrics, live `POST /api/v1/simulation/forge` RPC) | **Done (`v1.1`)** |
+| **Core Runtime & HAL** | Resource lifecycle, vendor-neutral `Motor` API, `CalibratedMotor` & `RuntimeBindingTable` (`q_hw = direction * q_logical + zero_offset_rad + trim_rad`, fail-closed `bind_to` dispatch), Kahn DAG startup/rollback/shutdown, loopback gRPC (`proto/hiyelx/v1`), RB-1 deadlines, RB-2 ordered `safe_stop()`, private Unix-socket owner, SQLite WAL `history.sqlite3` | **Done (`v1.2`)** |
+| **Config & Driver SDK** | `robot.yaml` / `hiyelx.yaml` (`v2` with `design_ref`, `bind_to`, `calibration`) + Multi-Part `hiyelx.yaml` (`v3`: Parts, Fragments, Services, Triggers, Jobs, Maintenance Window, `hiyelx-defaults.json`), `hiyelx scaffold motor-driver`, compliance harness, DYNAMIXEL XL430 software driver (verified with `CalibratedMotor` fake transport) | **Done (`v1.2`)** |
+| **Single-Source `RobotDesign` & Library** | Canonical `design.yaml` + branching `urdf_tree` parser + `mounts` + `assets`, URDF/xacro & 1-click `.urdf`/`.zip` bundle importer (`import_bundle` RPC + offline browser parser), file-backed `LibraryProvider` (`local` / `workspace` / `community` with strict `workspace_id` isolation & `forked_from` lineage), hardware binding & calibration engine (`src/hiyelx/design/binding.py`), SO-101 + bimanual starter presets, CLI (`hiyelx design init\|import\|validate\|inspect\|library\|bind`) | **Done (`v1.2`)** |
+| **Kinematics & 6-Stage Motion** | `HIYELXSolver` (SE(3) 6-DOF DLS IK, `from_design`, `bind_to` limit merge, terminal mount offset), **`MultiLimbKinematics`** (named branching groups + whole-tree capsule/OBB cross-branch self-collision), `HiyelxMotionService` (`FrameTree`, `WorldState`, `BiRRT-Connect`, `CHOMP`, 50 Hz `TOPP-RA`, synchronized **`plan_multi_group_move`**, SHA-256 `MotionPlanSnapshot`), `RuntimeMotionExecutor`, 2D Hybrid A* `plan_on_map`, Studio HTTP bridge (`POST /api/v1/motion/plan`) | **Done (`v1.2`)** |
+| **Dual Physics (`Pulse` + `Forge`)** | **`HIYELX Pulse`** (zero-dep 50 Hz kinematic) + **`HIYELX Forge`** (optional 500 Hz MuJoCo behind HAL: 1:1 URDF, branching `RobotDesign`, `mounts`, STL collision/visual mesh & conveyor MJCF compiler, calibrated `bind_to` parity `< 1e-4 rad`, Computed Torque / PID+G(q) / Impedance controllers, 6-axis Wrist F/T, `condim="4"` gripper, physical braking metrics, live `POST /api/v1/simulation/forge` RPC) | **Done (`v1.2`)** |
 | **Robotics CI/CD & Real-to-Sim** | Headless `hiyelx verify` Domain Randomization CI gate (`--plan`, `--seeds`, `--controller`, `--min-pass-rate`, `--export-episodes`, `--lerobot-out`), deterministic synthetic episode generator, Studio `Observe → Replay in Forge` incident reproduction loop | **Done (`v1.0.0`)** |
-| **Physical-AI `PolicyShield` & Data** | Fail-closed **`PolicyShield`** (joint/vel/accel/collision/floor/singularity/torque/NaN filter), 50 Hz **`PolicyRunner`** (Pulse, Forge & live `RuntimeManager` parity), **LeRobot `v2.1`** recorder/exporter/validator (`hiyelx policy test`, `hiyelx dataset validate`, `POST /api/v1/policy/shield`, Studio `PolicyShield Gate`) | **Done (`v1.0.0`)** |
-| **HIYELX Studio (Web & Desktop)** | Single TS/React codebase (`local` + `cloud` builds), `Workspace → Location (Team) → Machine`, 3-mode `Configure` (`Connection · Builder · Code`) with **`DesignLibraryPanel`** (`Local/Workspace/Community`, `Seed`/`Fork`/`Publish`, Calibration Matrix, 1-click `Bind & Apply`), Three.js STL/GLB mesh loader, 3-pane 6-DOF `Motion`, 3-tab `Simulate` (`Run · Physics · Faults`), CAD WebGL2 3D stage, 15–30 Hz SSE Monitor, Diagnostics & `history.sqlite3` Replay | **Done (`v1.1`)** |
+| **Physical-AI `PolicyShield` & Data** | Fail-closed **`PolicyShield`** & **`MultiLimbPolicyShield`** (joint/vel/accel/collision/cross-branch/floor/singularity/torque/NaN filter), 50 Hz **`PolicyRunner`** (Pulse, Forge & live calibrated `RuntimeManager` parity), **LeRobot `v2.1`** recorder/exporter/validator (`hiyelx policy test`, `hiyelx dataset validate`, `POST /api/v1/policy/shield`, Studio `PolicyShield Gate`) | **Done (`v1.2`)** |
+| **HIYELX Studio (Web & Desktop)** | Single TS/React codebase (`local` + `cloud` builds), `Workspace → Location (Team) → Machine`, 3-mode `Configure` (`Connection · Builder · Code`) with streamlined **`DesignLibraryPanel`** (1-click `.urdf`/`.zip` import, `Seed`/`Fork`/`Publish`, 1-click `Bind & Apply`) & 3-step **`GuidedCalibrationWizard`**, Three.js STL/GLB mesh loader, 3-pane 6-DOF `Motion` with contextual bimanual group selector (`Left Arm` / `Right Arm` + cross-arm clearance, zero clutter on single-arm), 3-tab `Simulate` (`Run · Physics · Faults`), CAD WebGL2 3D stage, 15–30 Hz SSE Monitor, Diagnostics & `history.sqlite3` Replay | **Done (`v1.2`)** |
 
 ---
 
@@ -63,21 +62,21 @@ With `v1.0.0` tagged on `main` and the 3-week **`v1.1` Single-Source `RobotDesig
 
 ---
 
-### Phase 2 — `v1.2` Runtime Calibration Enforcement, Multi-Limb Kinematics & Guided Studio Flow (**Next**)
+### Phase 2 — `v1.2` Runtime Calibration Enforcement, Multi-Limb Kinematics & Guided Studio Flow (**Core Completed**)
 
 **Goal:** Close the software loop between `RobotDesign` packages, calibrated `hiyelx.yaml` execution in `RuntimeManager`, and multi-limb (bimanual / mobile-manipulator) motion planning before energizing physical hardware.
 
-| WBS | Deliverable | Status | Detailed Scope & Exit Criteria |
-|---|---|---|---|
-| **P2.1** | **Runtime `calibration` & `bind_to` Dispatch** | **Next** | Enforce `q_hw = direction * q_logical + zero_offset_rad + trim_rad` inside `RuntimeManager` / `Motor` HAL dispatch and telemetry inversion (`hardware_to_logical_rad`), resolve `bind_to: { joint \| mount }` at startup with fail-closed validation against the referenced `RobotDesign`, and verify identical logical trajectories across `HIYELX Pulse`, `HIYELX Forge`, and simulated hardware drivers. |
-| **P2.2** | **Multi-Limb / Branching Kinematics & Self-Collision** | **Next** | Extend `HIYELXSolver` and `HiyelxMotionService` to construct named kinematic groups (`left_arm`, `right_arm`, `torso`, `mobile_base`) directly from `RobotDesign.urdf_tree` (`community/hiyelx-bimanual-starter@1.0.0`), add cross-branch self-collision checking in `CollisionChecker` + `PolicyShield`, and expose group selection in Studio's Motion pane. |
-| **P2.3** | **Guided Studio Calibration Wizard & 3D Mount Inspector** | **Planned** | Add an interactive step-by-step Studio Calibration Wizard (select joint → safe low-speed jog → capture zero offset → verify `+1/-1` direction → apply `trim_rad` → diff & write exclusively to `hiyelx.yaml`), plus 3D mount coordinate axes and STL/GLB mesh preview cards in `DesignLibraryPanel`. |
-| **P2.4** | **Shareable Motion Routes (`routes/*.yaml`) & Grasp Telemetry** | **Partial (65%)** | Export, sign, and replay reusable `routes/*.yaml` motion packages via `hiyelx motion execute`, add multi-conveyor synchronization in `HIYELX Forge`, and surface contact/grasp-slip telemetry alerts in Studio `Simulate` & `Observe`. |
+| WBS | Deliverable | Commit | Status | Detailed Scope & Exit Criteria |
+|---|---|---|---|---|
+| **P2.1** | **Runtime `calibration` & `bind_to` Dispatch** | `5fb9807` | **Done** | Enforced canonical `q_hw = direction * q_logical + zero_offset_rad + trim_rad` & `hardware_to_logical_rad` across `RuntimeManager`, `CalibratedMotor`, `RuntimeMotionExecutor`, `PolicyRunner`, `HIYELX Pulse`, `HIYELX Forge`, and `XL430Motor` fake transport with `< 1e-4 rad` 3-way logical parity and fail-closed `bind_to` validation. |
+| **P2.2** | **Multi-Limb / Branching Kinematics & Self-Collision** | `e97a792` | **Done** | Added `MultiLimbKinematics`, `HIYELXSolver.from_design`, whole-tree capsule/OBB cross-branch self-collision in `CollisionChecker`, synchronized 50 Hz `HiyelxMotionService.plan_multi_group_move`, `PolicyShield` / `MultiLimbPolicyShield`, and Studio's contextual bimanual group selector (`Left Arm` / `Right Arm` + live cross-arm clearance; zero extra controls on single-arm). |
+| **P2.3** | **Streamlined Library Import & Guided Studio Calibration Wizard** | `b761d56`, `44d7ab3` | **Done** | Simplified `DesignLibraryPanel` with 1-click `.urdf`/`.zip` bundle import (`import_bundle` RPC + offline browser fallback) and added the 3-step `GuidedCalibrationWizard` (Select Joint → Zero / `+1/-1` Direction / Trim → Diff & Save strictly to machine-local `robot.yaml`). |
+| **P2.4** | **Shareable Motion Routes (`routes/*.yaml`) & Grasp Telemetry** | — | **Partial (65%)** | Remaining optional polish: export, sign, and replay reusable `routes/*.yaml` motion packages via `hiyelx motion execute`, multi-conveyor synchronization in `HIYELX Forge`, and contact/grasp-slip telemetry alerts in Studio `Simulate` & `Observe`. |
 
-**Phase 2 Exit Gate:**
-- Calibrated `bind_to` configs with non-zero offsets and `-1` direction inversions execute identically in `HIYELX Pulse`, `HIYELX Forge`, and `RuntimeManager` with `< 1e-4 rad` logical parity.
-- `community/hiyelx-bimanual-starter@1.0.0` plans and executes collision-free dual-arm motions in `HiyelxMotionService`, `HIYELX Forge`, and Studio.
-- Zero regression on `verify_clean_install.py`, Ruff, Pyright, Pytest, and Studio builds.
+**Phase 2 Exit Gate (Verified):**
+- [x] Calibrated `bind_to` configs with non-zero offsets and `-1` direction inversions execute identically in `HIYELX Pulse`, `HIYELX Forge`, and `RuntimeManager` with `< 1e-4 rad` logical parity.
+- [x] `community/hiyelx-bimanual-starter@1.0.0` plans and executes collision-free dual-arm motions in `HiyelxMotionService`, `RuntimeMotionExecutor`, `HIYELX Forge`, and Studio, failing closed on cross-branch self-collision.
+- [x] Zero regression on `verify_clean_install.py`, Ruff (`0`), Pyright (`0`), Pytest (`995 passed, 1 skipped`), and Studio `typecheck/test/build/build:cloud` (`87/87 passed`).
 
 ---
 

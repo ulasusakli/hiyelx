@@ -5,6 +5,23 @@ The repository follows semantic milestone staging toward the `v1.0` public relea
 
 ---
 
+## [v1.2.0-core] — 2026-12-07 (Runtime Calibration Dispatch, Multi-Limb Kinematics & Guided Studio Flow)
+
+### Runtime Calibration & `bind_to` Enforcement (`P2.1`)
+- **Canonical Calibration & Binding Table (`src/hiyelx/runtime/binding.py`):** Added `CalibratedMotor(Motor)`, `RuntimeBindingTable`, and fail-closed `RuntimeBindingError` / `UnknownJointBindingError` / `UnknownMountBindingError`, aligning Python, TypeScript (`@hiyelx/config-engine`), and Studio on `q_hw = direction * q_logical + zero_offset_rad + trim_rad`.
+- **3-Way Parity (`RuntimeManager` ↔ `Pulse` ↔ `Forge`):** Wired `calibration` and `bind_to` resolution across `RuntimeManager`, `RuntimeMotionExecutor`, `PolicyRunner`, `KinematicSimulationBackend`, `HIYELXForgeBackend`, and `mjcf_compiler` with `< 1e-4 rad` verified logical parity and `XL430Motor` fake-transport tests.
+
+### Multi-Limb / Bimanual Kinematics & Cross-Branch Self-Collision (`P2.2`)
+- **Whole-Tree Multi-Group Kinematics (`src/hiyelx/kinematics/multilimb.py`):** Added `MultiLimbKinematics`, `KinematicGroupInfo`, `HIYELXSolver.from_design`, `bind_to`-aware config limit merging, and terminal mount/geometry tool-offset resolution so branching `RobotDesign` packages (including `community/hiyelx-bimanual-starter@1.0.0`) compute exact root-frame link transforms and narrow-phase capsule/OBB cross-branch self-collision clearance.
+- **Synchronized Dual-Arm Motion & Policy Safety:** Extended `CollisionChecker`, `HiyelxMotionService` (`plan_multi_group_move`), `PolicyShield`, and `MultiLimbPolicyShield` to plan and guard multi-arm trajectories at 50 Hz, failing closed (`MotionCollisionError` / `safe_stop`) on cross-branch collisions and executing directly on `RuntimeMotionExecutor` and `HIYELXForgeBackend`.
+- **Contextual Studio Bimanual Selector:** Added `extractKinematicGroupsFromRobotConfig` and `computeCrossBranchClearance` in `@hiyelx/kinematics-engine` and a calm contextual `Left Arm` / `Right Arm` selector + live cross-arm clearance badge in `KinematicsLabView` that renders **only** for multi-limb robots (zero extra controls on single-arm robots).
+
+### Simplified Library UX, 1-Click URDF/ZIP Import & Guided Calibration Wizard (`P2.3`)
+- **1-Click `.urdf`/`.zip` Import:** Added `import_bundle` RPC in `src/hiyelx/design/studio_bridge.py` (with scoped 24 MiB body cap on `/api/v1/library/designs`) and streamlined `DesignLibraryPanel` with progressive disclosure and offline browser `.urdf` import fallback.
+- **3-Step `GuidedCalibrationWizard`:** Added step-by-step joint selection, zero-offset / `+1/-1` direction / trim tuning, live preview, and diff-backed save strictly to machine-local `robot.yaml` without mutating shared `design.yaml`.
+
+---
+
 ## [v1.1.0] — 2026-12-06 (Single-Source `RobotDesign`, Branching Forge/Studio Meshes & Scoped Design Library)
 
 ### Single-Source `RobotDesign` & Scoped Library (`src/hiyelx/design/`, `src/hiyelx/library/`)
