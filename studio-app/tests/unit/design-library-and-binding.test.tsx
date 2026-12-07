@@ -431,4 +431,121 @@ describe("DesignLibraryPanel (Local / Workspace / Community & Hardware Binding U
     );
     expect(validated.config.components.map((c) => c.id)).toEqual(["base_yaw", "elbow_pitch"]);
   });
+
+  it("walks through the 3-step Guided Calibration Wizard and writes calibrated values to robot.yaml", async () => {
+    const appliedCalls: { yaml: string; ref: string }[] = [];
+
+    render(
+      <DesignLibraryPanel
+        workspace={MOCK_WORKSPACE}
+        onApplyBoundRobotYaml={(yaml, ref) => appliedCalls.push({ yaml, ref })}
+        onClose={() => undefined}
+      />,
+    );
+
+    // Open 3-step Guided Calibration Wizard
+    fireEvent.click(screen.getByRole("button", { name: /Guided Calibration Wizard/i }));
+    expect(screen.getByLabelText("Guided Calibration Wizard")).toBeTruthy();
+
+    // Step 1: Jog shoulder_pan to +15.0 deg (+5 deg x 3), capture zero, nudge fine trim +0.5 deg
+    const plusFiveBtn = screen.getByLabelText(/Jog shoulder_pan by \+5 degrees/i);
+    fireEvent.click(plusFiveBtn);
+    fireEvent.click(plusFiveBtn);
+    fireEvent.click(plusFiveBtn);
+    fireEvent.click(screen.getByRole("button", { name: /Capture Zero Position/i }));
+    fireEvent.click(screen.getByLabelText(/Increase trim for shoulder_pan/i));
+
+    // Advance to Step 2: Direction check
+    fireEvent.click(screen.getByRole("button", { name: /Next: Check Direction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Test \+10° Move/i }));
+    expect(screen.getByRole("status").textContent).toMatch(/\+25\.5°/);
+
+    // Flip direction (-1): zero anchor stays at +15.5 deg, +10 deg jog now moves to +5.5 deg
+    fireEvent.click(screen.getByRole("button", { name: /Moved backwards \(-1\)/i }));
+    expect(screen.getByRole("status").textContent).toMatch(/\+5\.5°/);
+
+    // Move to next joint (shoulder_lift), jog -5 deg, capture zero, keep +1 normal
+    fireEvent.click(screen.getByRole("button", { name: /Next Joint/i }));
+    fireEvent.click(screen.getByLabelText(/Jog shoulder_lift by -5 degrees/i));
+    fireEvent.click(screen.getByRole("button", { name: /Capture Zero Position/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Next: Check Direction/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Yes, moved right \(\+1\)/i }));
+
+    // Step 3: Review & Save to robot.yaml
+    fireEvent.click(screen.getByRole("button", { name: /Review & Save/i }));
+    expect(screen.getByText(/shared/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Save Calibration to robot\.yaml/i }));
+
+    await waitFor(() => {
+      expect(appliedCalls).toHaveLength(1);
+    });
+
+    const parsed = validateRobotConfigYaml(appliedCalls[0]!.yaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const pan = parsed.config.components.find((c) => c.id === "shoulder_pan");
+    expect(pan?.calibration?.direction).toBe(-1);
+    expect(pan?.calibration?.zero_offset_rad).toBeCloseTo((15 * Math.PI) / 180, 3);
+    expect(pan?.calibration?.trim_rad).toBeCloseTo((0.5 * Math.PI) / 180, 3);
+
+    const lift = parsed.config.components.find((c) => c.id === "shoulder_lift");
+    expect(lift?.calibration?.direction).toBe(1);
+    expect(lift?.calibration?.zero_offset_rad).toBeCloseTo((-5 * Math.PI) / 180, 3);
+    expect(lift?.calibration?.trim_rad).toBeCloseTo(0, 6);
+  });
+
+  it("pre-populates existing robot.yaml calibrations into the wizard and resets cleanly", async () => {
+    const appliedCalls: { yaml: string; ref: string }[] = [];
+    const existing = validateRobotConfigYaml(`
+schema_version: "2"
+backend: hardware
+physics_engine: mujoco
+robot:
+  id: bench-so101
+  name: Bench SO-101
+  design_ref: community/so101-arm@1.0.0
+components:
+  - id: motor_pan
+    category: actuator
+    model: sts3215.servo
+    bind_to:
+      joint: shoulder_pan
+    calibration:
+      zero_offset_rad: 0.2618
+      direction: -1
+      trim_rad: 0.0
+`);
+    expect(existing.ok).toBe(true);
+    if (!existing.ok) return;
+
+    render(
+      <DesignLibraryPanel
+        workspace={MOCK_WORKSPACE}
+        activeDesignRef="community/so101-arm@1.0.0"
+        currentRobotConfig={existing.config}
+        onApplyBoundRobotYaml={(yaml, ref) => appliedCalls.push({ yaml, ref })}
+        onClose={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Guided Calibration Wizard/i }));
+    // Pre-populated zero_offset_rad (0.2618 rad = +15.0 deg) is immediately visible
+    expect(screen.getByText(/Saved zero: \+15\.0°/i)).toBeTruthy();
+
+    // Jump to Step 3 -> Reset -> Save restores default zero/+1
+    fireEvent.click(screen.getByRole("button", { name: /3\. Save/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Reset$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Save Calibration to robot\.yaml/i }));
+
+    await waitFor(() => {
+      expect(appliedCalls).toHaveLength(1);
+    });
+    const resetCfg = validateRobotConfigYaml(appliedCalls[0]!.yaml);
+    expect(resetCfg.ok).toBe(true);
+    if (!resetCfg.ok) return;
+    const pan = resetCfg.config.components.find((c) => c.id === "shoulder_pan");
+    expect(pan?.calibration?.direction).toBe(1);
+    expect(pan?.calibration?.zero_offset_rad).toBeCloseTo(0, 6);
+  });
 });

@@ -2775,6 +2775,7 @@ export function MachineConfigurationStudio({
                           workspace={workspace}
                           apiClient={apiClient}
                           activeDesignRef={robotConfig?.robot.design_ref ?? null}
+                          currentRobotConfig={robotConfig}
                           onApplyBoundRobotYaml={(nextYaml, designRef) => {
                             onYamlChange(nextYaml);
                             setStatusBanner(`Bound Robot Design ${designRef} into robot.yaml.`);

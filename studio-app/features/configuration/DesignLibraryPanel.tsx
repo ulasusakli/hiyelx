@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Compass,
   Cpu,
   FileArchive,
   GitFork,
@@ -31,8 +32,10 @@ import {
   type BackendMode,
   type JointCalibration,
   type PhysicsEngine,
+  type RobotConfig,
 } from "@hiyelx/config-engine";
 import type { Workspace } from "@hiyelx/workspace-engine";
+import { GuidedCalibrationWizard } from "./GuidedCalibrationWizard.tsx";
 
 type ScopeFilter = "all" | LibraryVisibility;
 type ImportVisibility = "workspace" | "local";
@@ -658,10 +661,28 @@ function friendlyArchetype(archetype: string): string {
   return ARCHETYPE_LABELS[archetype] ?? archetype;
 }
 
+function extractCalibrationsFromConfig(
+  config: RobotConfig | null | undefined,
+): Record<string, CalibrationDraft> {
+  if (!config) return {};
+  const map: Record<string, CalibrationDraft> = {};
+  for (const comp of config.components) {
+    if (!comp.calibration) continue;
+    const jointKey = comp.bind_to?.joint?.trim() || comp.id;
+    map[jointKey] = {
+      zero_offset_rad: comp.calibration.zero_offset_rad,
+      direction: comp.calibration.direction,
+      trim_rad: comp.calibration.trim_rad,
+    };
+  }
+  return map;
+}
+
 export function DesignLibraryPanel({
   workspace,
   apiClient = null,
   activeDesignRef = null,
+  currentRobotConfig = null,
   onApplyBoundRobotYaml,
   onClose,
   onStatusMessage,
@@ -669,6 +690,7 @@ export function DesignLibraryPanel({
   readonly workspace: Workspace;
   readonly apiClient?: StudioApiClient | null;
   readonly activeDesignRef?: string | null;
+  readonly currentRobotConfig?: RobotConfig | null;
   readonly onApplyBoundRobotYaml: (robotYaml: string, designRef: string) => void;
   readonly onClose: () => void;
   readonly onStatusMessage?: (message: string) => void;
@@ -691,12 +713,19 @@ export function DesignLibraryPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Machine-local binding & progressive-disclosure advanced calibration state
-  const [backendMode, setBackendMode] = useState<BackendMode>("sim");
-  const [physicsEngine, setPhysicsEngine] = useState<PhysicsEngine>("mujoco");
+  const [backendMode, setBackendMode] = useState<BackendMode>(
+    currentRobotConfig?.backend ?? "sim",
+  );
+  const [physicsEngine, setPhysicsEngine] = useState<PhysicsEngine>(
+    currentRobotConfig?.physics_engine ?? "mujoco",
+  );
   const [actuatorModel, setActuatorModel] = useState<string>("");
   const [includeMounts, setIncludeMounts] = useState<boolean>(true);
-  const [calibrations, setCalibrations] = useState<Readonly<Record<string, CalibrationDraft>>>({});
+  const [calibrations, setCalibrations] = useState<Readonly<Record<string, CalibrationDraft>>>(() =>
+    extractCalibrationsFromConfig(currentRobotConfig),
+  );
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   async function refreshFromHost(seedIfEmpty = false) {
     if (!apiClient) return;
@@ -982,14 +1011,17 @@ export function DesignLibraryPanel({
     }
   }
 
-  async function handleBindAndApply() {
+  async function handleBindAndApply(
+    overrideCalibrations?: Readonly<Record<string, CalibrationDraft>>,
+  ) {
     if (!selectedDesign) return;
     setActionBusy("bind");
     setFeedback(null);
+    const effectiveCals = overrideCalibrations ?? calibrations;
     try {
       const activeCalMap: Record<string, JointCalibration> = {};
       for (const j of actuatedJoints) {
-        const cal = calibrations[j.name] ?? DEFAULT_CAL;
+        const cal = effectiveCals[j.name] ?? DEFAULT_CAL;
         activeCalMap[j.name] = {
           zero_offset_rad: cal.zero_offset_rad,
           direction: cal.direction,
@@ -1017,7 +1049,7 @@ export function DesignLibraryPanel({
           physicsEngine,
           actuatorModel,
           includeMounts,
-          calibrations,
+          calibrations: effectiveCals,
         });
         setLastVerification(built.verification);
         onApplyBoundRobotYaml(built.robotYaml, selectedDesign.ref);
@@ -1033,6 +1065,14 @@ export function DesignLibraryPanel({
     } finally {
       setActionBusy(null);
     }
+  }
+
+  async function handleSaveWizardCalibration(
+    saved: Readonly<Record<string, JointCalibration>>,
+  ) {
+    setCalibrations(saved);
+    setWizardOpen(false);
+    await handleBindAndApply(saved);
   }
 
   const scopeCounts = useMemo(
@@ -1295,8 +1335,18 @@ export function DesignLibraryPanel({
         )}
       </div>
 
-      {/* Focused Selected Robot Setup Card */}
-      {selectedDesign && (
+      {/* Focused Selected Robot Setup Card (or distraction-free 3-Step Calibration Wizard) */}
+      {selectedDesign && wizardOpen && (
+        <GuidedCalibrationWizard
+          design={selectedDesign}
+          initialCalibrations={calibrations}
+          saving={actionBusy === "bind"}
+          onSave={(saved) => void handleSaveWizardCalibration(saved)}
+          onCancel={() => setWizardOpen(false)}
+        />
+      )}
+
+      {selectedDesign && !wizardOpen && (
         <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
@@ -1331,15 +1381,29 @@ export function DesignLibraryPanel({
               </select>
             </label>
 
-            <button
-              type="button"
-              disabled={actionBusy !== null}
-              onClick={() => void handleBindAndApply()}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
-            >
-              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-              {actionBusy === "bind" ? "Applying…" : "Bind & Apply to robot.yaml"}
-            </button>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                disabled={actionBusy !== null}
+                onClick={() => void handleBindAndApply()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-blue-600 disabled:opacity-50"
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {actionBusy === "bind" ? "Applying…" : "Bind & Apply to robot.yaml"}
+              </button>
+
+              {actuatedJoints.length > 0 && (
+                <button
+                  type="button"
+                  disabled={actionBusy !== null}
+                  onClick={() => setWizardOpen(true)}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-600 hover:text-white disabled:opacity-50"
+                >
+                  <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                  Guided Calibration Wizard (3 Steps)
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Progressive Disclosure: Advanced Hardware, Calibration & Library Tools */}
