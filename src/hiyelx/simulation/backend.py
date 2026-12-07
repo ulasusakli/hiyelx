@@ -5,11 +5,15 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite, pi
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from hiyelx.config.v2.models import ComponentDefinition, RobotConfig
+from hiyelx.config.v2.models import ComponentDefinition, JointCalibration, RobotConfig
+from hiyelx.core.types import ComponentCategory
+
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
 
 FaultKind = Literal[
     "latency",
@@ -205,6 +209,9 @@ class SimulationJointState:
     torque_nm: float
     max_torque_nm: float
     saturated: bool = False
+    bound_joint: str | None = None
+    hardware_position_rad: float | None = None
+    hardware_velocity_rad_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +258,9 @@ class SimulationState:
     def joint_by_name(self, name: str) -> SimulationJointState:
         for joint in self.joints:
             if joint.name == name:
+                return joint
+        for joint in self.joints:
+            if joint.bound_joint == name:
                 return joint
         raise KeyError(f"unknown simulated joint {name!r}")
 
@@ -317,6 +327,8 @@ class _JointRuntime:
     target_rad: float = 0.0
     torque_nm: float = 0.0
     saturated: bool = False
+    bound_joint: str | None = None
+    calibration: JointCalibration = field(default_factory=JointCalibration)
 
 
 @dataclass
@@ -341,11 +353,14 @@ class KinematicSimulationBackend(SimulationBackend):
         self,
         config: RobotConfig,
         *,
+        design: LoadedRobotDesign | None = None,
         engine_label: str = "hiyelx-kinematic",
     ) -> None:
         self._config = config
+        self._design = design
         self._engine_label = engine_label
         self._joints: dict[str, _JointRuntime] = {}
+        self._joint_alias_to_id: dict[str, str] = {}
         self._sensors: dict[str, _SensorRuntime] = {}
         self._sim_time_s = 0.0
         self._step_count = 0
@@ -357,7 +372,7 @@ class KinematicSimulationBackend(SimulationBackend):
         self._consecutive_drops = 0
         self._obstacles: dict[str, SceneObstacle] = {}
         self._min_obstacle_clearance_m: float | None = None
-        self._build_from_config(config)
+        self._build_from_config(config, design=design)
 
     def add_obstacle(self, obstacle: SceneObstacle) -> None:
         """Add or update a 3D scene obstacle for clearance & range-sensor evaluation."""
@@ -387,39 +402,132 @@ class KinematicSimulationBackend(SimulationBackend):
                 sensor.reading = (max(0.02, min(4.0, best)),)
 
     @classmethod
-    def from_config(cls, config: RobotConfig) -> KinematicSimulationBackend:
+    def from_config(
+        cls,
+        config: RobotConfig,
+        *,
+        design: LoadedRobotDesign | None = None,
+    ) -> KinematicSimulationBackend:
         """Construct a deterministic kinematic simulation backend from ``RobotConfig`` v2."""
-        return cls(config)
+        return cls(config, design=design)
 
     @property
     def engine_name(self) -> str:
         return self._engine_label
 
-    def _build_from_config(self, config: RobotConfig) -> None:
+    def _resolve_joint(self, name: str) -> _JointRuntime | None:
+        direct = self._joints.get(name)
+        if direct is not None:
+            return direct
+        aliased = self._joint_alias_to_id.get(name)
+        return self._joints.get(aliased) if aliased is not None else None
+
+    def set_joint_positions_direct(self, positions: Mapping[str, float]) -> None:
+        """Teleport logical joint positions directly (for parity & benchmark setup)."""
+        for name, angle in positions.items():
+            if not isfinite(angle):
+                raise InvalidSimulationStepError(f"position for {name!r} must be finite")
+            joint = self._resolve_joint(name)
+            if joint is None:
+                continue
+            clamped = max(joint.min_rad, min(joint.max_rad, angle))
+            joint.position_rad = clamped
+            joint.target_rad = clamped
+            joint.velocity_rad_s = 0.0
+            joint.torque_nm = 0.0
+        self._refresh_obstacle_clearance()
+
+    def _build_from_config(
+        self,
+        config: RobotConfig,
+        *,
+        design: LoadedRobotDesign | None = None,
+    ) -> None:
         self._joints.clear()
+        self._joint_alias_to_id.clear()
         self._sensors.clear()
+
+        urdf_joints: dict[str, tuple[float, float, float, float, bool]] = {}
+        if design is not None:
+            from hiyelx.design.package import validate_bindings_against_design
+
+            bind_errors = list(validate_bindings_against_design(config, design))
+            actuated_set = {j.name for j in design.tree.actuated_joints}
+            all_set = {j.name for j in design.tree.joints}
+            for comp in config.components:
+                if (
+                    comp.bind_to is not None
+                    and comp.bind_to.joint is not None
+                    and comp.bind_to.joint in all_set
+                    and comp.category is ComponentCategory.ACTUATOR
+                    and comp.bind_to.joint not in actuated_set
+                ):
+                    bind_errors.append(
+                        f"actuator component {comp.id.value!r} cannot bind to non-actuated "
+                        f"URDF joint {comp.bind_to.joint!r}"
+                    )
+            if bind_errors:
+                raise SimulationBackendError("; ".join(bind_errors))
+            for uj in design.tree.actuated_joints:
+                is_cont = uj.joint_type == "continuous"
+                lo = -1e6 if is_cont else uj.lower
+                hi = 1e6 if is_cont else uj.upper
+                urdf_joints[uj.name] = (lo, hi, uj.max_velocity, uj.max_effort, is_cont)
+
         deg2rad = pi / 180.0
         for comp in config.components:
-            if comp.model in {"sim.servo", "sim.bldc", "sim.gripper", "mock.motor"}:
-                if comp.model == "sim.servo":
-                    min_rad = _extract_float(comp, "min_angle_deg", -180.0) * deg2rad
-                    max_rad = _extract_float(comp, "max_angle_deg", 180.0) * deg2rad
-                    max_vel = _extract_float(comp, "max_speed_deg_per_s", 180.0) * deg2rad
-                    max_trq = _extract_float(comp, "max_torque_nm", 1.2)
-                    init_rad = 0.5 * (min_rad + max_rad)
-                elif comp.model == "sim.gripper":
+            is_actuator = (
+                comp.model in {"sim.servo", "sim.bldc", "sim.gripper", "mock.motor"}
+                or comp.category is ComponentCategory.ACTUATOR
+            )
+            if is_actuator:
+                cal = comp.calibration if comp.calibration is not None else JointCalibration()
+                bound_joint = (
+                    comp.bind_to.joint
+                    if comp.bind_to is not None and comp.bind_to.joint is not None
+                    else None
+                )
+                urdf_key = bound_joint if bound_joint is not None else comp.id.value
+                urdf_info = urdf_joints.get(urdf_key)
+
+                if comp.model == "sim.gripper" and urdf_info is None:
                     min_rad = _extract_float(comp, "min_aperture_m", 0.0)
                     max_rad = _extract_float(comp, "max_aperture_m", 0.08)
                     max_vel = 0.2
                     max_trq = _extract_float(comp, "max_force_n", 40.0)
                     init_rad = max_rad
-                else:
+                elif urdf_info is not None:
+                    min_rad, max_rad, urdf_vel, urdf_eff, is_cont = urdf_info
+                    if "max_velocity_rad_s" in comp.settings:
+                        max_vel = _extract_float(comp, "max_velocity_rad_s", urdf_vel)
+                    elif "max_speed_deg_per_s" in comp.settings:
+                        max_vel = _extract_float(comp, "max_speed_deg_per_s", 180.0) * deg2rad
+                    else:
+                        max_vel = urdf_vel
+                    max_trq = (
+                        _extract_float(comp, "max_torque_nm", urdf_eff)
+                        if "max_torque_nm" in comp.settings
+                        else urdf_eff
+                    )
+                    init_rad = 0.0 if is_cont else 0.5 * (min_rad + max_rad)
+                elif comp.model in {"sim.bldc", "mock.motor"}:
                     max_rpm = _extract_float(comp, "max_rpm", 300.0)
                     min_rad = -1e6
                     max_rad = 1e6
                     max_vel = (max_rpm * 2.0 * pi) / 60.0
                     max_trq = _extract_float(comp, "max_torque_nm", 4.0)
                     init_rad = 0.0
+                else:
+                    raw_min = _extract_float(comp, "min_angle_deg", -180.0) * deg2rad
+                    raw_max = _extract_float(comp, "max_angle_deg", 180.0) * deg2rad
+                    if not cal.is_identity:
+                        min_rad, max_rad = cal.hardware_limits_to_logical_rad(raw_min, raw_max)
+                    else:
+                        min_rad, max_rad = raw_min, raw_max
+                    max_vel = _extract_float(comp, "max_speed_deg_per_s", 180.0) * deg2rad
+                    max_trq = _extract_float(comp, "max_torque_nm", 1.2)
+                    init_rad = 0.5 * (min_rad + max_rad)
+
                 self._joints[comp.id.value] = _JointRuntime(
                     name=comp.id.value,
                     min_rad=min_rad,
@@ -429,7 +537,11 @@ class KinematicSimulationBackend(SimulationBackend):
                     initial_rad=init_rad,
                     position_rad=init_rad,
                     target_rad=init_rad,
+                    bound_joint=bound_joint,
+                    calibration=cal,
                 )
+                if bound_joint is not None:
+                    self._joint_alias_to_id[bound_joint] = comp.id.value
             else:
                 initial_reading = (
                     (0.0, 0.0, 0.0, 1.0)
@@ -530,14 +642,14 @@ class KinematicSimulationBackend(SimulationBackend):
             for name, target in command.joint_targets_rad.items():
                 if not isfinite(target):
                     raise InvalidSimulationStepError(f"target for {name!r} must be finite")
-                joint = self._joints.get(name)
+                joint = self._resolve_joint(name)
                 if joint is not None:
                     joint.target_rad = max(joint.min_rad, min(joint.max_rad, target))
         if command.joint_velocities_rad_s is not None:
             for name, vel in command.joint_velocities_rad_s.items():
                 if not isfinite(vel):
                     raise InvalidSimulationStepError(f"velocity for {name!r} must be finite")
-                joint = self._joints.get(name)
+                joint = self._resolve_joint(name)
                 if joint is not None:
                     joint.velocity_rad_s = max(
                         -joint.max_vel_rad_s, min(joint.max_vel_rad_s, vel)
@@ -546,7 +658,7 @@ class KinematicSimulationBackend(SimulationBackend):
             for name, trq in command.joint_torques_nm.items():
                 if not isfinite(trq):
                     raise InvalidSimulationStepError(f"torque for {name!r} must be finite")
-                joint = self._joints.get(name)
+                joint = self._resolve_joint(name)
                 if joint is not None:
                     joint.torque_nm = trq
 
@@ -597,7 +709,9 @@ class KinematicSimulationBackend(SimulationBackend):
                 joint.torque_nm = 0.0
 
             if torque_fault is not None and (
-                torque_fault.target_id is None or torque_fault.target_id == joint.name
+                torque_fault.target_id is None
+                or torque_fault.target_id == joint.name
+                or (joint.bound_joint is not None and torque_fault.target_id == joint.bound_joint)
             ):
                 injected_torque = joint.max_torque_nm * torque_fault.torque_multiplier
                 joint.torque_nm = injected_torque
@@ -638,6 +752,11 @@ class KinematicSimulationBackend(SimulationBackend):
                     torque_nm=j.torque_nm,
                     max_torque_nm=j.max_torque_nm,
                     saturated=j.saturated,
+                    bound_joint=j.bound_joint,
+                    hardware_position_rad=j.calibration.logical_to_hardware_rad(j.position_rad),
+                    hardware_velocity_rad_s=j.calibration.logical_to_hardware_velocity_rad_s(
+                        j.velocity_rad_s
+                    ),
                 )
                 for j in self._joints.values()
             ),

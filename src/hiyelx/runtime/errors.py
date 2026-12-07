@@ -89,6 +89,31 @@ class UnknownOwnedResourceError(RuntimeManagerError):
         super().__init__(f"runtime does not own resource {identity!s}")
 
 
+class RuntimeBindingError(RuntimeManagerError):
+    """Raised fail-closed when component ``bind_to`` or ``calibration`` validation fails."""
+
+    def __init__(self, errors: tuple[str, ...]) -> None:
+        self.errors = errors
+        summary = "; ".join(errors) if errors else "invalid runtime design binding"
+        super().__init__(summary)
+
+
+class UnknownJointBindingError(RuntimeBindingError):
+    """Raised when lookup targets a URDF joint with no bound actuator."""
+
+    def __init__(self, joint_name: str) -> None:
+        self.joint_name = joint_name
+        super().__init__((f"runtime has no component bound to joint {joint_name!r}",))
+
+
+class UnknownMountBindingError(RuntimeBindingError):
+    """Raised when lookup targets a mount frame with no bound components."""
+
+    def __init__(self, mount_name: str) -> None:
+        self.mount_name = mount_name
+        super().__init__((f"runtime has no component bound to mount {mount_name!r}",))
+
+
 class InvalidRuntimeManagerStateError(RuntimeManagerError):
     """Raised when a lifecycle operation is invalid for the manager state."""
 

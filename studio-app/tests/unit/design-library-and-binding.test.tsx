@@ -79,7 +79,13 @@ components:
     expect(pan.calibration?.direction).toBe(-1);
 
     const hw = logicalToHardwareRad(0.5, pan.calibration!);
+    // Canonical formula parity with Python: hw = dir * q_logical + zero_offset_rad + trim_rad
+    // = (-1) * 0.5 + 0.25 + 0.04 = -0.21
+    expect(hw).toBeCloseTo(-0.21, 9);
     expect(hardwareToLogicalRad(hw, pan.calibration!)).toBeCloseTo(0.5, 9);
+    expect(
+      logicalToHardwareRad(0.4, { zero_offset_rad: 0.05, direction: -1, trim_rad: 0.01 }),
+    ).toBeCloseTo(-0.34, 9);
 
     const patched = patchRobotConfigYamlRoundTrip(yaml, {
       ...parsed.config,
@@ -106,6 +112,28 @@ components:
       mount: tool0
 `;
     const parsed = validateRobotConfigYaml(invalidYaml);
+    expect(parsed.ok).toBe(false);
+  });
+
+  it("rejects duplicate bind_to.joint across components", () => {
+    const dupYaml = `
+schema_version: "2"
+robot:
+  id: dup-bind
+  name: Dup Bind
+components:
+  - id: m1
+    category: actuator
+    model: sim.servo
+    bind_to:
+      joint: shoulder_pan
+  - id: m2
+    category: actuator
+    model: sim.servo
+    bind_to:
+      joint: shoulder_pan
+`;
+    const parsed = validateRobotConfigYaml(dupYaml);
     expect(parsed.ok).toBe(false);
   });
 });

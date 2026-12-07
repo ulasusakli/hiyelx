@@ -28,7 +28,7 @@ flowchart LR
 ## Upcoming Phase Details
 
 ### Phase 2 (`v1.2`) — Runtime Binding, Multi-Limb Kinematics & Guided Calibration
-1. **Runtime Calibration Dispatch (`P2.1`):** Enforce `calibration` (`q_hw = direction * (q_logical + zero_offset_rad) + trim_rad`) and `bind_to` joint/mount resolution inside `RuntimeManager` and HAL adapters so application code stays 100% in logical URDF joint coordinates across Pulse, Forge, and real motors.
+1. **Runtime Calibration Dispatch (`P2.1`):** Enforce `calibration` (`q_hw = direction * q_logical + zero_offset_rad + trim_rad`) and `bind_to` joint/mount resolution inside `RuntimeManager` and HAL adapters so application code stays 100% in logical URDF joint coordinates across Pulse, Forge, and real motors.
 2. **Branching & Multi-Limb Motion Planning (`P2.2`):** Extend `HIYELXSolver` and `HiyelxMotionService` to plan over named URDF kinematic groups (`left_arm`, `right_arm`, torso/mobile base) from `RobotDesign.urdf_tree` with cross-branch self-collision checking and Studio group switching.
 3. **Studio Guided Calibration Wizard & 3D Asset Preview (`P2.3`):** Step-by-step interactive zeroing, sign-verification jog, and mount-frame gizmo inspection in Studio, persisting machine-local calibration exclusively to `hiyelx.yaml` without mutating shared `design.yaml`.
 4. **Portable Motion Routes & Grasp Dynamics (`P2.4`):** Export, validate, and replay signed `routes/*.yaml` motion packages (`hiyelx motion execute`), plus multi-conveyor synchronization and contact/slip alerts in `HIYELX Forge`.

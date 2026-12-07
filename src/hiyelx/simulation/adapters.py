@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hiyelx.config.v2.models import PhysicsEngine, RobotConfig
 from hiyelx.kinematics.urdf import KinematicChain
+
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
 from hiyelx.simulation.backend import (
     ControllerConfig,
     DynamicBodySpec,
@@ -53,6 +57,7 @@ class MuJoCoSimulationBackend(SimulationBackend):
         *,
         urdf_path: str | Path | None = None,
         kinematic_chain: KinematicChain | None = None,
+        design: LoadedRobotDesign | None = None,
         allow_kinematic_fallback: bool = False,
         obstacles: tuple[SceneObstacle, ...] = (),
         conveyors: tuple[SceneConveyor, ...] = (),
@@ -76,6 +81,7 @@ class MuJoCoSimulationBackend(SimulationBackend):
             self._forge = HIYELXForgeBackend(
                 config,
                 kinematic_chain=resolved_chain,
+                design=design,
                 obstacles=obstacles,
                 conveyors=conveyors,
                 dynamic_bodies=dynamic_bodies,
@@ -87,6 +93,7 @@ class MuJoCoSimulationBackend(SimulationBackend):
         else:
             self._fallback = KinematicSimulationBackend(
                 config,
+                design=design,
                 engine_label="hiyelx-forge-fallback",
             )
             for obs in obstacles:
@@ -231,6 +238,7 @@ def create_simulation_backend(
     *,
     engine_override: PhysicsEngine | None = None,
     urdf_path: str | Path | None = None,
+    design: LoadedRobotDesign | None = None,
     allow_kinematic_fallback: bool = False,
 ) -> SimulationBackend:
     """Create the configured HIYELX SimulationBackend from one ``hiyelx.yaml`` config.
@@ -240,11 +248,12 @@ def create_simulation_backend(
     """
     selected: PhysicsEngine = config.physics_engine if engine_override is None else engine_override
     if selected == "kinematic":
-        return KinematicSimulationBackend.from_config(config)
+        return KinematicSimulationBackend.from_config(config, design=design)
     if selected == "mujoco":
         return MuJoCoSimulationBackend(
             config,
             urdf_path=urdf_path,
+            design=design,
             allow_kinematic_fallback=allow_kinematic_fallback,
         )
     return PyBulletSimulationBackend(

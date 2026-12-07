@@ -110,15 +110,16 @@ def generate_bound_robot_config(
         else:
             chosen_model = design.manifest.default_bindings.get(joint.name, "sim.servo")
 
+        cal = cal_map.get(joint.name, JointCalibration())
+        hw_lower, hw_upper = cal.logical_limits_to_hardware_rad(joint.lower, joint.upper)
         settings = _actuator_settings_for_joint(
             model=chosen_model,
             joint_index=idx,
-            lower_rad=joint.lower,
-            upper_rad=joint.upper,
+            lower_rad=hw_lower,
+            upper_rad=hw_upper,
             max_vel_rad_s=joint.max_velocity,
             max_effort_nm=joint.max_effort,
         )
-        cal = cal_map.get(joint.name, JointCalibration())
         components.append(
             ComponentDefinition(
                 id=ResourceIdentity(joint.name),

@@ -168,13 +168,76 @@ class JointCalibration(BaseModel):
             raise ValueError(msg)
         return value
 
+    @property
+    def is_identity(self) -> bool:
+        """Return True when calibration is a no-op (zero offset, +1 direction, zero trim)."""
+        return (
+            self.direction == 1
+            and self.zero_offset_rad == 0.0
+            and self.trim_rad == 0.0
+        )
+
     def logical_to_hardware_rad(self, logical_rad: float) -> float:
         """Convert logical kinematic joint angle into physical hardware angle."""
+        if not isfinite(logical_rad):
+            msg = "logical_rad must be finite"
+            raise ValueError(msg)
         return (logical_rad * float(self.direction)) + self.zero_offset_rad + self.trim_rad
 
     def hardware_to_logical_rad(self, hardware_rad: float) -> float:
         """Convert measured physical hardware angle into logical kinematic joint angle."""
+        if not isfinite(hardware_rad):
+            msg = "hardware_rad must be finite"
+            raise ValueError(msg)
         return (hardware_rad - self.zero_offset_rad - self.trim_rad) * float(self.direction)
+
+    def logical_to_hardware_velocity_rad_s(self, logical_vel_rad_s: float) -> float:
+        """Convert logical joint velocity into physical actuator velocity."""
+        if not isfinite(logical_vel_rad_s):
+            msg = "logical_vel_rad_s must be finite"
+            raise ValueError(msg)
+        return logical_vel_rad_s * float(self.direction)
+
+    def hardware_to_logical_velocity_rad_s(self, hardware_vel_rad_s: float) -> float:
+        """Convert measured physical actuator velocity into logical joint velocity."""
+        if not isfinite(hardware_vel_rad_s):
+            msg = "hardware_vel_rad_s must be finite"
+            raise ValueError(msg)
+        return hardware_vel_rad_s * float(self.direction)
+
+    def logical_to_hardware_torque_nm(self, logical_torque_nm: float) -> float:
+        """Convert logical joint torque into physical actuator torque."""
+        if not isfinite(logical_torque_nm):
+            msg = "logical_torque_nm must be finite"
+            raise ValueError(msg)
+        return logical_torque_nm * float(self.direction)
+
+    def hardware_to_logical_torque_nm(self, hardware_torque_nm: float) -> float:
+        """Convert measured physical actuator torque into logical joint torque."""
+        if not isfinite(hardware_torque_nm):
+            msg = "hardware_torque_nm must be finite"
+            raise ValueError(msg)
+        return hardware_torque_nm * float(self.direction)
+
+    def logical_limits_to_hardware_rad(
+        self,
+        lower_rad: float,
+        upper_rad: float,
+    ) -> tuple[float, float]:
+        """Map logical joint bounds ``[lower_rad, upper_rad]`` into sorted hardware bounds."""
+        hw_a = self.logical_to_hardware_rad(lower_rad)
+        hw_b = self.logical_to_hardware_rad(upper_rad)
+        return (min(hw_a, hw_b), max(hw_a, hw_b))
+
+    def hardware_limits_to_logical_rad(
+        self,
+        min_hw_rad: float,
+        max_hw_rad: float,
+    ) -> tuple[float, float]:
+        """Map hardware actuator bounds ``[min_hw_rad, max_hw_rad]`` into sorted logical bounds."""
+        log_a = self.hardware_to_logical_rad(min_hw_rad)
+        log_b = self.hardware_to_logical_rad(max_hw_rad)
+        return (min(log_a, log_b), max(log_a, log_b))
 
 
 class ComponentDefinition(BaseModel):
@@ -225,11 +288,18 @@ class RobotConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_components(self) -> Self:
         identities: set[ResourceIdentity] = set()
+        bound_joints: set[str] = set()
         for comp in self.components:
             if comp.id in identities:
                 msg = f"duplicate component identity {comp.id!s}"
                 raise ValueError(msg)
             identities.add(comp.id)
+            if comp.bind_to is not None and comp.bind_to.joint is not None:
+                joint_key = comp.bind_to.joint.strip()
+                if joint_key in bound_joints:
+                    msg = f"multiple components bind to the same URDF joint {joint_key!r}"
+                    raise ValueError(msg)
+                bound_joints.add(joint_key)
 
         for comp in self.components:
             if comp.id in comp.depends_on:

@@ -10,17 +10,23 @@ from __future__ import annotations
 
 import re
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import cos, isfinite, pi, sin, sqrt
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from xml.sax.saxutils import escape
 
-from hiyelx.config.v2.models import ComponentDefinition, RobotConfig
+from hiyelx.config.v2.models import ComponentDefinition, JointCalibration, RobotConfig
+from hiyelx.core.types import ComponentCategory
 from hiyelx.design.models import CollisionPrimitiveOverride, MountFrameSpec
 from hiyelx.design.urdf_tree import UrdfGeometry, UrdfJoint, UrdfLink
 from hiyelx.kinematics.urdf import KinematicChain
-from hiyelx.simulation.backend import DynamicBodySpec, SceneConveyor, SceneObstacle
+from hiyelx.simulation.backend import (
+    DynamicBodySpec,
+    SceneConveyor,
+    SceneObstacle,
+    SimulationBackendError,
+)
 
 if TYPE_CHECKING:
     from hiyelx.design.package import LoadedRobotDesign
@@ -48,6 +54,8 @@ class CompiledForgeJoint:
     initial_rad: float
     kp: float
     kd: float
+    bound_joint: str | None = None
+    calibration: JointCalibration = field(default_factory=JointCalibration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +176,12 @@ def _build_joint_spec(
     urdf_max_effort: float | None = None,
 ) -> CompiledForgeJoint:
     deg2rad = pi / 180.0
+    bound_joint = (
+        comp.bind_to.joint
+        if comp.bind_to is not None and comp.bind_to.joint is not None
+        else None
+    )
+    cal = comp.calibration if comp.calibration is not None else JointCalibration()
     if kind == "gripper":
         min_m = _extract_float(comp, "min_aperture_m", 0.0)
         max_m = _extract_float(comp, "max_aperture_m", 0.08)
@@ -184,6 +198,8 @@ def _build_joint_spec(
             initial_rad=max_m,
             kp=420.0,
             kd=24.0,
+            bound_joint=bound_joint,
+            calibration=cal,
         )
     if kind == "wheel":
         max_rpm = _extract_float(comp, "max_rpm", 300.0)
@@ -201,15 +217,21 @@ def _build_joint_spec(
             initial_rad=0.0,
             kp=8.0,
             kd=1.2,
+            bound_joint=bound_joint,
+            calibration=cal,
         )
     if urdf_lower is not None and urdf_upper is not None:
         min_rad, max_rad = urdf_lower, urdf_upper
     elif "min_position_rad" in comp.settings or "max_position_rad" in comp.settings:
         min_rad = _extract_float(comp, "min_position_rad", -pi)
         max_rad = _extract_float(comp, "max_position_rad", pi)
+        if not cal.is_identity:
+            min_rad, max_rad = cal.hardware_limits_to_logical_rad(min_rad, max_rad)
     else:
         min_rad = _extract_float(comp, "min_angle_deg", -180.0) * deg2rad
         max_rad = _extract_float(comp, "max_angle_deg", 180.0) * deg2rad
+        if not cal.is_identity:
+            min_rad, max_rad = cal.hardware_limits_to_logical_rad(min_rad, max_rad)
     if min_rad > max_rad:
         min_rad, max_rad = max_rad, min_rad
 
@@ -241,6 +263,8 @@ def _build_joint_spec(
         initial_rad=init_rad,
         kp=max(4.5, max_trq * 3.2),
         kd=max(0.55, max_trq * 0.32),
+        bound_joint=bound_joint,
+        calibration=cal,
     )
 
 
@@ -852,6 +876,25 @@ def compile_robot_to_mjcf(
     design_ref: str | None = None
 
     if design is not None:
+        from hiyelx.design.package import validate_bindings_against_design
+
+        bind_errors = list(validate_bindings_against_design(config, design))
+        actuated_set = {j.name for j in design.tree.actuated_joints}
+        all_set = {j.name for j in design.tree.joints}
+        for comp in config.components:
+            if (
+                comp.bind_to is not None
+                and comp.bind_to.joint is not None
+                and comp.bind_to.joint in all_set
+                and comp.category is ComponentCategory.ACTUATOR
+                and comp.bind_to.joint not in actuated_set
+            ):
+                bind_errors.append(
+                    f"actuator component {comp.id.value!r} cannot bind to non-actuated "
+                    f"URDF joint {comp.bind_to.joint!r}"
+                )
+        if bind_errors:
+            raise SimulationBackendError("; ".join(bind_errors))
         urdf_parity_active = True
         design_ref = design.manifest.qualified_ref
         if design.manifest.archetype in {"amr_diff", "amr_skid"}:

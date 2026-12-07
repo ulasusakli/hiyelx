@@ -970,7 +970,7 @@ export function DesignLibraryPanel({
                   <Cpu className="h-3 w-3" aria-hidden="true" />
                   Per-Joint Calibration
                 </span>
-                <span className="font-mono normal-case">hw = dir·(q + zero) + trim</span>
+                <span className="font-mono normal-case">hw = dir·q + zero + trim</span>
               </div>
               <div className="space-y-1.5">
                 {actuatedJoints.map((joint) => {

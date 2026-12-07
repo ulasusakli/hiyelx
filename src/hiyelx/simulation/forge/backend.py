@@ -136,6 +136,7 @@ class HIYELXForgeBackend(SimulationBackend):
         self._model: Any
         self._data: Any
         self._joints: dict[str, _ForgeJointCommandState] = {}
+        self._joint_alias_to_id: dict[str, str] = {}
         self._body_name_to_hiyelx: dict[str, str] = {}
         self._tracked_bodies: list[tuple[str, int]] = []
         self._conveyor_geom_map: dict[int, SceneConveyor] = {}
@@ -259,10 +260,17 @@ class HIYELXForgeBackend(SimulationBackend):
         self._dynamic_bodies.pop(body_id, None)
         self._rebuild_model()
 
+    def _resolve_joint(self, name: str) -> _ForgeJointCommandState | None:
+        direct = self._joints.get(name)
+        if direct is not None:
+            return direct
+        aliased = self._joint_alias_to_id.get(name)
+        return self._joints.get(aliased) if aliased is not None else None
+
     def set_joint_positions_direct(self, positions: dict[str, float]) -> None:
         """Teleport joint positions directly (used for FK parity & benchmark setup)."""
         for name, angle in positions.items():
-            jstate = self._joints.get(name)
+            jstate = self._resolve_joint(name)
             if jstate is None:
                 continue
             q_val = 0.5 * angle if jstate.spec.kind == "gripper" else angle
@@ -297,6 +305,7 @@ class HIYELXForgeBackend(SimulationBackend):
         self._data = mj.MjData(self._model)
 
         self._joints.clear()
+        self._joint_alias_to_id.clear()
         for spec in self._scene.joints:
             j_id = int(mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_JOINT, spec.mj_joint_name))
             a_id = int(mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_ACTUATOR, spec.mj_actuator_name))
@@ -322,6 +331,8 @@ class HIYELXForgeBackend(SimulationBackend):
                 mode="velocity" if spec.kind == "wheel" else "position",
                 target_rad=spec.initial_rad,
             )
+            if spec.bound_joint is not None:
+                self._joint_alias_to_id[spec.bound_joint] = spec.component_id
 
         self._body_name_to_hiyelx.clear()
         self._tracked_bodies.clear()
@@ -538,7 +549,7 @@ class HIYELXForgeBackend(SimulationBackend):
             for name, target in command.joint_targets_rad.items():
                 if not isfinite(target):
                     raise InvalidSimulationStepError(f"target for {name!r} must be finite")
-                jstate = self._joints.get(name)
+                jstate = self._resolve_joint(name)
                 if jstate is not None:
                     clamped = max(jstate.spec.min_rad, min(jstate.spec.max_rad, target))
                     jstate.target_rad = clamped
@@ -547,20 +558,27 @@ class HIYELXForgeBackend(SimulationBackend):
             for name, vel in command.joint_velocities_rad_s.items():
                 if not isfinite(vel):
                     raise InvalidSimulationStepError(f"velocity for {name!r} must be finite")
-                jstate = self._joints.get(name)
+                jstate = self._resolve_joint(name)
                 if jstate is not None:
                     clamped = max(
                         -jstate.spec.max_vel_rad_s,
                         min(jstate.spec.max_vel_rad_s, vel),
                     )
                     jstate.target_vel_rad_s = clamped
-                    if command.joint_targets_rad is None or name not in command.joint_targets_rad:
+                    if command.joint_targets_rad is None or (
+                        name not in command.joint_targets_rad
+                        and jstate.spec.component_id not in command.joint_targets_rad
+                        and (
+                            jstate.spec.bound_joint is None
+                            or jstate.spec.bound_joint not in command.joint_targets_rad
+                        )
+                    ):
                         jstate.mode = "velocity"
         if command.joint_torques_nm is not None:
             for name, trq in command.joint_torques_nm.items():
                 if not isfinite(trq):
                     raise InvalidSimulationStepError(f"torque for {name!r} must be finite")
-                jstate = self._joints.get(name)
+                jstate = self._resolve_joint(name)
                 if jstate is not None:
                     jstate.target_torque_nm = trq
                     jstate.mode = "torque"
@@ -708,6 +726,10 @@ class HIYELXForgeBackend(SimulationBackend):
                 if (
                     torque_fault.target_id is None
                     or torque_fault.target_id == jstate.spec.component_id
+                    or (
+                        jstate.spec.bound_joint is not None
+                        and torque_fault.target_id == jstate.spec.bound_joint
+                    )
                 ):
                     injected = jstate.spec.max_torque_nm * torque_fault.torque_multiplier
                     jstate.last_torque_nm = injected
@@ -907,17 +929,26 @@ class HIYELXForgeBackend(SimulationBackend):
         return sqrt(sum(hinge_errs) / len(hinge_errs))
 
     def read_state(self) -> SimulationState:
-        joints = tuple(
-            SimulationJointState(
-                name=j.spec.component_id,
-                position_rad=self._read_joint_position(j),
-                velocity_rad_s=0.0 if self._safe_stopped else self._read_joint_velocity(j),
-                torque_nm=0.0 if self._safe_stopped else j.last_torque_nm,
-                max_torque_nm=j.spec.max_torque_nm,
-                saturated=j.saturated,
+        joint_snapshots: list[SimulationJointState] = []
+        for j in self._joints.values():
+            pos = self._read_joint_position(j)
+            vel = 0.0 if self._safe_stopped else self._read_joint_velocity(j)
+            joint_snapshots.append(
+                SimulationJointState(
+                    name=j.spec.component_id,
+                    position_rad=pos,
+                    velocity_rad_s=vel,
+                    torque_nm=0.0 if self._safe_stopped else j.last_torque_nm,
+                    max_torque_nm=j.spec.max_torque_nm,
+                    saturated=j.saturated,
+                    bound_joint=j.spec.bound_joint,
+                    hardware_position_rad=j.spec.calibration.logical_to_hardware_rad(pos),
+                    hardware_velocity_rad_s=j.spec.calibration.logical_to_hardware_velocity_rad_s(
+                        vel
+                    ),
+                )
             )
-            for j in self._joints.values()
-        )
+        joints = tuple(joint_snapshots)
         return SimulationState(
             sim_time_s=self._sim_time_s,
             step_count=self._step_count,

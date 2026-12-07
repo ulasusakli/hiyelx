@@ -14,7 +14,6 @@ from hiyelx.motion.contracts import MotionPlanSnapshot
 from hiyelx.motion.service import MotionExecutionReport
 from hiyelx.motion.types import MotionPlanningError
 from hiyelx.presets.sim.actuators import SimServo
-from hiyelx.resources import ResourceIdentity
 from hiyelx.runtime.manager import RuntimeManager
 from hiyelx.runtime.state import RuntimeManagerState
 
@@ -50,7 +49,6 @@ class RuntimeMotionExecutor:
                 f"(current state: {self._runtime.state.value})"
             )
 
-        owned = self._runtime.owned_resources
         joint_names = snapshot.trajectory.joint_names
         dt_s = snapshot.trajectory.dt_s
         total = len(snapshot.trajectory.points)
@@ -61,20 +59,25 @@ class RuntimeMotionExecutor:
         if snapshot.trajectory.points:
             first_pt = snapshot.trajectory.points[0]
             for k, name in enumerate(joint_names):
-                res = owned.get(ResourceIdentity(name))
+                bound = self._runtime.resolve_joint_binding(name)
+                if bound is None:
+                    continue
+                res, cal = bound
                 if isinstance(res, SimServo):
+                    hw_rad = cal.logical_to_hardware_rad(first_pt.positions[k])
                     target_deg = max(
                         res.min_angle_deg,
-                        min(res.max_angle_deg, degrees(first_pt.positions[k])),
+                        min(res.max_angle_deg, degrees(hw_rad)),
                     )
                     res.set_target_angle(target_deg)
                     res.step(10.0)
 
         for frame_idx, pt in enumerate(snapshot.trajectory.points):
             for k, name in enumerate(joint_names):
-                res = owned.get(ResourceIdentity(name))
-                if res is None:
+                bound = self._runtime.resolve_joint_binding(name)
+                if bound is None:
                     continue
+                res, cal = bound
                 target_rad = pt.positions[k]
                 target_vel = pt.velocities[k]
                 est_torque = (
@@ -89,10 +92,14 @@ class RuntimeMotionExecutor:
                 try:
                     if isinstance(res, SimServo):
                         max_effort_nm = res.max_torque_nm
-                        res.set_target_angle(degrees(target_rad))
-                        achieved_deg = res.step(dt_s)
-                        measured_rad = radians(achieved_deg)
+                        hw_target_rad = cal.logical_to_hardware_rad(target_rad)
+                        res.set_target_angle(degrees(hw_target_rad))
+                        achieved_hw_deg = res.step(dt_s)
+                        measured_rad = cal.hardware_to_logical_rad(radians(achieved_hw_deg))
                     elif isinstance(res, Motor):
+                        # Motor resources with non-identity calibration are wrapped in
+                        # CalibratedMotor by RuntimeManager, so logical commands & feedback
+                        # convert transparently without double-applying calibration.
                         await res.apply_command(
                             MotorCommand(angular_velocity_radians_per_second=target_vel)
                         )

@@ -1,5 +1,11 @@
 """Deterministic local resource ownership and lifecycle management."""
 
+from hiyelx.runtime.binding import (
+    CalibratedMotor,
+    ResolvedJointBinding,
+    RuntimeBindingTable,
+    build_runtime_binding_table,
+)
 from hiyelx.runtime.errors import (
     DependencyCycleError,
     DuplicateDependencyError,
@@ -7,6 +13,7 @@ from hiyelx.runtime.errors import (
     MissingDependencyError,
     ResourceIdentityMismatchError,
     RollbackFailure,
+    RuntimeBindingError,
     RuntimeConstructionError,
     RuntimeManagerError,
     RuntimeSafeStopError,
@@ -17,6 +24,8 @@ from hiyelx.runtime.errors import (
     SafeStopReport,
     SelfDependencyError,
     ShutdownFailure,
+    UnknownJointBindingError,
+    UnknownMountBindingError,
     UnknownOwnedResourceError,
 )
 from hiyelx.runtime.events import (
@@ -35,12 +44,16 @@ from hiyelx.runtime.operations import (
 from hiyelx.runtime.state import RuntimeManagerOperation, RuntimeManagerState
 
 __all__ = [
+    "CalibratedMotor",
     "DependencyCycleError",
     "DuplicateDependencyError",
     "InvalidRuntimeManagerStateError",
     "MissingDependencyError",
+    "ResolvedJointBinding",
     "ResourceIdentityMismatchError",
     "RollbackFailure",
+    "RuntimeBindingError",
+    "RuntimeBindingTable",
     "RuntimeConstructionError",
     "RuntimeManager",
     "RuntimeManagerError",
@@ -62,5 +75,8 @@ __all__ = [
     "RuntimeEventOperation",
     "RuntimeEventOutcome",
     "RuntimeEventSink",
+    "UnknownJointBindingError",
+    "UnknownMountBindingError",
     "UnknownOwnedResourceError",
+    "build_runtime_binding_table",
 ]

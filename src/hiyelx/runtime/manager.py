@@ -1,12 +1,14 @@
 """Deterministic local ownership and lifecycle boundary."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hiyelx.components import Motor
 from hiyelx.config import RuntimeConfig
-from hiyelx.config.v2 import RobotConfig
+from hiyelx.config.v2 import JointCalibration, RobotConfig
 from hiyelx.core import Component, ComponentCategory, ComponentRegistry
 from hiyelx.models import ModelRegistry
 from hiyelx.resources import (
@@ -16,6 +18,11 @@ from hiyelx.resources import (
     ResourceFaultKind,
     ResourceIdentity,
     ResourceOperation,
+)
+from hiyelx.runtime.binding import (
+    CalibratedMotor,
+    RuntimeBindingTable,
+    build_runtime_binding_table,
 )
 from hiyelx.runtime.errors import (
     InvalidRuntimeManagerStateError,
@@ -28,6 +35,8 @@ from hiyelx.runtime.errors import (
     SafeStopOutcome,
     SafeStopReport,
     ShutdownFailure,
+    UnknownJointBindingError,
+    UnknownMountBindingError,
     UnknownOwnedResourceError,
 )
 from hiyelx.runtime.events import (
@@ -39,6 +48,9 @@ from hiyelx.runtime.events import (
 from hiyelx.runtime.planning import plan_startup
 from hiyelx.runtime.state import RuntimeManagerOperation, RuntimeManagerState
 
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
+
 
 class RuntimeManager:
     """Single-use owner of configured local resources."""
@@ -49,8 +61,10 @@ class RuntimeManager:
         registry: ModelRegistry | ComponentRegistry,
         *,
         event_sink: RuntimeEventSink | None = None,
+        design: LoadedRobotDesign | None = None,
     ) -> None:
         self._state = RuntimeManagerState.NEW
+        self._bindings = build_runtime_binding_table(config, design=design)
         self._startup_plan = plan_startup(config)
         if isinstance(config, RobotConfig):
             definitions: Mapping[ResourceIdentity, Any] = {
@@ -66,6 +80,10 @@ class RuntimeManager:
                 resource = registry.create(definition)
                 if resource.identity != identity:
                     raise ResourceIdentityMismatchError(identity, resource.identity)
+                if isinstance(config, RobotConfig) and isinstance(resource, Motor):
+                    calibration = self._bindings.calibration_for_component(identity)
+                    if not calibration.is_identity:
+                        resource = CalibratedMotor(resource, calibration)
             except Exception as error:
                 raise RuntimeConstructionError(identity, definition.model) from error
             resources[identity] = resource
@@ -107,12 +125,58 @@ class RuntimeManager:
         """Return an immutable mapping snapshot of all owned resources."""
         return self._owned_resources
 
+    @property
+    def bindings(self) -> RuntimeBindingTable:
+        """Return the immutable ``bind_to`` and ``calibration`` table."""
+        return self._bindings
+
     def get_resource(self, identity: ResourceIdentity) -> Resource:
         """Return one owned resource or raise a typed lookup error."""
         try:
             return self._resources[identity]
         except KeyError as error:
             raise UnknownOwnedResourceError(identity) from error
+
+    def resolve_joint_binding(
+        self,
+        joint_name: str,
+    ) -> tuple[Resource, JointCalibration] | None:
+        """Resolve a URDF joint name to ``(resource, calibration)`` via ``bind_to.joint`` or ID."""
+        explicit = self._bindings.joint_binding(joint_name)
+        if explicit is not None:
+            return (self._resources[explicit.component_id], explicit.calibration)
+        if not joint_name or joint_name.isspace():
+            return None
+        fallback_id = ResourceIdentity(joint_name)
+        resource = self._resources.get(fallback_id)
+        if resource is None or fallback_id in self._bindings.explicitly_bound_components:
+            return None
+        return (resource, self._bindings.calibration_for_component(fallback_id))
+
+    def get_joint_resource(self, joint_name: str) -> Resource:
+        """Return the owned actuator bound to ``joint_name`` or raise a typed error."""
+        resolved = self.resolve_joint_binding(joint_name)
+        if resolved is None:
+            raise UnknownJointBindingError(joint_name)
+        return resolved[0]
+
+    def get_mount_resources(self, mount_name: str) -> tuple[Resource, ...]:
+        """Return all owned resources bound to ``mount_name`` or raise a typed error."""
+        ids = self._bindings.mount_components(mount_name)
+        if not ids:
+            raise UnknownMountBindingError(mount_name)
+        return tuple(self._resources[cid] for cid in ids)
+
+    def get_calibration(self, target: ResourceIdentity | str) -> JointCalibration:
+        """Return the active ``JointCalibration`` for a component identity or bound joint."""
+        if isinstance(target, ResourceIdentity):
+            return self._bindings.calibration_for_component(target)
+        explicit = self._bindings.joint_binding(target)
+        if explicit is not None:
+            return explicit.calibration
+        if target and not target.isspace():
+            return self._bindings.calibration_for_component(ResourceIdentity(target))
+        return JointCalibration()
 
     async def start(self) -> None:
         """Start all resources sequentially in dependency order."""

@@ -67,11 +67,11 @@ export type ComponentBinding = z.infer<typeof componentBindingSchema>;
 export type JointCalibration = z.infer<typeof jointCalibrationSchema>;
 
 export function logicalToHardwareRad(logicalRad: number, cal: JointCalibration): number {
-  return cal.direction * (logicalRad + cal.zero_offset_rad) + cal.trim_rad;
+  return cal.direction * logicalRad + cal.zero_offset_rad + cal.trim_rad;
 }
 
 export function hardwareToLogicalRad(hardwareRad: number, cal: JointCalibration): number {
-  return cal.direction * (hardwareRad - cal.trim_rad) - cal.zero_offset_rad;
+  return (hardwareRad - cal.zero_offset_rad - cal.trim_rad) * cal.direction;
 }
 
 export const componentDefinitionSchema = z
@@ -103,6 +103,7 @@ export const robotConfigSchema = z
   .strict()
   .superRefine((config, ctx) => {
     const ids = new Set<string>();
+    const boundJoints = new Set<string>();
     for (const [index, comp] of config.components.entries()) {
       if (ids.has(comp.id)) {
         ctx.addIssue({
@@ -112,6 +113,17 @@ export const robotConfigSchema = z
         });
       }
       ids.add(comp.id);
+      const boundJoint = comp.bind_to?.joint?.trim();
+      if (boundJoint) {
+        if (boundJoints.has(boundJoint)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["components", index, "bind_to", "joint"],
+            message: `Multiple components bind to the same URDF joint "${boundJoint}"`,
+          });
+        }
+        boundJoints.add(boundJoint);
+      }
     }
 
     for (const [index, comp] of config.components.entries()) {

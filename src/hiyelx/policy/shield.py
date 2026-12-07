@@ -14,6 +14,7 @@ from math import degrees, isfinite, radians
 from time import perf_counter
 
 from hiyelx.components.motor import Motor, MotorCommand
+from hiyelx.config.v2.models import JointCalibration
 from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.motion.collision import CollisionChecker
 from hiyelx.motion.contracts import ObstacleGeometry, WorldState
@@ -28,13 +29,13 @@ from hiyelx.policy.contracts import (
     ShieldViolation,
 )
 from hiyelx.presets.sim.actuators import SimServo
-from hiyelx.resources import ResourceIdentity
 from hiyelx.runtime.manager import RuntimeManager
 from hiyelx.runtime.state import RuntimeManagerState
 from hiyelx.simulation.backend import (
     SimulationBackend,
     SimulationCommand,
     SimulationFaultTriggeredError,
+    SimulationJointState,
     SimulationState,
 )
 
@@ -481,7 +482,11 @@ def observation_from_simulation_state(
     task_instruction: str = "",
 ) -> PolicyObservation:
     """Convert a HAL ``SimulationState`` into a ``PolicyObservation``."""
-    by_name = {j.name: j for j in state.joints}
+    by_name: dict[str, SimulationJointState] = {}
+    for joint_state in state.joints:
+        by_name[joint_state.name] = joint_state
+        if joint_state.bound_joint is not None and joint_state.bound_joint not in by_name:
+            by_name[joint_state.bound_joint] = joint_state
     positions: list[float] = []
     velocities: list[float] = []
     torques: list[float] = []
@@ -689,7 +694,6 @@ class PolicyRunner:
             )
 
         expected_names = self._shield.solver.chain.joint_names
-        owned = runtime_manager.owned_resources
         recorded: list[PolicyRolloutStep] = []
         allow_count = 0
         clipped_count = 0
@@ -700,11 +704,25 @@ class PolicyRunner:
         safe_stopped = False
 
         self._shield.reset()
-        prev_pos = [
-            self._shield.solver.chain.default_joint_positions().get(name, 0.0)
-            for name in expected_names
-        ]
-        prev_vel = [0.0 for _ in expected_names]
+        defaults = self._shield.solver.chain.default_joint_positions()
+        prev_pos: list[float] = []
+        prev_vel: list[float] = []
+        for name in expected_names:
+            bound = runtime_manager.resolve_joint_binding(name)
+            res = bound[0] if bound is not None else None
+            cal = bound[1] if bound is not None else JointCalibration()
+            if isinstance(res, SimServo):
+                prev_pos.append(cal.hardware_to_logical_rad(radians(res.angle_deg)))
+                prev_vel.append(
+                    cal.hardware_to_logical_velocity_rad_s(radians(res.velocity_deg_per_s))
+                )
+            elif isinstance(res, Motor):
+                m_state = await res.read_state()
+                prev_pos.append(m_state.angular_position_radians)
+                prev_vel.append(m_state.angular_velocity_radians_per_second)
+            else:
+                prev_pos.append(defaults.get(name, 0.0))
+                prev_vel.append(0.0)
 
         for idx in range(max(1, steps)):
             obs = PolicyObservation(
@@ -759,12 +777,16 @@ class PolicyRunner:
             next_vel = list(prev_vel)
 
             for k, name in enumerate(expected_names):
-                res = owned.get(ResourceIdentity(name))
+                bound = runtime_manager.resolve_joint_binding(name)
+                res = bound[0] if bound is not None else None
+                cal = bound[1] if bound is not None else JointCalibration()
                 target_rad = safe_action[k]
                 try:
                     if isinstance(res, SimServo):
-                        res.set_target_angle(degrees(target_rad))
-                        measured_rad = radians(res.step(dt_s))
+                        hw_target_rad = cal.logical_to_hardware_rad(target_rad)
+                        res.set_target_angle(degrees(hw_target_rad))
+                        measured_hw_rad = radians(res.step(dt_s))
+                        measured_rad = cal.hardware_to_logical_rad(measured_hw_rad)
                         next_vel[k] = (measured_rad - prev_pos[k]) / dt_s
                         next_pos[k] = measured_rad
                     elif isinstance(res, Motor):
