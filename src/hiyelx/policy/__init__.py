@@ -25,6 +25,7 @@ from hiyelx.policy.lerobot import (
     validate_lerobot_dataset,
 )
 from hiyelx.policy.shield import (
+    MultiLimbPolicyShield,
     PolicyRolloutReport,
     PolicyRolloutStep,
     PolicyRunner,
@@ -44,6 +45,7 @@ __all__ = [
     "LeRobotExportSummary",
     "LeRobotFrameRow",
     "LeRobotValidationReport",
+    "MultiLimbPolicyShield",
     "PolicyActionChunk",
     "PolicyBridgeError",
     "PolicyObservation",

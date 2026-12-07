@@ -7,8 +7,10 @@ import {
   buildIntermediateViaStep,
   buildKinematicChainFromRobotConfig,
   buildPolicyEpisodeExport,
+  computeCrossBranchClearance,
   computeForwardKinematicsFrames,
   computeToolRelativeTarget,
+  extractKinematicGroupsFromRobotConfig,
   generateMotionPythonCode,
   generatePickAndPlaceSequence,
   generateSampleMotionRoute,
@@ -398,5 +400,114 @@ describe("v1.0 Faz 2 Pro @hiyelx/kinematics-engine", () => {
         expect(v).toBeLessThanOrEqual(spec.limit.upperRad + 1e-6);
       }
     }
+  });
+
+  it("extracts multi-limb groups only for bimanual robots and detects cross-branch collisions", () => {
+    // 1. Single-arm robot returns NO multi-limb groups (keeps single-arm Studio UI uncluttered)
+    const singleArmYaml = [
+      'schema_version: "2"',
+      "backend: sim",
+      "robot:",
+      "  id: so101-single",
+      "  name: SO-101 Single Arm",
+      "components:",
+      "  - id: shoulder_pan",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -150, max_angle_deg: 150 }",
+      "  - id: shoulder_lift",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -120, max_angle_deg: 120 }",
+      "  - id: elbow_flex",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -135, max_angle_deg: 135 }",
+    ].join("\n");
+    const parsedSingle = validateRobotConfigYaml(singleArmYaml);
+    expect(parsedSingle.ok).toBe(true);
+    if (!parsedSingle.ok) return;
+    expect(extractKinematicGroupsFromRobotConfig(parsedSingle.config)).toEqual([]);
+
+    // 2. Bimanual robot cleanly partitions into Left Arm & Right Arm on shared torso_link
+    const bimanualYaml = [
+      'schema_version: "2"',
+      "backend: sim",
+      "robot:",
+      "  id: bimanual-dual",
+      "  name: Dual Arm Bench",
+      "  design_ref: community/hiyelx-bimanual-starter@1.0.0",
+      "components:",
+      "  - id: left_shoulder_roll",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -90, max_angle_deg: 90 }",
+      "  - id: left_shoulder_pitch",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -95, max_angle_deg: 95 }",
+      "  - id: left_elbow_flex",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -100, max_angle_deg: 100 }",
+      "  - id: right_shoulder_roll",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -90, max_angle_deg: 90 }",
+      "  - id: right_shoulder_pitch",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -95, max_angle_deg: 95 }",
+      "  - id: right_elbow_flex",
+      "    category: actuator",
+      "    model: sim.servo",
+      "    settings: { min_angle_deg: -100, max_angle_deg: 100 }",
+    ].join("\n");
+    const parsedBi = validateRobotConfigYaml(bimanualYaml);
+    expect(parsedBi.ok).toBe(true);
+    if (!parsedBi.ok) return;
+
+    const groups = extractKinematicGroupsFromRobotConfig(parsedBi.config);
+    expect(groups).toHaveLength(2);
+    expect(groups.map((g) => g.groupId)).toEqual(["arm_left", "arm_right"]);
+    expect(groups.map((g) => g.label)).toEqual(["Left Arm", "Right Arm"]);
+    expect(groups[0]!.chain.baseLink).toBe("torso_link");
+    expect(groups[1]!.chain.baseLink).toBe("torso_link");
+
+    // Upright poses are cleanly separated (> 200 mm)
+    const clearReport = computeCrossBranchClearance([
+      {
+        groupId: groups[0]!.groupId,
+        label: groups[0]!.label,
+        chain: groups[0]!.chain,
+        joints: getDefaultJointPositions(groups[0]!.chain),
+      },
+      {
+        groupId: groups[1]!.groupId,
+        label: groups[1]!.label,
+        chain: groups[1]!.chain,
+        joints: getDefaultJointPositions(groups[1]!.chain),
+      },
+    ]);
+    expect(clearReport.colliding).toBe(false);
+    expect(clearReport.minClearanceMm).toBeGreaterThan(200);
+
+    // Reaching both arms inward across y=0 triggers cross-arm self-collision
+    const hitReport = computeCrossBranchClearance([
+      {
+        groupId: groups[0]!.groupId,
+        label: groups[0]!.label,
+        chain: groups[0]!.chain,
+        joints: { left_shoulder_roll: 0.95, left_shoulder_pitch: 0, left_elbow_flex: 0 },
+      },
+      {
+        groupId: groups[1]!.groupId,
+        label: groups[1]!.label,
+        chain: groups[1]!.chain,
+        joints: { right_shoulder_roll: -0.95, right_shoulder_pitch: 0, right_elbow_flex: 0 },
+      },
+    ]);
+    expect(hitReport.colliding).toBe(true);
+    expect(hitReport.closestPair).not.toBeNull();
   });
 });

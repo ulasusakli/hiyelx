@@ -47,6 +47,19 @@ export interface KinematicChainSpec {
   readonly gripper?: GripperSpec | null;
 }
 
+export interface KinematicGroupChain {
+  readonly groupId: string;
+  readonly label: string;
+  readonly chain: KinematicChainSpec;
+}
+
+export interface LimbPoseInput {
+  readonly groupId: string;
+  readonly label: string;
+  readonly chain: KinematicChainSpec;
+  readonly joints: JointPositions;
+}
+
 export interface ForwardFrameTransform {
   readonly name: string;
   readonly position: readonly [number, number, number];
@@ -509,6 +522,232 @@ function inferAxisFromJointName(id: string, index: number): readonly [number, nu
   return [0, 1, 0];
 }
 
+function inferLimbAxisFromJointName(
+  name: string,
+  index: number,
+): readonly [number, number, number] {
+  const lower = name.toLowerCase();
+  if (lower.includes("roll")) {
+    return index === 0 ? [1, 0, 0] : [0, 0, 1];
+  }
+  if (lower.includes("yaw") || lower.includes("pan") || lower.includes("base")) {
+    return [0, 0, 1];
+  }
+  if (
+    lower.includes("pitch") ||
+    lower.includes("flex") ||
+    lower.includes("tilt") ||
+    lower.includes("lift") ||
+    lower.includes("shoulder") ||
+    lower.includes("elbow") ||
+    lower.includes("wrist")
+  ) {
+    return [0, 1, 0];
+  }
+  return [0, 1, 0];
+}
+
+function isWheelLikeActuator(id: string, model: string): boolean {
+  const lower = id.toLowerCase();
+  return (
+    lower.includes("wheel") ||
+    lower.includes("traction") ||
+    lower.includes("drive_motor") ||
+    (model === "sim.bldc" && (lower.includes("left") || lower.includes("right")))
+  );
+}
+
+function classifyLimbGroup(jointName: string): {
+  readonly groupId: string;
+  readonly label: string;
+  readonly shoulderOrigin: readonly [number, number, number];
+} | null {
+  const lower = jointName.toLowerCase();
+  if (
+    lower.startsWith("left_") ||
+    lower.startsWith("arm_left_") ||
+    lower.startsWith("l_arm_") ||
+    lower.startsWith("l_shoulder") ||
+    lower.startsWith("l_elbow") ||
+    lower.startsWith("l_wrist")
+  ) {
+    return { groupId: "arm_left", label: "Left Arm", shoulderOrigin: [0, 0.16, 0.38] };
+  }
+  if (
+    lower.startsWith("right_") ||
+    lower.startsWith("arm_right_") ||
+    lower.startsWith("r_arm_") ||
+    lower.startsWith("r_shoulder") ||
+    lower.startsWith("r_elbow") ||
+    lower.startsWith("r_wrist")
+  ) {
+    return { groupId: "arm_right", label: "Right Arm", shoulderOrigin: [0, -0.16, 0.38] };
+  }
+  const numbered = lower.match(/^(arm_?(\d+))_/);
+  if (numbered && numbered[2]) {
+    const idx = Number(numbered[2]);
+    const sign = idx % 2 === 1 ? 1 : -1;
+    return {
+      groupId: `arm_${idx}`,
+      label: `Arm ${idx}`,
+      shoulderOrigin: [0, sign * 0.16, 0.38],
+    };
+  }
+  return null;
+}
+
+/**
+ * Detects genuine multi-limb / bimanual manipulator groups from ``robot.yaml``
+ * (e.g., ``left_*`` + ``right_*`` arms sharing ``torso_link``).
+ *
+ * Returns an empty array for single-arm robots, gimbals, and wheeled bases so
+ * single-arm Studio workflows stay completely uncluttered.
+ */
+export function extractKinematicGroupsFromRobotConfig(
+  config: RobotConfig | null | undefined,
+): readonly KinematicGroupChain[] {
+  if (!config) return [];
+
+  const jointComps = config.components.filter(
+    (c) =>
+      c.category === "actuator" &&
+      !isWheelLikeActuator(c.id, c.model) &&
+      (c.model === "sim.servo" ||
+        c.model.startsWith("motor.dynamixel") ||
+        c.model === "sim.bldc" ||
+        c.model === "mock.motor"),
+  );
+  if (jointComps.length < 4) return [];
+
+  const buckets = new Map<
+    string,
+    {
+      readonly groupId: string;
+      readonly label: string;
+      readonly shoulderOrigin: readonly [number, number, number];
+      readonly comps: RobotConfig["components"][number][];
+    }
+  >();
+
+  for (const comp of jointComps) {
+    const logicalName = comp.bind_to?.joint ?? comp.id;
+    const classified = classifyLimbGroup(logicalName);
+    if (!classified) continue;
+    const existing = buckets.get(classified.groupId);
+    if (existing) {
+      existing.comps.push(comp);
+    } else {
+      buckets.set(classified.groupId, {
+        ...classified,
+        comps: [comp],
+      });
+    }
+  }
+
+  const validBuckets = [...buckets.values()].filter((b) => b.comps.length >= 2);
+  if (validBuckets.length < 2) return [];
+
+  const gripperComps = config.components.filter(
+    (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
+  );
+  const cleanName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+  const degToRad = Math.PI / 180;
+
+  return validBuckets.map((bucket) => {
+    const sideToken =
+      bucket.groupId === "arm_left"
+        ? "left"
+        : bucket.groupId === "arm_right"
+          ? "right"
+          : bucket.groupId;
+    const matchingGripper =
+      gripperComps.find((g) => g.id.toLowerCase().includes(sideToken)) ?? null;
+    const gripper: GripperSpec | null = matchingGripper
+      ? {
+          id: matchingGripper.id,
+          minApertureM: readNum(matchingGripper.settings, "min_aperture_m", 0.0),
+          maxApertureM: readNum(
+            matchingGripper.settings,
+            "max_aperture_m",
+            matchingGripper.model.includes("2f85") ? 0.085 : 0.08,
+          ),
+          maxForceN: readNum(
+            matchingGripper.settings,
+            "max_force_n",
+            readNum(matchingGripper.settings, "force_n", 35.0),
+          ),
+        }
+      : null;
+
+    const hasShoulderGimbal =
+      bucket.comps.length >= 3 &&
+      /shoulder/i.test(bucket.comps[0]?.id ?? "") &&
+      /shoulder/i.test(bucket.comps[1]?.id ?? "");
+
+    const joints: JointSpec[] = bucket.comps.map((comp, idx) => {
+      const logicalName = comp.bind_to?.joint ?? comp.id;
+      const minDeg = readNum(comp.settings, "min_angle_deg", -100);
+      const maxDeg = readNum(comp.settings, "max_angle_deg", 100);
+      const maxSpeedDeg = readNum(comp.settings, "max_speed_deg_per_s", 200);
+      const maxVelFromRad = readNum(comp.settings, "max_velocity_rad_s", Number.NaN);
+      const maxTorque = readNum(comp.settings, "max_torque_nm", 3.5);
+      const maxVelRad = Number.isFinite(maxVelFromRad)
+        ? Math.max(0.5, maxVelFromRad)
+        : Math.max(0.5, maxSpeedDeg * degToRad);
+      const lowerRad = Number((minDeg * degToRad).toFixed(4));
+      const upperRad = Number((maxDeg * degToRad).toFixed(4));
+      const homeRad = Number(Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, 0.0)).toFixed(4));
+
+      let originXyz: readonly [number, number, number];
+      if (idx === 0) {
+        originXyz = bucket.shoulderOrigin;
+      } else if (idx === 1) {
+        originXyz = hasShoulderGimbal ? [0, 0, 0.04] : [0, 0, 0.16];
+      } else if (idx === 2) {
+        originXyz = hasShoulderGimbal ? [0, 0, 0.16] : [0, 0, 0.14];
+      } else {
+        originXyz = [0, 0, 0.12];
+      }
+
+      return {
+        name: logicalName,
+        parentLink: idx === 0 ? "torso_link" : `${bucket.groupId}_link_${idx}`,
+        childLink:
+          idx === bucket.comps.length - 1
+            ? `${bucket.groupId}_forearm_link`
+            : `${bucket.groupId}_link_${idx + 1}`,
+        originXyz,
+        originRpy: [0, 0, 0] as const,
+        axisXyz: inferLimbAxisFromJointName(logicalName, idx),
+        homeRad,
+        limit: {
+          lowerRad,
+          upperRad,
+          maxVelocityRadS: Number(maxVelRad.toFixed(4)),
+          maxAccelerationRadS2: Number((maxVelRad * 2.0).toFixed(4)),
+          maxEffortNm: maxTorque,
+          maxJerkRadS3: 25.0,
+        },
+      };
+    });
+
+    const chain: KinematicChainSpec = {
+      id: `active:${config.robot.id}:${bucket.groupId}`,
+      label: `HIYELX Robotics · ${cleanName} · ${bucket.label} (${joints.length}-DOF)`,
+      baseLink: "torso_link",
+      toolOffsetXyz: [0, 0, 0.14] as const,
+      joints,
+      gripper,
+    };
+
+    return {
+      groupId: bucket.groupId,
+      label: bucket.label,
+      chain,
+    };
+  });
+}
+
 /**
  * Derives a live KinematicChainSpec directly from the user's active `robot.yaml`
  * whenever it defines:
@@ -521,6 +760,11 @@ export function buildKinematicChainFromRobotConfig(
   config: RobotConfig | null | undefined,
 ): KinematicChainSpec | null {
   if (!config) return null;
+
+  const multiGroups = extractKinematicGroupsFromRobotConfig(config);
+  if (multiGroups.length > 1) {
+    return multiGroups[0]!.chain;
+  }
 
   const gripperComp =
     config.components.find(
@@ -1096,6 +1340,94 @@ export function checkSelfCollision(
   clearanceM = 0.02,
 ): boolean {
   return computeClearance(chain, joints, clearanceM).colliding;
+}
+
+/**
+ * Computes exact surface-to-surface 3D segment clearance across distinct kinematic limb
+ * groups sharing a common root/torso frame (e.g., Left Arm vs Right Arm).
+ */
+export function computeCrossBranchClearance(
+  limbs: readonly LimbPoseInput[],
+  clearanceThresholdM = 0.02,
+  linkRadiusM = 0.022,
+): ClearanceReport {
+  if (limbs.length < 2) {
+    return {
+      minClearanceM: 1.0,
+      minClearanceMm: 1000.0,
+      closestPair: null,
+      colliding: false,
+    };
+  }
+
+  const branchSegments: {
+    readonly groupId: string;
+    readonly link: string;
+    readonly a: readonly [number, number, number];
+    readonly b: readonly [number, number, number];
+  }[] = [];
+
+  for (const limb of limbs) {
+    const pts = computeLinkPositions(limb.chain, limb.joints);
+    const hasTool =
+      limb.chain.toolOffsetXyz !== undefined &&
+      Math.hypot(
+        limb.chain.toolOffsetXyz[0],
+        limb.chain.toolOffsetXyz[1],
+        limb.chain.toolOffsetXyz[2],
+      ) > 1e-6;
+    const linkNames = [
+      limb.chain.baseLink,
+      ...limb.chain.joints.map((j) => j.childLink),
+      ...(hasTool ? [`${limb.groupId}_tool0`] : []),
+    ];
+    // Start at segment index 1 so the fixed torso-to-shoulder mounting offset
+    // from root origin to the first joint is excluded from cross-arm segments.
+    const startIdx = pts.length > 2 ? 1 : 0;
+    for (let i = startIdx; i < pts.length - 1; i += 1) {
+      const a = pts[i]!;
+      const b = pts[i + 1]!;
+      if (Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > 1e-5) {
+        branchSegments.push({
+          groupId: limb.groupId,
+          link: linkNames[i + 1] ?? `${limb.groupId}_link_${i}`,
+          a,
+          b,
+        });
+      }
+    }
+  }
+
+  let best = Number.POSITIVE_INFINITY;
+  let pair: readonly [string, string] | null = null;
+  for (let i = 0; i < branchSegments.length; i += 1) {
+    const sa = branchSegments[i]!;
+    for (let j = i + 1; j < branchSegments.length; j += 1) {
+      const sb = branchSegments[j]!;
+      if (sa.groupId === sb.groupId) continue;
+      const surfaceDist = segmentDistance(sa.a, sa.b, sb.a, sb.b) - 2 * linkRadiusM;
+      if (surfaceDist < best) {
+        best = surfaceDist;
+        pair = [sa.link, sb.link];
+      }
+    }
+  }
+
+  if (pair === null || !Number.isFinite(best)) {
+    return {
+      minClearanceM: 1.0,
+      minClearanceMm: 1000.0,
+      closestPair: null,
+      colliding: false,
+    };
+  }
+
+  return {
+    minClearanceM: best,
+    minClearanceMm: best * 1000,
+    closestPair: pair,
+    colliding: clearanceThresholdM > 0 && best < clearanceThresholdM,
+  };
 }
 
 export function analyzePose(chain: KinematicChainSpec, joints: JointPositions): PoseDiagnostics {

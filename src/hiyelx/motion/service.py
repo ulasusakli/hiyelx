@@ -11,13 +11,14 @@ Unifies all 6 stages of HIYELX's hybrid motion planning architecture:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from math import ceil
 from time import perf_counter
 from typing import Literal
 
+from hiyelx.kinematics.multilimb import MultiLimbKinematics
 from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.kinematics.types import JointTarget, Pose
 from hiyelx.motion.collision import CollisionChecker
@@ -47,9 +48,13 @@ from hiyelx.motion.planners import (
 )
 from hiyelx.motion.trajectory import ToppraParameterizer
 from hiyelx.motion.types import (
+    GateStatus,
+    JointUsageSummary,
+    MotionAnalysisReport,
     MotionCollisionError,
     MotionPlanningError,
     MotionProfile,
+    PreFlightGate,
     Trajectory,
     TrajectoryPoint,
 )
@@ -82,10 +87,17 @@ class HiyelxMotionService:
         planner_strategy: PlannerStrategy | None = None,
         dt_s: float = DEFAULT_CONTROL_DT_S,
         robot_id: str | None = None,
+        multi_limb: MultiLimbKinematics | None = None,
+        sibling_joint_positions: Mapping[str, float] | None = None,
     ) -> None:
         self._solver = solver
         self._frame_tree = frame_tree or FrameTree(root_frame="world")
-        self._checker = CollisionChecker(solver)
+        self._multi_limb = multi_limb
+        self._checker = CollisionChecker(
+            solver,
+            multi_limb=multi_limb,
+            sibling_joint_positions=sibling_joint_positions,
+        )
         self._cartesian_planner = CartesianLinearPlanner(solver, self._checker)
         self._cspace_planner: PlannerStrategy = planner_strategy or BiRRTConnectPlanner(
             solver, self._checker
@@ -95,6 +107,378 @@ class HiyelxMotionService:
         self._classic_planner = HIYELXMotionPlanner(solver, dt_s=dt_s)
         self._dt_s = dt_s
         self._robot_id = robot_id or solver.chain.robot_name
+
+    def set_sibling_joint_positions(self, positions: Mapping[str, float] | None) -> None:
+        """Update held sibling-limb positions checked during single-group planning."""
+        self._checker.set_sibling_joint_positions(positions)
+
+    @classmethod
+    def plan_multi_group_move(
+        cls,
+        multi_limb: MultiLimbKinematics,
+        group_starts: Mapping[str, JointTarget | Pose],
+        group_goals: Mapping[str, JointTarget | Pose],
+        *,
+        world_state: WorldState | None = None,
+        constraints: MotionConstraints | None = None,
+        profile: ServiceProfile = "toppra",
+        dt_s: float = DEFAULT_CONTROL_DT_S,
+        robot_id: str | None = None,
+        held_positions: Mapping[str, float] | None = None,
+    ) -> MotionPlanSnapshot:
+        """Plan a time-synchronized multi-limb move with 50 Hz cross-branch collision auditing.
+
+        Plans each named kinematic group cleanly, time-synchronizes shorter branches onto a
+        single unified 50 Hz ``Trajectory`` covering all active group joints, verifies every
+        frame against whole-tree cross-branch self-collision, and returns a SHA-256 signed
+        ``MotionPlanSnapshot`` ready for ``RuntimeMotionExecutor`` or ``HIYELXForgeBackend``.
+        """
+        if not group_starts or set(group_starts.keys()) != set(group_goals.keys()):
+            raise MotionPlanningError(
+                "group_starts and group_goals must be non-empty and specify identical group names"
+            )
+
+        t_total_start = perf_counter()
+        ws = world_state or WorldState()
+        cfg = constraints or MotionConstraints()
+        ws_digest = ws.digest_sha256()
+
+        # Preserve canonical group ordering from MultiLimbKinematics
+        ordered_groups: list[str] = []
+        for gname in multi_limb.group_names:
+            if gname in group_starts:
+                ordered_groups.append(gname)
+        for gname in group_starts:
+            if gname not in ordered_groups:
+                # Validate unknown group immediately via solver_for_group
+                multi_limb.solver_for_group(gname)
+                ordered_groups.append(gname)
+
+        base_held: dict[str, float] = multi_limb.default_joint_positions()
+        if held_positions is not None:
+            base_held.update({k: float(v) for k, v in held_positions.items()})
+
+        # Plan each group's trajectory cleanly
+        group_snaps: dict[str, MotionPlanSnapshot] = {}
+        start_pose_map: dict[str, float] = dict(base_held)
+        goal_pose_map: dict[str, float] = dict(base_held)
+
+        for idx, gname in enumerate(ordered_groups):
+            solver = multi_limb.solver_for_group(gname)
+            g_cfg = MotionConstraints(
+                linear_constraint=cfg.linear_constraint,
+                orientation_tolerance_rad=cfg.orientation_tolerance_rad,
+                max_speed_scale=cfg.max_speed_scale,
+                max_acceleration_scale=cfg.max_acceleration_scale,
+                max_jerk_scale=cfg.max_jerk_scale,
+                max_torque_scale=cfg.max_torque_scale,
+                obstacle_margin_m=cfg.obstacle_margin_m,
+                linear_speed_m_s=cfg.linear_speed_m_s,
+                seed=cfg.seed + idx,
+                timeout_s=cfg.timeout_s,
+                max_rrt_iterations=cfg.max_rrt_iterations,
+                enable_chomp_smoothing=cfg.enable_chomp_smoothing,
+            )
+            svc = cls(
+                solver,
+                dt_s=dt_s,
+                robot_id=robot_id or multi_limb.robot_name,
+            )
+            snap = svc.plan_move(
+                group_starts[gname],
+                group_goals[gname],
+                world_state=ws,
+                constraints=g_cfg,
+                profile=profile,
+            )
+            group_snaps[gname] = snap
+            first_pt = snap.trajectory.points[0]
+            last_pt = snap.trajectory.points[-1]
+            for jname, val in zip(snap.trajectory.joint_names, first_pt.positions, strict=True):
+                start_pose_map[jname] = val
+            for jname, val in zip(snap.trajectory.joint_names, last_pt.positions, strict=True):
+                goal_pose_map[jname] = val
+
+        # Fail closed if start or goal multi-arm poses collide across branches
+        for label, pose_map in (("start", start_pose_map), ("goal", goal_pose_map)):
+            clear = multi_limb.compute_cross_branch_clearance(
+                pose_map,
+                clearance_m=cfg.obstacle_margin_m,
+            )
+            if clear.colliding:
+                pair = clear.closest_pair or ("branch_a", "branch_b")
+                raise MotionCollisionError(
+                    f"multi-group {label} pose causes cross-branch self-collision between "
+                    f"{pair[0]} and {pair[1]} ({clear.min_clearance_mm:.1f} mm)"
+                )
+
+        # Time-synchronize all branches onto a unified 50 Hz grid
+        total_duration = max(snap.trajectory.duration_s for snap in group_snaps.values())
+        n_frames = max(len(snap.trajectory.points) for snap in group_snaps.values())
+        combined_joint_names = tuple(
+            jname
+            for gname in ordered_groups
+            for jname in group_snaps[gname].trajectory.joint_names
+        )
+
+        t_audit = perf_counter()
+        combined_points: list[TrajectoryPoint] = []
+        min_tree_clearance_m = float("inf")
+        closest_tree_pair: tuple[str, str] | None = None
+        peak_v = 0.0
+        peak_a = 0.0
+        peak_j = 0.0
+        peak_tq = 0.0
+
+        for k in range(n_frames):
+            t_k = round(k * dt_s, 9)
+            u = k / max(1, n_frames - 1) if n_frames > 1 else 0.0
+            pos_k: list[float] = []
+            vel_k: list[float] = []
+            acc_k: list[float] = []
+            jerk_k: list[float] = []
+            trq_k: list[float] = []
+            frame_min_manip = float("inf")
+            frame_max_cond = 1.0
+
+            for gname in ordered_groups:
+                traj_g = group_snaps[gname].trajectory
+                pts_g = traj_g.points
+                if not pts_g:
+                    continue
+                if len(pts_g) == 1:
+                    pt0 = pts_g[0]
+                    pos_k.extend(pt0.positions)
+                    vel_k.extend(pt0.velocities)
+                    acc_k.extend(pt0.accelerations)
+                    jerk_k.extend(pt0.jerks)
+                    trq_k.extend(pt0.estimated_torques_nm)
+                    frame_min_manip = min(frame_min_manip, pt0.manipulability)
+                    frame_max_cond = max(frame_max_cond, pt0.condition_number)
+                    continue
+
+                f_idx = u * (len(pts_g) - 1)
+                i0 = int(f_idx)
+                i1 = min(len(pts_g) - 1, i0 + 1)
+                alpha = f_idx - i0
+                p0, p1 = pts_g[i0], pts_g[i1]
+                scale = (traj_g.duration_s / total_duration) if total_duration > 1e-9 else 1.0
+                scale2 = scale * scale
+                scale3 = scale2 * scale
+
+                for c in range(len(p0.positions)):
+                    pos_k.append(p0.positions[c] + (p1.positions[c] - p0.positions[c]) * alpha)
+                    vel_k.append(
+                        (p0.velocities[c] + (p1.velocities[c] - p0.velocities[c]) * alpha) * scale
+                    )
+                    acc_k.append(
+                        (p0.accelerations[c] + (p1.accelerations[c] - p0.accelerations[c]) * alpha)
+                        * scale2
+                    )
+                    jerk_k.append(
+                        (p0.jerks[c] + (p1.jerks[c] - p0.jerks[c]) * alpha) * scale3
+                    )
+                    trq_k.append(
+                        p0.estimated_torques_nm[c]
+                        + (p1.estimated_torques_nm[c] - p0.estimated_torques_nm[c]) * alpha
+                    )
+                frame_min_manip = min(
+                    frame_min_manip,
+                    min(p0.manipulability, p1.manipulability),
+                )
+                frame_max_cond = max(
+                    frame_max_cond,
+                    max(p0.condition_number, p1.condition_number),
+                )
+
+            full_q_map = dict(base_held)
+            for jname, jval in zip(combined_joint_names, pos_k, strict=True):
+                full_q_map[jname] = jval
+
+            tree_clear = multi_limb.compute_cross_branch_clearance(
+                full_q_map,
+                clearance_m=cfg.obstacle_margin_m,
+            )
+            if tree_clear.min_clearance_m < min_tree_clearance_m:
+                min_tree_clearance_m = tree_clear.min_clearance_m
+                closest_tree_pair = tree_clear.closest_pair
+            if tree_clear.colliding:
+                pair = tree_clear.closest_pair or ("branch_a", "branch_b")
+                raise MotionCollisionError(
+                    f"synchronized cross-branch self-collision at t={t_k:.2f}s between "
+                    f"{pair[0]} and {pair[1]} ({tree_clear.min_clearance_mm:.1f} mm)"
+                )
+
+            if vel_k:
+                peak_v = max(peak_v, *(abs(v) for v in vel_k))
+            if acc_k:
+                peak_a = max(peak_a, *(abs(a) for a in acc_k))
+            if jerk_k:
+                peak_j = max(peak_j, *(abs(j) for j in jerk_k))
+            if trq_k:
+                peak_tq = max(peak_tq, *(abs(t) for t in trq_k))
+
+            combined_points.append(
+                TrajectoryPoint(
+                    time_s=t_k,
+                    positions=tuple(pos_k),
+                    velocities=tuple(vel_k),
+                    accelerations=tuple(acc_k),
+                    jerks=tuple(jerk_k),
+                    estimated_torques_nm=tuple(trq_k),
+                    manipulability=0.0 if frame_min_manip == float("inf") else frame_min_manip,
+                    condition_number=frame_max_cond,
+                    min_clearance_m=tree_clear.min_clearance_m,
+                )
+            )
+
+        audit_ms = round((perf_counter() - t_audit) * 1000.0, 3)
+        final_duration = round(combined_points[-1].time_s, 9) if combined_points else 0.0
+        merged_traj = Trajectory(
+            joint_names=combined_joint_names,
+            dt_s=dt_s,
+            profile=profile,
+            points=tuple(combined_points),
+            duration_s=final_duration,
+            max_velocity_rad_s=peak_v,
+            max_acceleration_rad_s2=peak_a,
+            max_jerk_rad_s3=peak_j,
+            max_torque_nm=peak_tq,
+            space="joint",
+        )
+
+        # Aggregate Pre-Flight report across all groups + cross-branch clearance gate
+        group_reports = [group_snaps[g].report for g in ordered_groups]
+        all_summaries: list[JointUsageSummary] = []
+        for rep in group_reports:
+            all_summaries.extend(rep.joint_summaries)
+
+        worst_clear_m = min(
+            min_tree_clearance_m,
+            *(rep.min_clearance_m for rep in group_reports),
+        )
+        worst_pair = closest_tree_pair
+        for rep in group_reports:
+            if rep.min_clearance_m < min_tree_clearance_m and rep.closest_link_pair is not None:
+                worst_pair = rep.closest_link_pair
+
+        all_passed = all(rep.passed for rep in group_reports)
+        overall_status: GateStatus = (
+            "fail"
+            if not all_passed
+            else "warn"
+            if any(rep.status == "warn" for rep in group_reports)
+            else "pass"
+        )
+        gates: list[PreFlightGate] = []
+        for gname in ordered_groups:
+            rep = group_snaps[gname].report
+            gates.append(
+                PreFlightGate(
+                    name=f"group:{gname}",
+                    status=rep.status,
+                    metric=f"{rep.duration_s:.2f}s · clear {rep.min_clearance_mm:.1f}mm",
+                    threshold="all group gates pass",
+                    detail=f"Group {gname!r} pre-flight {rep.status.upper()}",
+                )
+            )
+        gates.append(
+            PreFlightGate(
+                name="cross_branch_clearance",
+                status="pass",
+                metric=f"{min_tree_clearance_m * 1000.0:.1f} mm",
+                threshold=f">= {cfg.obstacle_margin_m * 1000.0:.1f} mm",
+                detail=(
+                    f"Closest non-adjacent links: {closest_tree_pair[0]} <-> {closest_tree_pair[1]}"
+                    if closest_tree_pair is not None
+                    else "All non-adjacent branch links clear"
+                ),
+            )
+        )
+
+        worst_sing_rep = max(group_reports, key=lambda r: r.max_condition_number)
+        merged_report = MotionAnalysisReport(
+            passed=all_passed,
+            status=overall_status,
+            duration_s=final_duration,
+            frame_count=len(combined_points),
+            sample_rate_hz=1.0 / dt_s,
+            min_manipulability=min(r.min_manipulability for r in group_reports),
+            max_condition_number=worst_sing_rep.max_condition_number,
+            worst_singularity_time_s=worst_sing_rep.worst_singularity_time_s,
+            min_clearance_m=worst_clear_m,
+            closest_link_pair=worst_pair,
+            peak_velocity_ratio=max(r.peak_velocity_ratio for r in group_reports),
+            peak_acceleration_ratio=max(r.peak_acceleration_ratio for r in group_reports),
+            peak_jerk_ratio=max(r.peak_jerk_ratio for r in group_reports),
+            peak_torque_ratio=max(r.peak_torque_ratio for r in group_reports),
+            joint_summaries=tuple(all_summaries),
+            gates=tuple(gates),
+        )
+
+        total_ms = round((perf_counter() - t_total_start) * 1000.0, 3)
+        diagnostics = PlanningDiagnostics(
+            planner_algorithm=f"multi_group_sync({','.join(ordered_groups)})",
+            parameterizer=f"synchronized_{profile}_50hz",
+            seed=cfg.seed,
+            rrt_nodes_explored=sum(
+                s.diagnostics.rrt_nodes_explored for s in group_snaps.values()
+            ),
+            raw_waypoint_count=sum(
+                s.diagnostics.raw_waypoint_count for s in group_snaps.values()
+            ),
+            smoothed_waypoint_count=sum(
+                s.diagnostics.smoothed_waypoint_count for s in group_snaps.values()
+            ),
+            chomp_iterations=sum(
+                s.diagnostics.chomp_iterations for s in group_snaps.values()
+            ),
+            time_savings_pct=0.0,
+            total_planning_ms=total_ms,
+            stages=(
+                StageDiagnostic(
+                    stage="hybrid_cspace",
+                    status="pass",
+                    duration_ms=round(max(0.0, total_ms - audit_ms), 3),
+                    summary=f"Planned {len(ordered_groups)} synchronized kinematic groups",
+                ),
+                StageDiagnostic(
+                    stage="preflight_gate",
+                    status=overall_status,
+                    duration_ms=audit_ms,
+                    summary=(
+                        f"Cross-branch clearance {min_tree_clearance_m * 1000.0:.1f} mm "
+                        f"across {len(combined_points)} frames"
+                    ),
+                ),
+            ),
+            phase_plane=(),
+        )
+
+        created_at = datetime.now(UTC).isoformat()
+        plan_id = f"multi-{ws_digest[:8]}-{cfg.seed}-{len(combined_points)}"
+        unsigned = MotionPlanSnapshot(
+            plan_id=plan_id,
+            robot_id=robot_id or multi_limb.robot_name,
+            created_at_utc=created_at,
+            seed=cfg.seed,
+            world_state_digest=ws_digest,
+            trajectory=merged_traj,
+            report=merged_report,
+            diagnostics=diagnostics,
+            signature_sha256="",
+        )
+        return MotionPlanSnapshot(
+            plan_id=unsigned.plan_id,
+            robot_id=unsigned.robot_id,
+            created_at_utc=unsigned.created_at_utc,
+            seed=unsigned.seed,
+            world_state_digest=unsigned.world_state_digest,
+            trajectory=unsigned.trajectory,
+            report=unsigned.report,
+            diagnostics=unsigned.diagnostics,
+            signature_sha256=unsigned.compute_expected_signature(),
+        )
 
     @property
     def solver(self) -> HIYELXSolver:

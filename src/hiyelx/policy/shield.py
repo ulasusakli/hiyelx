@@ -8,13 +8,14 @@ Hard safety violations always fail closed into ``safe_stop()``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import degrees, isfinite, radians
 from time import perf_counter
 
 from hiyelx.components.motor import Motor, MotorCommand
 from hiyelx.config.v2.models import JointCalibration
+from hiyelx.kinematics.multilimb import MultiLimbKinematics
 from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.motion.collision import CollisionChecker
 from hiyelx.motion.contracts import ObstacleGeometry, WorldState
@@ -49,11 +50,21 @@ class PolicyShield:
         *,
         config: PolicyShieldConfig | None = None,
         world_state: WorldState | None = None,
+        multi_limb: MultiLimbKinematics | None = None,
+        sibling_joint_positions: Mapping[str, float] | None = None,
     ) -> None:
         self._solver = solver
         self._config = config or PolicyShieldConfig()
         self._world_state = world_state or WorldState()
-        self._checker = CollisionChecker(solver)
+        self._multi_limb = multi_limb
+        self._sibling_positions: dict[str, float] = (
+            dict(sibling_joint_positions) if sibling_joint_positions is not None else {}
+        )
+        self._checker = CollisionChecker(
+            solver,
+            multi_limb=multi_limb,
+            sibling_joint_positions=sibling_joint_positions,
+        )
         self._consecutive_clips = 0
 
     @property
@@ -392,10 +403,20 @@ class PolicyShield:
                     peak_trq=peak_torque_ratio,
                 )
 
+            active_siblings: dict[str, float] | None = None
+            if self._multi_limb is not None:
+                active_siblings = dict(self._sibling_positions)
+                for obs_name, obs_val in zip(
+                    observation.joint_names, observation.joint_positions_rad, strict=True
+                ):
+                    if obs_name not in expected_names and isfinite(obs_val):
+                        active_siblings[obs_name] = float(obs_val)
+
             collision = self._checker.check_state(
                 candidate_q,
                 active_world,
                 obstacle_margin_m=cfg.min_clearance_m,
+                sibling_joint_positions=active_siblings,
             )
             if collision is not None:
                 min_clearance_seen = min(min_clearance_seen, collision.clearance_m)
@@ -916,3 +937,223 @@ def build_policy_shield_probe(
         timestamp_s=0.0,
     )
     return obs, chunk, active_world
+
+
+class MultiLimbPolicyShield:
+    """Fail-closed deterministic safety filter for synchronized multi-limb / bimanual policies.
+
+    Validates each kinematic group through its dedicated ``PolicyShield`` (joint bounds,
+    velocity, acceleration, torque, workspace floor, singularity, obstacles) AND checks
+    whole-tree cross-branch self-collision across all limbs on every predicted action step.
+    """
+
+    def __init__(
+        self,
+        multi_limb: MultiLimbKinematics,
+        *,
+        config: PolicyShieldConfig | None = None,
+        world_state: WorldState | None = None,
+        group_names: Sequence[str] | None = None,
+    ) -> None:
+        self._multi_limb = multi_limb
+        self._config = config or PolicyShieldConfig()
+        self._world_state = world_state or WorldState()
+        active_groups = (
+            tuple(group_names) if group_names is not None else multi_limb.manipulator_group_names
+        )
+        if not active_groups:
+            raise ValueError("MultiLimbPolicyShield requires at least one kinematic group")
+        self._group_names = active_groups
+        self._shields: dict[str, PolicyShield] = {
+            gname: PolicyShield(
+                multi_limb.solver_for_group(gname),
+                config=self._config,
+                world_state=self._world_state,
+            )
+            for gname in active_groups
+        }
+        self._joint_names = tuple(
+            jname
+            for gname in active_groups
+            for jname in multi_limb.solver_for_group(gname).chain.joint_names
+        )
+
+    @property
+    def multi_limb(self) -> MultiLimbKinematics:
+        return self._multi_limb
+
+    @property
+    def group_names(self) -> tuple[str, ...]:
+        return self._group_names
+
+    @property
+    def joint_names(self) -> tuple[str, ...]:
+        return self._joint_names
+
+    def reset(self) -> None:
+        for shield in self._shields.values():
+            shield.reset()
+
+    def evaluate(
+        self,
+        chunk: PolicyActionChunk,
+        observation: PolicyObservation,
+        *,
+        world_state: WorldState | None = None,
+    ) -> ShieldEvaluation:
+        """Validate a combined multi-limb policy chunk; fail closed on cross-arm collision."""
+        t0 = perf_counter()
+        active_world = world_state if world_state is not None else self._world_state
+        expected_names = self._joint_names
+        violations: list[ShieldViolation] = []
+
+        def _fail_stop(
+            *,
+            min_clear: float = 0.0,
+            manip: float = 0.0,
+            peak_trq: float = 0.0,
+            clipped: tuple[str, ...] = (),
+            clips_count: int = 0,
+        ) -> ShieldEvaluation:
+            return ShieldEvaluation(
+                verdict="safe_stop",
+                safe_action_rad=None,
+                safe_chunk_rad=(),
+                clipped_joints=clipped,
+                violations=tuple(violations),
+                min_clearance_m=min_clear,
+                manipulability=manip,
+                peak_torque_ratio=peak_trq,
+                latency_ms=(perf_counter() - t0) * 1000.0,
+                consecutive_clips=clips_count,
+                policy_id=chunk.policy_id,
+            )
+
+        if not chunk.actions_rad:
+            violations.append(
+                ShieldViolation(
+                    code="chunk_empty",
+                    joint_name=None,
+                    measured=0.0,
+                    limit=1.0,
+                    message="multi-limb policy emitted an empty action chunk",
+                )
+            )
+            return _fail_stop()
+
+        if chunk.joint_names != expected_names:
+            violations.append(
+                ShieldViolation(
+                    code="joint_mismatch",
+                    joint_name=None,
+                    measured=float(len(chunk.joint_names)),
+                    limit=float(len(expected_names)),
+                    message=(
+                        f"multi-limb chunk joint_names {chunk.joint_names} do not match "
+                        f"expected {expected_names}"
+                    ),
+                )
+            )
+            return _fail_stop()
+
+        name_to_idx = {name: i for i, name in enumerate(expected_names)}
+        per_group_evals: dict[str, ShieldEvaluation] = {}
+        clipped_all: set[str] = set()
+        min_clear_seen = float("inf")
+        min_manip_seen = float("inf")
+        peak_trq_seen = 0.0
+        max_clips = 0
+
+        for gname in self._group_names:
+            g_joints = self._shields[gname].solver.chain.joint_names
+            g_indices = [name_to_idx[j] for j in g_joints]
+            sub_actions = tuple(
+                tuple(step[idx] for idx in g_indices) for step in chunk.actions_rad
+            )
+            sub_chunk = PolicyActionChunk(
+                joint_names=g_joints,
+                actions_rad=sub_actions,
+                dt_s=chunk.dt_s,
+                policy_id=chunk.policy_id,
+                step_index=chunk.step_index,
+                timestamp_s=chunk.timestamp_s,
+            )
+            ev = self._shields[gname].evaluate(sub_chunk, observation, world_state=active_world)
+            per_group_evals[gname] = ev
+            violations.extend(ev.violations)
+            clipped_all.update(ev.clipped_joints)
+            min_clear_seen = min(min_clear_seen, ev.min_clearance_m)
+            min_manip_seen = min(min_manip_seen, ev.manipulability)
+            peak_trq_seen = max(peak_trq_seen, ev.peak_torque_ratio)
+            max_clips = max(max_clips, ev.consecutive_clips)
+            if ev.verdict == "safe_stop":
+                return _fail_stop(
+                    min_clear=min_clear_seen,
+                    manip=min_manip_seen,
+                    peak_trq=peak_trq_seen,
+                    clipped=tuple(sorted(clipped_all)),
+                    clips_count=max_clips,
+                )
+
+        # Reassemble safe steps and verify whole-tree cross-branch clearance on every step
+        base_positions = self._multi_limb.default_joint_positions()
+        for obs_name, obs_val in zip(
+            observation.joint_names, observation.joint_positions_rad, strict=True
+        ):
+            if isfinite(obs_val):
+                base_positions[obs_name] = float(obs_val)
+
+        n_steps = len(chunk.actions_rad)
+        combined_safe_steps: list[tuple[float, ...]] = []
+        for s in range(n_steps):
+            step_vec: list[float] = []
+            full_q_map = dict(base_positions)
+            for gname in self._group_names:
+                g_joints = self._shields[gname].solver.chain.joint_names
+                g_step = per_group_evals[gname].safe_chunk_rad[s]
+                step_vec.extend(g_step)
+                for jname, jval in zip(g_joints, g_step, strict=True):
+                    full_q_map[jname] = jval
+
+            tree_clear = self._multi_limb.compute_cross_branch_clearance(
+                full_q_map,
+                clearance_m=self._config.min_clearance_m,
+            )
+            min_clear_seen = min(min_clear_seen, tree_clear.min_clearance_m)
+            if tree_clear.colliding:
+                pair = tree_clear.closest_pair or ("branch_a", "branch_b")
+                violations.append(
+                    ShieldViolation(
+                        code="collision_clearance",
+                        joint_name=pair[0],
+                        measured=round(tree_clear.min_clearance_m, 4),
+                        limit=self._config.min_clearance_m,
+                        message=(
+                            f"cross-branch self-collision between {pair[0]} and {pair[1]} "
+                            f"({tree_clear.min_clearance_mm:.1f} mm)"
+                        ),
+                    )
+                )
+                return _fail_stop(
+                    min_clear=min_clear_seen,
+                    manip=0.0 if min_manip_seen == float("inf") else min_manip_seen,
+                    peak_trq=peak_trq_seen,
+                    clipped=tuple(sorted(clipped_all)),
+                    clips_count=max_clips,
+                )
+            combined_safe_steps.append(tuple(step_vec))
+
+        verdict: ShieldVerdictKind = "clipped" if clipped_all else "allow"
+        return ShieldEvaluation(
+            verdict=verdict,
+            safe_action_rad=combined_safe_steps[0],
+            safe_chunk_rad=tuple(combined_safe_steps),
+            clipped_joints=tuple(sorted(clipped_all)),
+            violations=tuple(violations),
+            min_clearance_m=0.0 if min_clear_seen == float("inf") else min_clear_seen,
+            manipulability=0.0 if min_manip_seen == float("inf") else min_manip_seen,
+            peak_torque_ratio=peak_trq_seen,
+            latency_ms=(perf_counter() - t0) * 1000.0,
+            consecutive_clips=max_clips,
+            policy_id=chunk.policy_id,
+        )

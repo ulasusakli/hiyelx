@@ -18,8 +18,10 @@ import {
   buildIntermediateViaStep,
   buildKinematicChainFromRobotConfig,
   buildPolicyEpisodeExport,
+  computeCrossBranchClearance,
   computeObstacleClearanceMm,
   computeToolRelativeTarget,
+  extractKinematicGroupsFromRobotConfig,
   generateMotionPythonCode,
   generatePickAndPlaceSequence,
   generateSampleMotionRoute,
@@ -32,6 +34,7 @@ import {
   solveIk,
   type JointPositions,
   type KinematicChainSpec,
+  type KinematicGroupChain,
   type MotionAnalysisReport,
   type MotionProfile,
   type MotionTaskStep,
@@ -103,34 +106,70 @@ export function KinematicsLabView({
   readonly onOpenBuilderEnvironment?: () => void;
   readonly onSendToSimulation?: (handoff: SharedMotionHandoff) => void;
 }) {
-  const activeYamlChain = useMemo(
-    () => buildKinematicChainFromRobotConfig(robotConfig),
+  const robotGroups = useMemo<readonly KinematicGroupChain[]>(
+    () => extractKinematicGroupsFromRobotConfig(robotConfig),
     [robotConfig],
+  );
+  const isMultiLimb = robotGroups.length > 1;
+  const activeYamlChain = useMemo(
+    () => (isMultiLimb ? (robotGroups[0]?.chain ?? null) : buildKinematicChainFromRobotConfig(robotConfig)),
+    [isMultiLimb, robotGroups, robotConfig],
   );
   const activeYamlFingerprint = useMemo(
     () =>
-      activeYamlChain
-        ? JSON.stringify({
-            id: activeYamlChain.id,
-            label: activeYamlChain.label,
-            joints: activeYamlChain.joints,
-            gripper: activeYamlChain.gripper,
-          })
-        : null,
-    [activeYamlChain],
+      isMultiLimb
+        ? JSON.stringify(
+            robotGroups.map((g) => ({
+              groupId: g.groupId,
+              id: g.chain.id,
+              joints: g.chain.joints,
+              gripper: g.chain.gripper,
+            })),
+          )
+        : activeYamlChain
+          ? JSON.stringify({
+              id: activeYamlChain.id,
+              label: activeYamlChain.label,
+              joints: activeYamlChain.joints,
+              gripper: activeYamlChain.gripper,
+            })
+          : null,
+    [isMultiLimb, robotGroups, activeYamlChain],
   );
   const availableChains = useMemo<readonly KinematicChainSpec[]>(() => {
     const presets = Object.values(PRESET_KINEMATIC_CHAINS);
+    if (isMultiLimb) {
+      return [...robotGroups.map((g) => g.chain), ...presets];
+    }
     return activeYamlChain ? [activeYamlChain, ...presets] : presets;
-  }, [activeYamlChain]);
+  }, [isMultiLimb, robotGroups, activeYamlChain]);
 
   const [chainId, setChainId] = useState<string>(() =>
     activeYamlChain ? activeYamlChain.id : getPresetKinematicChain(initialTemplate).id,
   );
+  const [savedGroupJoints, setSavedGroupJoints] = useState<
+    Record<string, Record<string, number>>
+  >(() => {
+    const map: Record<string, Record<string, number>> = {};
+    for (const grp of robotGroups) {
+      map[grp.groupId] = getDefaultJointPositions(grp.chain);
+    }
+    return map;
+  });
 
   // Immediately synchronize Motion Lab whenever the active robot.yaml / hiyelx.yaml changes or is Saved
   useEffect(() => {
-    if (activeYamlChain) {
+    if (isMultiLimb) {
+      const fresh: Record<string, Record<string, number>> = {};
+      for (const grp of robotGroups) {
+        fresh[grp.groupId] = getDefaultJointPositions(grp.chain);
+      }
+      setSavedGroupJoints(fresh);
+      if (robotGroups[0]) {
+        handleSwitchChainBySpec(robotGroups[0].chain, fresh[robotGroups[0].groupId]);
+      }
+    } else if (activeYamlChain) {
+      setSavedGroupJoints({});
       handleSwitchChainBySpec(activeYamlChain);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -139,6 +178,10 @@ export function KinematicsLabView({
   const chain: KinematicChainSpec = useMemo(
     () => availableChains.find((c) => c.id === chainId) ?? availableChains[0]!,
     [availableChains, chainId],
+  );
+  const activeLimbGroup = useMemo<KinematicGroupChain | null>(
+    () => (isMultiLimb ? (robotGroups.find((g) => g.chain.id === chain.id) ?? null) : null),
+    [isMultiLimb, robotGroups, chain.id],
   );
   const maxReachM = useMemo(() => getChainMaxReachM(chain), [chain]);
 
@@ -277,6 +320,19 @@ export function KinematicsLabView({
   );
 
   const liveDiag = useMemo(() => analyzePose(chain, activeJoints), [chain, activeJoints]);
+  const crossBranchClearance = useMemo(() => {
+    if (!isMultiLimb || !activeLimbGroup) return null;
+    const limbs = robotGroups.map((grp) => ({
+      groupId: grp.groupId,
+      label: grp.label,
+      chain: grp.chain,
+      joints:
+        grp.groupId === activeLimbGroup.groupId
+          ? activeJoints
+          : (savedGroupJoints[grp.groupId] ?? getDefaultJointPositions(grp.chain)),
+    }));
+    return computeCrossBranchClearance(limbs);
+  }, [isMultiLimb, activeLimbGroup, robotGroups, activeJoints, savedGroupJoints]);
   const liveObstacleClearanceMm = useMemo(
     () => computeObstacleClearanceMm(chain, activeJoints, plannerObstacles),
     [chain, activeJoints, plannerObstacles],
@@ -303,8 +359,13 @@ export function KinematicsLabView({
       ? (scene.obstacles.find((o) => o.id === selection.id) ?? null)
       : null;
 
-  function handleSwitchChainBySpec(nextChain: KinematicChainSpec) {
-    const defaults = getDefaultJointPositions(nextChain);
+  function handleSwitchChainBySpec(
+    nextChain: KinematicChainSpec,
+    initialJointOverride?: Record<string, number>,
+  ) {
+    const defaults = initialJointOverride
+      ? { ...initialJointOverride }
+      : getDefaultJointPositions(nextChain);
     const fk = solveFk(nextChain, defaults);
     const firstStep = createInitialStep(nextChain, defaults);
     setChainId(nextChain.id);
@@ -338,9 +399,29 @@ export function KinematicsLabView({
   }
 
   function handleSwitchChain(nextId: string) {
+    const nextGroup = isMultiLimb
+      ? (robotGroups.find((g) => g.chain.id === nextId) ?? null)
+      : null;
+    if (nextGroup) {
+      handleSelectLimbGroup(nextGroup);
+      return;
+    }
     const nextChain =
       availableChains.find((c) => c.id === nextId) ?? getPresetKinematicChain(nextId);
     handleSwitchChainBySpec(nextChain);
+  }
+
+  function handleSelectLimbGroup(nextGroup: KinematicGroupChain) {
+    if (activeLimbGroup && activeLimbGroup.groupId === nextGroup.groupId) return;
+    if (activeLimbGroup) {
+      setSavedGroupJoints((prev) => ({
+        ...prev,
+        [activeLimbGroup.groupId]: { ...joints },
+      }));
+    }
+    const restored =
+      savedGroupJoints[nextGroup.groupId] ?? getDefaultJointPositions(nextGroup.chain);
+    handleSwitchChainBySpec(nextGroup.chain, restored);
   }
 
   function solvePoseTarget(
@@ -994,6 +1075,54 @@ export function KinematicsLabView({
               ))}
             </select>
 
+            {isMultiLimb && (
+              <div
+                role="group"
+                aria-label="Kinematic group selector"
+                className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+              >
+                {robotGroups.map((grp) => {
+                  const selected = activeLimbGroup?.groupId === grp.groupId;
+                  return (
+                    <button
+                      key={grp.groupId}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectLimbGroup(grp)}
+                      className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                        selected
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {grp.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {crossBranchClearance && (
+              <span
+                role={crossBranchClearance.colliding ? "alert" : "status"}
+                aria-label="Cross-arm clearance"
+                title={
+                  crossBranchClearance.closestPair
+                    ? `Closest limbs: ${crossBranchClearance.closestPair[0]} ↔ ${crossBranchClearance.closestPair[1]}`
+                    : "Cross-branch limb clearance"
+                }
+                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  crossBranchClearance.colliding
+                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                    : "border-emerald-200/80 bg-emerald-50/80 text-emerald-700"
+                }`}
+              >
+                {crossBranchClearance.colliding
+                  ? `Cross-Arm Collision (${crossBranchClearance.minClearanceMm.toFixed(0)} mm)`
+                  : `Arms Clear · ${crossBranchClearance.minClearanceMm.toFixed(0)} mm`}
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1011,7 +1140,9 @@ export function KinematicsLabView({
                     ? report.passed
                       ? "success"
                       : "error"
-                    : lastIkMeta.reachable && !liveDiag.clearance.colliding
+                    : lastIkMeta.reachable &&
+                        !liveDiag.clearance.colliding &&
+                        !crossBranchClearance?.colliding
                       ? "success"
                       : "error"
                 }
@@ -1020,9 +1151,11 @@ export function KinematicsLabView({
                   ? report.passed
                     ? `PRE-FLIGHT ${report.status.toUpperCase()}`
                     : "PRE-FLIGHT FAIL"
-                  : lastIkMeta.reachable
-                    ? `IK · ${lastIkMeta.solveTimeMs.toFixed(1)} ms`
-                    : "Unreachable"}
+                  : crossBranchClearance?.colliding
+                    ? "Arm Collision"
+                    : lastIkMeta.reachable
+                      ? `IK · ${lastIkMeta.solveTimeMs.toFixed(1)} ms`
+                      : "Unreachable"}
               </StatusBadge>
             </button>
           </div>
@@ -1135,7 +1268,7 @@ export function KinematicsLabView({
           showGhost={showGhost}
           gripperApertureM={activeApertureM}
           cameraPreset={cameraPreset}
-          colliding={liveDiag.clearance.colliding}
+          colliding={liveDiag.clearance.colliding || Boolean(crossBranchClearance?.colliding)}
           showDome={showDome}
           showFrames={showFrames}
           trajectoryColorMode={trajectoryColorMode}

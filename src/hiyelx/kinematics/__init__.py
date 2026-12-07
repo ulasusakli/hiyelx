@@ -1,5 +1,9 @@
 """HIYELX Solver — branded SE(3) kinematics & analysis module (v1.0 Faz 2 Pro)."""
 
+from hiyelx.kinematics.multilimb import (
+    KinematicGroupInfo,
+    MultiLimbKinematics,
+)
 from hiyelx.kinematics.solver import (
     HIYELXSolver,
     check_reachability,
@@ -34,8 +38,10 @@ __all__ = [
     "JointSpec",
     "JointTarget",
     "KinematicChain",
+    "KinematicGroupInfo",
     "KinematicsAnalysis",
     "KinematicsError",
+    "MultiLimbKinematics",
     "Pose",
     "ReachabilityReport",
     "SelfCollisionError",

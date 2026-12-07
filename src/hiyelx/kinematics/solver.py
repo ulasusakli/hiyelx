@@ -9,13 +9,14 @@ without leaking matrix or QP setup into application code.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from math import asin, atan2, cos, isfinite, pi, sin, sqrt
 from pathlib import Path
 from time import perf_counter
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from hiyelx.config.v2.loader import load_robot_config
+from hiyelx.config.v2.models import RobotConfig
 from hiyelx.kinematics.types import (
     ClearanceReport,
     IKResult,
@@ -31,6 +32,11 @@ from hiyelx.kinematics.types import (
     UnreachablePoseError,
 )
 from hiyelx.kinematics.urdf import KinematicChain
+
+if TYPE_CHECKING:
+    from hiyelx.design.models import MountFrameSpec
+    from hiyelx.design.package import LoadedRobotDesign
+    from hiyelx.design.urdf_tree import UrdfTree
 
 Mat4 = tuple[
     tuple[float, float, float, float],
@@ -185,6 +191,13 @@ def _segment_distance(
     return sqrt(dx * dx + dy * dy + dz * dz)
 
 
+IDENTITY_MAT4 = _IDENTITY_MAT4
+mat4_mul = _mat4_mul
+transform_xyz_rpy = _transform_xyz_rpy
+rotation_axis_angle = _rotation_axis_angle
+segment_distance = _segment_distance
+
+
 def _solve_linear_nxn(a: list[list[float]], b: list[float]) -> list[float] | None:
     """Solve small dense linear system A x = b via Gaussian elimination with pivoting."""
     dim = len(b)
@@ -269,6 +282,140 @@ class _PurePythonKinematicsBackend:
         return transforms
 
 
+def resolve_terminal_tool_offset(
+    tree: UrdfTree,
+    chain: KinematicChain,
+    mounts: Sequence[MountFrameSpec] = (),
+) -> KinematicChain:
+    """Attach a non-zero terminal tool offset from design mounts or link geometry when absent.
+
+    Ensures chains whose terminal link ends in a ``MountFrameSpec`` (such as ``left_tool0``)
+    or a physical cylinder/box link without a URDF fixed ``tool0`` joint preserve the true
+    end-effector lever arm for FK, IK, and Jacobian manipulability calculations.
+    """
+    tx, ty, tz = chain.tool_offset_xyz
+    if (tx * tx + ty * ty + tz * tz) > 1e-10:
+        return chain
+
+    ee_link = chain.end_effector_link
+    # 1. Prefer an explicit MountFrameSpec attached to the terminal link
+    candidate_mounts = [
+        m
+        for m in mounts
+        if m.parent_link == ee_link
+        and (m.origin_xyz[0] ** 2 + m.origin_xyz[1] ** 2 + m.origin_xyz[2] ** 2) > 1e-10
+    ]
+    if candidate_mounts:
+        preferred = next(
+            (
+                m
+                for m in candidate_mounts
+                if any(tok in m.name.lower() for tok in ("tool", "ee", "tip", "tcp", "flange"))
+            ),
+            candidate_mounts[0],
+        )
+        return KinematicChain(
+            robot_name=chain.robot_name,
+            base_link=chain.base_link,
+            end_effector_link=preferred.name,
+            joints=chain.joints,
+            tool_offset_xyz=preferred.origin_xyz,
+        )
+
+    # 2. Fall back to terminal link collision/visual primitive length if present
+    link_obj = next((lnk for lnk in tree.links if lnk.name == ee_link), None)
+    if link_obj is not None:
+        geoms = link_obj.collisions if link_obj.collisions else link_obj.visuals
+        for geom in geoms:
+            ox, oy, oz = geom.origin_xyz
+            if (ox * ox + oy * oy + oz * oz) > 1e-10:
+                return KinematicChain(
+                    robot_name=chain.robot_name,
+                    base_link=chain.base_link,
+                    end_effector_link=chain.end_effector_link,
+                    joints=chain.joints,
+                    tool_offset_xyz=(2.0 * ox, 2.0 * oy, 2.0 * oz),
+                )
+            if geom.kind == "cylinder" and geom.length_m > 1e-5:
+                return KinematicChain(
+                    robot_name=chain.robot_name,
+                    base_link=chain.base_link,
+                    end_effector_link=chain.end_effector_link,
+                    joints=chain.joints,
+                    tool_offset_xyz=(0.0, 0.0, geom.length_m),
+                )
+
+    return chain
+
+
+def merge_config_limits(
+    base_chain: KinematicChain,
+    config: RobotConfig,
+) -> KinematicChain:
+    """Merge explicit joint angle, speed, and torque limits from ``RobotConfig`` onto a chain."""
+    servo_by_joint: dict[str, Mapping[str, object]] = {}
+    for comp in config.components:
+        if comp.category != "actuator":
+            continue
+        if comp.bind_to is not None and comp.bind_to.joint is not None:
+            servo_by_joint[comp.bind_to.joint] = comp.settings
+        if comp.model == "sim.servo" or comp.id.value not in servo_by_joint:
+            servo_by_joint[comp.id.value] = comp.settings
+
+    merged_joints: list[JointSpec] = []
+    deg2rad = pi / 180.0
+    for spec in base_chain.joints:
+        settings = servo_by_joint.get(spec.name)
+        if settings is None:
+            merged_joints.append(spec)
+            continue
+        lower = spec.limit.lower_rad
+        upper = spec.limit.upper_rad
+        max_vel = spec.limit.max_velocity_rad_s
+        max_effort = spec.limit.max_effort_nm
+
+        raw_min = settings.get("min_angle_deg")
+        raw_max = settings.get("max_angle_deg")
+        raw_spd = settings.get("max_speed_deg_per_s")
+        raw_trq = settings.get("max_torque_nm")
+        if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool):
+            lower = float(raw_min) * deg2rad
+        if isinstance(raw_max, (int, float)) and not isinstance(raw_max, bool):
+            upper = float(raw_max) * deg2rad
+        if isinstance(raw_spd, (int, float)) and not isinstance(raw_spd, bool):
+            max_vel = float(raw_spd) * deg2rad
+        if isinstance(raw_trq, (int, float)) and not isinstance(raw_trq, bool):
+            max_effort = float(raw_trq)
+
+        merged_joints.append(
+            JointSpec(
+                name=spec.name,
+                parent_link=spec.parent_link,
+                child_link=spec.child_link,
+                origin_xyz=spec.origin_xyz,
+                origin_rpy=spec.origin_rpy,
+                axis_xyz=spec.axis_xyz,
+                joint_type=spec.joint_type,
+                limit=JointLimit(
+                    lower_rad=lower,
+                    upper_rad=upper,
+                    max_velocity_rad_s=max_vel,
+                    max_acceleration_rad_s2=max(max_vel * 2.0, 1.0),
+                    max_effort_nm=max_effort,
+                    max_jerk_rad_s3=spec.limit.max_jerk_rad_s3,
+                ),
+            )
+        )
+
+    return KinematicChain(
+        robot_name=base_chain.robot_name,
+        base_link=base_chain.base_link,
+        end_effector_link=base_chain.end_effector_link,
+        joints=tuple(merged_joints),
+        tool_offset_xyz=base_chain.tool_offset_xyz,
+    )
+
+
 class HIYELXSolver:
     """Branded HIYELX SE(3) kinematics solver and pre-flight pose analyzer."""
 
@@ -309,66 +456,71 @@ class HIYELXSolver:
             else cfg_file.parent / "models" / "robot.urdf"
         )
         base_chain = KinematicChain.from_urdf_file(resolved_urdf)
-
-        servo_by_id = {
-            comp.id.value: comp.settings
-            for comp in config.components
-            if comp.model == "sim.servo"
-        }
-        merged_joints: list[JointSpec] = []
-        for spec in base_chain.joints:
-            settings = servo_by_id.get(spec.name)
-            if settings is None:
-                merged_joints.append(spec)
-                continue
-            deg2rad = pi / 180.0
-            lower = spec.limit.lower_rad
-            upper = spec.limit.upper_rad
-            max_vel = spec.limit.max_velocity_rad_s
-            max_effort = spec.limit.max_effort_nm
-
-            raw_min = settings.get("min_angle_deg")
-            raw_max = settings.get("max_angle_deg")
-            raw_spd = settings.get("max_speed_deg_per_s")
-            raw_trq = settings.get("max_torque_nm")
-            if isinstance(raw_min, (int, float)) and not isinstance(raw_min, bool):
-                lower = float(raw_min) * deg2rad
-            if isinstance(raw_max, (int, float)) and not isinstance(raw_max, bool):
-                upper = float(raw_max) * deg2rad
-            if isinstance(raw_spd, (int, float)) and not isinstance(raw_spd, bool):
-                max_vel = float(raw_spd) * deg2rad
-            if isinstance(raw_trq, (int, float)) and not isinstance(raw_trq, bool):
-                max_effort = float(raw_trq)
-
-            merged_joints.append(
-                JointSpec(
-                    name=spec.name,
-                    parent_link=spec.parent_link,
-                    child_link=spec.child_link,
-                    origin_xyz=spec.origin_xyz,
-                    origin_rpy=spec.origin_rpy,
-                    axis_xyz=spec.axis_xyz,
-                    joint_type=spec.joint_type,
-                    limit=JointLimit(
-                        lower_rad=lower,
-                        upper_rad=upper,
-                        max_velocity_rad_s=max_vel,
-                        max_acceleration_rad_s2=max(max_vel * 2.0, 1.0),
-                        max_effort_nm=max_effort,
-                        max_jerk_rad_s3=spec.limit.max_jerk_rad_s3,
-                    ),
-                )
-            )
-
-        merged_chain = KinematicChain(
-            robot_name=base_chain.robot_name,
-            base_link=base_chain.base_link,
-            end_effector_link=base_chain.end_effector_link,
-            joints=tuple(merged_joints),
-            tool_offset_xyz=base_chain.tool_offset_xyz,
-        )
+        merged_chain = merge_config_limits(base_chain, config)
         return cls(
             merged_chain,
+            min_self_collision_clearance_m=min_self_collision_clearance_m,
+        )
+
+    @classmethod
+    def from_design(
+        cls,
+        design: LoadedRobotDesign,
+        *,
+        group_name: str | None = None,
+        config: RobotConfig | None = None,
+        min_self_collision_clearance_m: float = 0.02,
+    ) -> HIYELXSolver:
+        """Create a ``HIYELXSolver`` for one kinematic group of a ``LoadedRobotDesign``."""
+        groups = design.manifest.kinematic_groups
+        if group_name is not None:
+            spec = groups.get(group_name)
+            if spec is None:
+                detected = design.tree.detect_serial_branches()
+                if group_name not in detected:
+                    available = sorted(groups or detected)
+                    raise InvalidKinematicsInputError(
+                        f"unknown kinematic group {group_name!r} in design "
+                        f"{design.manifest.qualified_ref!r}; available: {available}"
+                    )
+                chain = design.tree.extract_kinematic_chain(
+                    detected[group_name],
+                    chain_name=f"{design.manifest.id}:{group_name}",
+                )
+            else:
+                chain = design.tree.extract_kinematic_chain(
+                    spec.joints,
+                    chain_name=f"{design.manifest.id}:{group_name}",
+                    end_effector_link=spec.end_effector_link,
+                )
+        elif groups:
+            chosen_name = next(
+                (name for name, g in groups.items() if g.role == "manipulator"),
+                next(iter(groups.keys())),
+            )
+            chosen_spec = groups[chosen_name]
+            chain = design.tree.extract_kinematic_chain(
+                chosen_spec.joints,
+                chain_name=f"{design.manifest.id}:{chosen_name}",
+                end_effector_link=chosen_spec.end_effector_link,
+            )
+        else:
+            detected = design.tree.detect_serial_branches()
+            if not detected:
+                raise InvalidKinematicsInputError(
+                    f"design {design.manifest.qualified_ref!r} contains no actuated kinematic chain"
+                )
+            chosen_name = next(iter(detected.keys()))
+            chain = design.tree.extract_kinematic_chain(
+                detected[chosen_name],
+                chain_name=f"{design.manifest.id}:{chosen_name}",
+            )
+
+        chain = resolve_terminal_tool_offset(design.tree, chain, design.manifest.mounts)
+        if config is not None:
+            chain = merge_config_limits(chain, config)
+        return cls(
+            chain,
             min_self_collision_clearance_m=min_self_collision_clearance_m,
         )
 

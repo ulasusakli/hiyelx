@@ -7,9 +7,10 @@ to eliminate tunneling.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from math import ceil, cos, sin, sqrt
 
+from hiyelx.kinematics.multilimb import MultiLimbKinematics
 from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.motion.contracts import (
     AttachedGeometry,
@@ -162,9 +163,19 @@ class CollisionChecker:
         solver: HIYELXSolver,
         *,
         link_capsule_radius_m: float = 0.015,
+        multi_limb: MultiLimbKinematics | None = None,
+        sibling_joint_positions: Mapping[str, float] | None = None,
     ) -> None:
         self._solver = solver
         self._link_radius = link_capsule_radius_m
+        self._multi_limb = multi_limb
+        self._sibling_positions: dict[str, float] = (
+            dict(sibling_joint_positions) if sibling_joint_positions is not None else {}
+        )
+
+    def set_sibling_joint_positions(self, positions: Mapping[str, float] | None) -> None:
+        """Update held joint positions of sibling limbs used for cross-branch collision checks."""
+        self._sibling_positions = dict(positions) if positions is not None else {}
 
     def _resolve_obstacles(
         self,
@@ -197,6 +208,7 @@ class CollisionChecker:
         *,
         obstacle_margin_m: float = 0.015,
         frame_tree: FrameTree | None = None,
+        sibling_joint_positions: Mapping[str, float] | None = None,
     ) -> CollisionViolation | None:
         """Return ``None`` if state ``q`` is valid & collision-free, else structured violation."""
         chain = self._solver.chain
@@ -224,6 +236,28 @@ class CollisionChecker:
                     f"({clearance.min_clearance_mm:.1f} mm)"
                 ),
             )
+
+        if self._multi_limb is not None:
+            combined_q = dict(self._sibling_positions)
+            if sibling_joint_positions is not None:
+                combined_q.update(sibling_joint_positions)
+            combined_q.update(q_map)
+            tree_clearance = self._multi_limb.compute_cross_branch_clearance(
+                combined_q,
+                clearance_m=obstacle_margin_m,
+            )
+            if tree_clearance.colliding:
+                pair = tree_clearance.closest_pair or ("branch_a", "branch_b")
+                return CollisionViolation(
+                    body_a=pair[0],
+                    body_b=pair[1],
+                    clearance_m=tree_clearance.min_clearance_m,
+                    position_xyz=(0.0, 0.0, 0.0),
+                    detail=(
+                        f"cross-branch self-collision between {pair[0]} and {pair[1]} "
+                        f"({tree_clearance.min_clearance_mm:.1f} mm)"
+                    ),
+                )
 
         if not world_state.obstacles:
             return None
@@ -348,10 +382,20 @@ class CollisionChecker:
         world_state: WorldState,
         *,
         frame_tree: FrameTree | None = None,
+        sibling_joint_positions: Mapping[str, float] | None = None,
     ) -> float:
         """Compute minimum Euclidean distance from arm/attachments to any WorldState obstacle."""
         q_map = dict(zip(self._solver.chain.joint_names, q, strict=True))
         best = self._solver.compute_clearance(q_map).min_clearance_m
+        if self._multi_limb is not None:
+            combined_q = dict(self._sibling_positions)
+            if sibling_joint_positions is not None:
+                combined_q.update(sibling_joint_positions)
+            combined_q.update(q_map)
+            best = min(
+                best,
+                self._multi_limb.compute_cross_branch_clearance(combined_q).min_clearance_m,
+            )
         if not world_state.obstacles:
             return best
         resolved_obs = self._resolve_obstacles(world_state, frame_tree)
