@@ -18,7 +18,7 @@ Release milestones track the Pre-Seed to Seed engineering roadmap ([`PRESEED.md`
 
 ### Studio Surface Simplification, Repository Hygiene & Documentation Suite
 - **4-Stage Studio Workflow:** Added the Fleet workflow banner (`Configure → Motion → Simulate → Connect`), decluttered machine cards (`HIYELX Pulse` / `HIYELX Forge` badges + resource/frame counts), added a persistent 1-click `Python SDK` header shortcut across all machine tabs, and upgraded `Configure → Code` (`machine_sdk.py`) to `from hiyelx import Machine`.
-- **Clean Repository Layout & GitHub Governance:** Relocated embedded `StudioHost` fallback shell assets into `src/hiyelx/studio/assets/` (removing the duplicate root `studio/` folder), renamed Studio test suites to capability-based filenames, unified package versions at `1.2.5`, hardened `.github/` (`ci.yml` with `forge-physics` MuJoCo gate & SDK smoke, `CODEOWNERS`, grouped `dependabot.yml`), and published [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md) and [`docs/development/cli-and-python-sdk.md`](docs/development/cli-and-python-sdk.md).
+- **Clean Repository Layout & GitHub Governance:** Relocated embedded `StudioHost` fallback shell assets into `src/hiyelx/studio/assets/` (removing the duplicate root `studio/` folder), renamed Studio test suites to capability-based filenames, unified package versions at `1.2.5`, hardened `.github/` (`ci.yml` with `forge-physics` MuJoCo gate & SDK smoke, `CODEOWNERS`, PR/Issue templates), and published [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md) and [`docs/development/cli-and-python-sdk.md`](docs/development/cli-and-python-sdk.md).
 
 ---
 

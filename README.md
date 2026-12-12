@@ -246,7 +246,7 @@ Complete reference: [`docs/development/cli-and-python-sdk.md`](docs/development/
 
 ```text
 hiyelx/
-├── .github/          # CI Quality Gate (Ubuntu/macOS + Forge MuJoCo), CODEOWNERS, Dependabot & templates
+├── .github/          # CI Quality Gate (Ubuntu/macOS + Forge MuJoCo), CODEOWNERS & PR/Issue templates
 ├── docs/             # Quickstart, Architecture, SDK/CLI Reference, Roadmap, Project Plan & ADRs (0001–0008)
 ├── examples/         # Reference YAML configs, loopback gRPC client & machine_sdk_quickstart.py
 ├── proto/            # Versioned loopback gRPC contracts (proto/hiyelx/v1/motor.proto)
