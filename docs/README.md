@@ -1,31 +1,29 @@
 # HIYELX Documentation
 
-Authoritative, minimal documentation for **HIYELX (`v1.1` on `v1.0.0`)** and the **`v1.0` → `v2.0`** delivery plan.
+Official technical documentation for **HIYELX `v1.2.5`** — the local-first robotics development environment, composable coordinate-frame runtime, dual physics stack (`HIYELX Pulse` & `HIYELX Forge`), and Physical-AI safety pipeline.
 
-## Start Here
+---
 
-- [**Quickstart (10 Minutes)**](quickstart.md) — Install, scaffold a 6-DOF robot, audit `PolicyShield`, run headless Forge CI + LeRobot `v2.1` export, and open HIYELX Studio.
-- [**Project Plan (`v1.0` → `v2.0`)**](PROJECT_PLAN.md) — Verified `v1.0` inventory, WBS (`v1.0` / `v1.5` / `v2.0`), exit gates, and risk register.
-- [**Roadmap (`v1.0` → `v2.0`)**](ROADMAP.md) — High-level milestone overview and invariants.
+## 1. Getting Started
 
-## Architecture (`v1.0` Contract)
+- [**10-Minute Quickstart (`quickstart.md`)**](quickstart.md) — Install via `uv`, scaffold a 6-DOF robot, drive it from Python with `from hiyelx import Machine`, audit `PolicyShield`, run headless 500 Hz `HIYELX Forge` CI + LeRobot `v2.1` export, and launch HIYELX Studio.
+- [**CLI & `hiyelx.Machine` Python SDK Reference (`development/cli-and-python-sdk.md`)**](development/cli-and-python-sdk.md) — Complete developer reference for `Machine`, `ArmClient`, `GripperClient`, `MotionClient` (offline YAML vs. live `127.0.0.1` Studio loopback) and all 14 `hiyelx` CLI commands.
 
-- [**System Architecture**](architecture/system-architecture.md) — Core runtime, Kahn DAG, HAL, Config v2/v3, `PolicyShield` + LeRobot `v2.1`, gRPC, `history.sqlite3`, and `127.0.0.1` security contract.
-- [**Motion, HIYELX Forge & Simulation**](architecture/motion-and-simulation.md) — `HIYELXSolver` (SE(3) + `tool0`), 6-stage `HiyelxMotionService`, `HIYELX Pulse` vs. `HIYELX Forge` (500 Hz MuJoCo), `hiyelx verify` CI/CD, and Real-to-Sim.
-- [**Studio & Workspace Architecture**](architecture/studio-and-workspace.md) — `Workspace → Location (Team) → Machine` hierarchy, 3-mode `Configure`, 3-pane `Motion`, 3-tab `Simulate`, and `studio-app/` package map.
+## 2. System & Module Architecture
 
-## Architecture Decision Records (ADRs)
+- [**9-Module Architecture Reference (`architecture/preseed-modules.md`)**](architecture/preseed-modules.md) — Module boundaries, Python/TypeScript package ownership, public entrypoints, curated `@hiyelx Verified` platforms, and maturity matrix.
+- [**System Architecture & Security Boundary (`architecture/system-architecture.md`)**](architecture/system-architecture.md) — Runtime kernel, Kahn DAG lifecycle, HAL isolation, `ComponentFrame` schemas, `LiveMachineControlStore`, `history.sqlite3`, and `127.0.0.1` capability-token security.
+- [**Frame-Aware Motion, `HIYELX Forge` & Physical-AI (`architecture/motion-and-simulation.md`)**](architecture/motion-and-simulation.md) — Right-handed `FrameTree`, 6-stage `HiyelxMotionService`, `MultiLimbKinematics`, `HIYELX Pulse` vs. `HIYELX Forge` (500 Hz MuJoCo), `HIYELX Cortex`, `PolicyShield`, and LeRobot `v2.1`.
+- [**HIYELX Studio & Workspace Model (`architecture/studio-and-workspace.md`)**](architecture/studio-and-workspace.md) — `Workspace → Location (Team) → Machine` hierarchy, 4-stage workflow (`Configure → Motion → Simulate → Observe & Connect`), and `studio-app/` package map.
 
-- [**ADR Index**](decisions/README.md)
-  - [`0001` — Runtime Stack & Hardware Abstraction Layer](decisions/0001-runtime-and-hal-architecture.md)
-  - [`0002` — Local-First Studio & Loopback Security Boundary](decisions/0002-studio-local-first-and-security-boundary.md)
-  - [`0003` — Branded Kinematics, 6-Stage Motion & URDF SE(3) 3D Stage](decisions/0003-kinematics-motion-and-3d-simulation.md)
-  - [`0004` — 3-Tier Workspace Hierarchy & Multi-Part Config v3](decisions/0004-workspace-hierarchy-and-config-v3.md)
-  - [`0005` — HIYELX Forge — Local-First Rigid-Body Physics Behind HAL](decisions/0005-hiyelx-forge-mujoco-physics.md)
-  - [`0006` — Fail-Closed `PolicyShield` & Zero-Dependency LeRobot `v2.1` Pipeline](decisions/0006-policy-shield-and-lerobot-pipeline.md)
+## 3. Drivers, Packaging & Hardware
 
-## Development & Hardware
+- [**External Motor Driver SDK (`development/driver-sdk.md`)**](development/driver-sdk.md) — Scaffold, implement, register, and compliance-test external HAL motor drivers without modifying HIYELX core.
+- [**DYNAMIXEL XL430-W250-T Reference Driver (`hardware/dynamixel-xl430.md`)**](hardware/dynamixel-xl430.md) — Protocol 2.0 TTL reference driver contract, `CalibratedMotor` integration, and opt-in physical bench safety rules (`pytest -m hardware`).
+- [**Isolated Wheel Verification (`development/clean-install-and-demo.md`)**](development/clean-install-and-demo.md) — Non-editable wheel build, source-tree isolation, Unix-socket session control, and SQLite WAL persistence checks.
 
-- [**External Driver SDK & Porting Guide**](development/driver-sdk.md) — Build, register, and test external motor drivers without modifying HIYELX core.
-- [**Clean Installed-Wheel Verification**](development/clean-install-and-demo.md) — Non-editable wheel packaging and local runtime verification runbook.
-- [**DYNAMIXEL XL430-W250-T Reference Driver**](hardware/dynamixel-xl430.md) — Opt-in physical reference driver contract and bench safety boundary.
+## 4. Roadmap, Governance & Decisions
+
+- [**Pre-Seed Operating Charter (`../PRESEED.md`)**](../PRESEED.md) — Executive thesis, current milestone position, and non-negotiable engineering invariants.
+- [**Engineering Roadmap (`ROADMAP.md`)**](ROADMAP.md) & [**Project Plan (`PROJECT_PLAN.md`)**](PROJECT_PLAN.md) — Phased milestones (`v1.0` → `v1.2.5` → `v1.3` → `v1.5` → `v2.0`), Work Breakdown Structure, exit gates, and risk controls.
+- [**Architecture Decision Records (`decisions/README.md`)**](decisions/README.md) — Accepted architectural decisions (`ADR 0001` through `ADR 0008`).

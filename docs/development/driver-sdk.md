@@ -1,27 +1,28 @@
 # External Motor Driver SDK & Porting Guide
 
-Build, validate, and package external motor drivers without editing HIYELX core. Applications import the driver package explicitly and register its stable model name in their own `ModelRegistry` instance. Configuration remains strictly data — HIYELX never imports Python modules from YAML.
+Build, validate, and distribute external HAL motor drivers as standalone Python packages without modifying HIYELX core. Applications import the driver package explicitly and register its model identifier into a `ModelRegistry`. Configuration files (`robot.yaml` / `hiyelx.yaml`) remain pure declarative data — HIYELX never dynamically imports Python code from YAML.
 
 ---
 
-## 1. Scaffold a New Driver Package
+## 1. Scaffold a Standalone Driver Package
 
 ```bash
 uv run hiyelx scaffold motor-driver ./acme-driver \
   --package-name acme_motor_driver \
-  --model-name motor.acme.reference
+  --model-name motor.acme.servo
 ```
 
-The scaffold refuses to overwrite existing paths and generates a standalone Python 3.12 package (`pyproject.toml`, `runtime.yaml`, driver implementation, and 5 software-only compliance tests).
+The generator refuses to overwrite existing directories and produces a ready-to-test Python 3.12 package containing `pyproject.toml`, typed driver scaffolding, sample configuration, and 5 software-only compliance tests.
 
 ---
 
-## 2. Implement the Contract
+## 2. Implement the HAL Contract
 
-1. **Strict Settings:** Define a frozen Pydantic v2 model (`extra="forbid", frozen=True, strict=True`).
-2. **Motor Subclass:** Subclass `hiyelx.components.Motor` implementing `_on_start`, `_on_shutdown`, `_apply_command`, and `_read_state` in SI units (`rad`, `rad/s`). Never leak vendor SDK types or raw register integers across the API boundary.
-3. **Non-Blocking I/O:** Offload blocking serial/CAN/USB calls off the `asyncio` event loop and serialize transport access per device.
-4. **Explicit Registration:**
+1. **Frozen Pydantic v2 Settings:** Define a strict configuration model (`ConfigDict(extra="forbid", frozen=True, strict=True)`) validating device paths, bus IDs, baud rates, and velocity/torque bounds before startup.
+2. **`Motor` Subclass in SI Units:** Subclass `hiyelx.components.Motor` and implement `_on_start`, `_on_shutdown`, `_apply_command`, and `_read_state` strictly in SI radians (`rad`, `rad/s`). Never expose vendor SDK classes or raw register integers above the driver boundary.
+3. **Automatic Physical Calibration Compatibility:** Because `RuntimeManager` wraps joints declaring `calibration` or `bind_to` inside `CalibratedMotor` (`q_hw = direction * q_logical + zero_offset_rad + trim_rad`), your driver operates purely in raw actuator radians — **do not** re-implement machine-specific zero offsets or sign inversions inside the driver.
+4. **Non-Blocking Transport Access:** Offload blocking serial, USB, or CAN I/O off the `asyncio` event loop (`asyncio.to_thread` or dedicated I/O worker) with per-bus locking so runtime operation deadlines and `safe_stop()` remain responsive.
+5. **Explicit Registration:**
    ```python
    from hiyelx.models import ModelRegistry
    from hiyelx.sdk import register_motor_driver
@@ -29,7 +30,7 @@ The scaffold refuses to overwrite existing paths and generates a standalone Pyth
    def register_acme_motor(registry: ModelRegistry) -> None:
        register_motor_driver(
            registry,
-           model_name="motor.acme.reference",
+           model_name="motor.acme.servo",
            settings_type=AcmeMotorSettings,
            builder=AcmeMotor,
        )
@@ -37,11 +38,11 @@ The scaffold refuses to overwrite existing paths and generates a standalone Pyth
 
 ---
 
-## 3. Software Compliance & Clean-Wheel Verification
+## 3. Software Compliance & Wheel Verification
 
-Use `MotorComplianceFixture` and `run_motor_compliance(..., software_only=True)` **only** with in-memory or deterministic fake transports — never against energized physical actuators.
+Run `MotorComplianceFixture` and `run_motor_compliance(..., software_only=True)` **exclusively against deterministic in-memory or fake transports** — never against energized hardware.
 
-Verify isolated non-editable wheel installation end-to-end:
+Verify end-to-end non-editable wheel packaging of the external driver scaffold:
 
 ```bash
 TMPDIR=/tmp uv run python scripts/verify_external_driver_install.py
@@ -49,13 +50,13 @@ TMPDIR=/tmp uv run python scripts/verify_external_driver_install.py
 
 ---
 
-## 4. Hardware Porting Checklist
+## 4. Physical Hardware Porting Checklist
 
-Before running a driver on real hardware:
+Before testing a driver on energized actuators:
 
-- [ ] Fixed device identity, protocol version, and unit conversions verified against datasheet.
-- [ ] Software velocity/torque bounds enforced before every transport write.
-- [ ] Startup verifies device health and disables torque before configuring operating mode.
-- [ ] Shutdown attempts zero velocity → torque disable → port close in order, preserving failure diagnostics.
-- [ ] Blocking SDK calls isolated from the `asyncio` loop with per-port lock and operation deadline support.
-- [ ] Physical bench acceptance uses an explicit opt-in pytest marker (`-m hardware`), unloaded secured actuator, and reachable physical power cutoff.
+- [ ] Protocol version, model number handshake, and datasheet unit conversions verified with unit tests.
+- [ ] Software velocity and torque limits enforced prior to every bus write.
+- [ ] `_on_start` verifies zero hardware error status and disables torque before switching operating modes.
+- [ ] `_on_shutdown` executes best-effort zero velocity → torque disable → bus close in order, preserving the primary exception if multiple steps fail.
+- [ ] Blocking transport calls are serialized per port and respect operation cancellation / deadlines.
+- [ ] Physical bench tests are gated behind `-m hardware`, explicit operator consent environment variables, a secured unloaded actuator, and an independent physical power cutoff within reach.

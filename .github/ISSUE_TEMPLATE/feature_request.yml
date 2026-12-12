@@ -1,5 +1,5 @@
 name: Milestone Task / Feature Request
-description: Propose or track a scoped work item aligned with the v0.8 → v2.0 Project Plan
+description: Propose or track a bounded capability aligned with the HIYELX Pre-Seed Roadmap (v1.3 → v2.0)
 title: "[Task]: "
 labels: ["enhancement"]
 body:
@@ -8,23 +8,23 @@ body:
     attributes:
       label: Target Milestone
       options:
-        - v1.0 (Local-First RDE Public Release)
-        - v1.5 (Hardware & Field Deployment)
-        - v2.0 (Pre-Seed Platform & Cloud Control Plane)
+        - "v1.3 — Portable Motion Routes, Multi-Machine Workcell Sim & Expanded Machine SDK"
+        - "v1.5 — Physical Hardware Bench Acceptance (HCA-HW-1) & Linux Edge Deployment"
+        - "v2.0 — Pre-Seed Multi-Team Platform, ONNX Policy Runtime & Native RT Bridge"
     validations:
       required: true
 
   - type: input
     id: wbs
     attributes:
-      label: WBS / Phase Reference
-      placeholder: "e.g. P1.2 — MuJoCo Live Telemetry Bridge (see docs/PROJECT_PLAN.md)"
+      label: WBS / Module Reference
+      placeholder: "e.g. P2.4 — Portable routes/*.yaml or P3.1 — HCA-HW-1 Bench Acceptance"
 
   - type: textarea
     id: scope
     attributes:
       label: Objective & Bounded Scope
-      description: What capability is being added or changed, and what is explicitly out of scope?
+      description: What capability is being delivered, which module owns it, and what is explicitly out of scope?
     validations:
       required: true
 
@@ -32,6 +32,6 @@ body:
     id: exit_criteria
     attributes:
       label: Exit Criteria & Verification
-      description: Concrete acceptance tests and quality-gate checks proving completion.
+      description: Automated unit/integration/Studio tests and quality-gate commands proving completion.
     validations:
       required: true

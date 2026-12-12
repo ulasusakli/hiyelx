@@ -1,25 +1,44 @@
 # Security & Safety Policy
 
-## Security Boundaries
+## Supported Versions
 
-HIYELX enforces defense-in-depth for local robotics development:
+| Version | Security Updates |
+|---|---|
+| `1.2.x` (Current Pre-Seed Baseline) | Active |
+| `1.0.x` – `1.1.x` | Upgrade to `1.2.5+` recommended |
+| `< 1.0.0` | Unsupported |
 
-- **Local Loopback Only:** `StudioHost` binds exclusively to IPv4 loopback `127.0.0.1` on an OS-assigned ephemeral port (`port=0`). `0.0.0.0`, `::`, and external network listeners are prohibited by default.
-- **256-Bit Capability Token:** Each `StudioHost` session generates a single-use cryptographic token (`secrets.token_urlsafe(32)`), delivered via URL fragment (`#capability=...`), immediately stripped from browser history, held only in memory, and verified in constant time via `X-HIYELX-Studio-Capability`.
-- **Host & Origin Hardening:** Strict `Host` validation (`421` against DNS rebinding), strict `Origin` checks (`403` against CSRF), zero permissive CORS headers, and strict CSP/framing headers.
-- **Private Runtime Control Socket:** Local runtime sessions communicate over a current-user-only (`0700`) Unix-domain socket with sanitized, fail-closed error responses.
-- **Zero Dynamic Code Imports from Config:** `hiyelx.yaml` is strictly declarative data; loading or validating configuration never imports Python modules or opens hardware ports.
+---
 
-## Safety Disclosure
+## Local Security Boundaries
 
-HIYELX's Pre-Flight gates, collision clearance checks, operation deadlines, and `safe_stop()` handlers provide a deterministic best-effort software engineering baseline. **HIYELX is not a certified functional-safety controller (e.g., ISO 13849 / IEC 61508).** Always maintain an independent physical emergency stop and power cutoff when operating real actuators.
+HIYELX enforces defense-in-depth across local runtime sessions, `StudioHost`, and the `hiyelx.Machine` Python SDK:
+
+- **IPv4 Loopback Only:** `StudioHost` binds exclusively to `127.0.0.1` on an OS-assigned ephemeral port (`port=0`). Wildcard (`0.0.0.0`, `::`) and external network listeners are prohibited by default.
+- **256-Bit Ephemeral Capability Token:** Every `StudioHost` session generates a single-use cryptographic token (`secrets.token_urlsafe(32)`):
+  - Delivered to browser clients once via URL fragment (`#capability=...`), immediately stripped via `history.replaceState`, and held only in memory.
+  - Exportable locally as `api-key.json` solely for loopback `hiyelx.Machine` scripts on the same machine (`Never commit api-key.json` — `.env*` and local secrets are git-ignored).
+  - Verified in constant time (`secrets.compare_digest`) via `X-HIYELX-Studio-Capability` on every `/api/v1/*` request.
+- **DNS Rebinding, CSRF & Payload Guards:** Strict `Host` validation (`421 Misdirected Request`), strict `Origin` validation (`403 Forbidden`), zero permissive CORS headers, strict `Content-Security-Policy` and `X-Frame-Options: DENY`, and explicit request-body size limits on allow-listed POST endpoints (`/api/v1/machine/command`, `/api/v1/motion/plan`, `/api/v1/simulation/forge`, `/api/v1/policy/shield`, `/api/v1/library/designs`).
+- **Private Runtime Control Socket:** Local foreground runtime processes communicate over a current-user-only (`0700`) Unix-domain socket with sanitized, fail-closed error payloads that never leak filesystem paths or capability tokens.
+- **Declarative Configuration Only:** `robot.yaml` (`v2`), `hiyelx.yaml` (`v3`), and `design.yaml` are strictly validated data (`extra="forbid"`). Loading or validating configuration never dynamically imports Python modules, executes shell commands, or opens hardware ports.
+
+---
+
+## Physical & Embodied-AI Safety Disclosure
+
+- **Best-Effort Engineering Baseline:** Pre-Flight checks, `FrameTree` / `CollisionChecker` clearance guards, operation deadlines, fail-closed `PolicyShield`, and reverse-DAG `safe_stop()` handlers provide deterministic software reliability. **HIYELX is not a certified functional-safety system (e.g., ISO 13849, IEC 61508, ISO 10218).**
+- **Mandatory Physical Cutoff:** Python user-space scheduling cannot guarantee hard real-time bounds. Always operate physical actuators with an independent, reachable hardware emergency stop (E-stop) and physical power cutoff.
+- **Opt-In Hardware Gate:** Automated `pytest` suites never touch physical serial, USB, or CAN ports unless explicit operator consent environment variables and `-m hardware` are supplied.
+
+---
 
 ## Reporting a Vulnerability
 
-Please report security issues privately through GitHub Security Advisories on this repository rather than opening a public issue. Include:
+Please report security vulnerabilities or loopback boundary bypasses **privately** via [**GitHub Security Advisories**](https://github.com/ulasusakli/hiyelx/security/advisories/new) rather than opening a public issue. Include:
 
-1. Affected component (`hiyelx` Python package, `StudioHost`, or `studio-app/`).
-2. Minimal reproduction steps and impact assessment.
-3. Suggested mitigation, if known.
+1. Affected subsystem (`hiyelx` Python runtime, `StudioHost`, `hiyelx.Machine` client, or `studio-app/`).
+2. Minimal reproduction steps and security/safety impact assessment.
+3. Suggested mitigation, if available.
 
-We aim to acknowledge reports within 72 hours and coordinate a fix before public disclosure.
+We aim to acknowledge reports within **72 hours** and coordinate remediation prior to public disclosure.

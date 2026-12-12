@@ -1,11 +1,31 @@
+# Python & Packaging
 .venv/
 __pycache__/
+*.py[cod]
 .pytest_cache/
 .ruff_cache/
 .pyright/
-*.py[cod]
-.DS_Store
+.coverage
+coverage/
+dist/
+build/
+*.egg-info/
+
+# Local Runtime & SQLite Artifacts
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+.hiyelx/
+
+# HIYELX Studio & Node.js
 node_modules/
 studio-app/**/dist/
 studio-app/**/dist-cloud/
 studio-app/apps/desktop/src-tauri/target/
+
+# Environment & OS Metadata
+.DS_Store
+**/.DS_Store
+.env
+.env.local
+.env.*.local

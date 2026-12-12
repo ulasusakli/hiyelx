@@ -1,49 +1,63 @@
-# HIYELX Pre-Seed Operating Contract
+# HIYELX Pre-Seed Operating Charter
 
 ## North Star
 
 > **Change the hardware, not the application.**
 
-HIYELX exposes stable, vendor-neutral application APIs and configuration contracts (`hiyelx.yaml`) that behave identically across kinematic simulation (`HIYELX Pulse`), rigid-body physics (`HIYELX Forge`), and real hardware. Vendor SDKs and transport assumptions remain strictly behind the Hardware Abstraction Layer (HAL).
+HIYELX delivers a local-first robotics development environment (RDE), composable coordinate-frame configuration contract (`robot.yaml` / `hiyelx.yaml`), deterministic HAL runtime, dual simulation engines (**`HIYELX Pulse`** + **`HIYELX Forge`**), Physical-AI safety gate (**`PolicyShield`**), and ergonomic Python SDK (**`from hiyelx import Machine`**) that behave identically across kinematic simulation, 500 Hz rigid-body contact physics, and physical actuators.
 
 ---
 
-## Current Program Position (`v1.1` Ready — Built on Tagged `v1.0.0`)
+## 1. Program Position (`v1.2.5` Software Baseline Complete)
 
-HIYELX has shipped its tagged **`v1.0.0` Local-First RDE** milestone and completed the **`v1.1` Single-Source `RobotDesign` & Scoped Design Library** release — adding canonical URDF + mesh design packages, branching `HIYELX Forge` / Three.js STL/GLB rendering, file-backed `Local / Workspace / Community` libraries, and `bind_to` + physical `calibration` scaffolding — and is advancing into runtime calibration & multi-limb kinematics (`v1.2`), physical bench validation (`v1.5`), and opt-in fleet platform capabilities (`v2.0`):
+HIYELX has completed its core Pre-Seed software stack (`v1.0.0` → `v1.1.0` → `v1.2.5`) — verified by **`1,006` automated Python tests**, **`111` Studio tests (`23` suites)**, isolated non-editable wheel verification, and both local (`127.0.0.1`) and cloud Studio production builds — and is advancing through **`v1.3` (Workcell Portability & Expanded SDK)** into **`v1.5` (Physical Hardware Bench Proof & Linux Edge Deployment)**:
 
-| State | Milestone | Focus |
+| Stage | Milestone | Verified / Target Scope |
 |---|---|---|
-| **DONE (`v0.8`)** | Engineering Baseline | Local-first Core Runtime, Kahn DAG lifecycle, gRPC boundary, `history.sqlite3` Replay, External Driver SDK, Config v2/v3, 6-stage `HiyelxMotionService` (TOPP-RA / BiRRT-Connect / CHOMP), SE(3) `tool0` kinematics, CAD WebGL2 3D Studio, clean `Workspace → Location (Team) → Machine` hierarchy. |
-| **DONE (`v1.0.0`)** | Public Local-First RDE (Tagged) | **`HIYELX Forge`** (500 Hz MuJoCo behind HAL, 1:1 URDF/conveyor MJCF, Computed Torque/PID/Impedance, Wrist F/T, `condim="4"` grasping), 3-pane 6-DOF Motion Studio + Python RPC bridge, headless `hiyelx verify` Domain Randomization CI/CD, Real-to-Sim (`Observe → Forge`), **`PolicyShield` + `PolicyRunner` + LeRobot `v2.1` pipeline**. |
-| **DONE (`v1.1`)** | Single-Source `RobotDesign` & Scoped Library | Canonical `design.yaml` + branching `urdf_tree` + `mounts` + `assets`, URDF/xacro importer & `hiyelx design` CLI, branching Forge MJCF compiler with STL/GLB meshes, Three.js mesh loader, file-backed `Local / Workspace / Community` `LibraryProvider` (strict `workspace_id` isolation), `hiyelx.yaml` v2 `design_ref` / `bind_to` / `calibration`, bimanual starter preset, Studio `DesignLibraryPanel` (`982` Python + `80` Studio tests, clean wheel & desktop/cloud Studio bundles). |
-| **NEXT (`v1.2`)** | Runtime Binding & Multi-Limb Kinematics | Enforce `calibration` (`zero_offset_rad`, `direction`, `trim_rad`) & `bind_to` inside `RuntimeManager` + HAL, multi-limb kinematic groups (`left_arm` / `right_arm`) & cross-branch self-collision in `HIYELXSolver` / `HiyelxMotionService`, interactive Studio Guided Calibration Wizard, shareable `routes/*.yaml`. |
-| **HARDWARE (`v1.5`)** | Hardware & Edge Deployment | Opt-in physical bench acceptance (`HCA-HW-1`: DYNAMIXEL XL430-W250-T, Feetech STS3215 / SO-101, STM32F4/CAN), real SSH/`systemd` `hiyelx deploy` + `hiyelx hardware preflight` on Linux edge targets, reference USB Camera & Serial IMU HAL drivers bound to `mounts`, HIL Real-to-Sim error reports. |
-| **TARGET (`v2.0`)** | Pre-Seed Platform | Concrete ONNX/TensorRT `PolicyProtocol` adapter (`hiyelx[onnx]`), production `auth.hiyelx.com` (OIDC/PKCE) + multi-user Location (Team) RBAC, opt-in mTLS Fleet Relay & Canary Rollout, remote-synced verified Community Registry, selective Rust/C++ RT bridge (`500 Hz–1 kHz`). |
-
-See [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md) and [`docs/ROADMAP.md`](docs/ROADMAP.md) for the authoritative phase schedule, Work Breakdown Structure (WBS), exit gates, and risk register.
+| **Shipped (`v1.0.0`)** | Tagged Local-First RDE | Deterministic `RuntimeManager` (Kahn DAG, loopback gRPC, ordered `safe_stop()`, `history.sqlite3`), 6-stage `HiyelxMotionService`, **`HIYELX Forge`** (500 Hz MuJoCo behind HAL), `hiyelx verify` Domain Randomization CI, Real-to-Sim replay, **`PolicyShield` + LeRobot `v2.1`**. |
+| **Shipped (`v1.1.0`)** | Single-Source `RobotDesign` | Canonical `design.yaml` + branching `urdf_tree` + `mounts` + STL/GLB meshes, scoped `LibraryProvider` (`community / workspace / local`), machine-local `bind_to` and `calibration` schema. |
+| **Shipped (`v1.2.5`)** | Composable Frames, `hiyelx.Machine` SDK & Studio Polish | 3-way calibrated runtime (`< 1e-4 rad` parity), `MultiLimbKinematics` & cross-arm self-collision, right-handed **Component Frame System** (`world → parent → child`, `mm` + `ov_degrees` + `frame.geometry`), **`from hiyelx import Machine`** SDK + live `127.0.0.1` 3D Scene bridge, frame-aware IK/Motion/Forge MJCF, **5 `@hiyelx Verified` platforms**, **`HIYELX Cortex`** task planner, and streamlined `Configure → Motion → Simulate → Connect` Studio UX. |
+| **Next (`v1.3`)** | Workcell Portability & Sensor/Base SDK | Signed portable motion route bundles (`routes/*.yaml` + `hiyelx motion execute`), multi-machine workspace simulation stage in `Simulate`, Forge grasp-slip telemetry, and `CameraClient` / `ImuClient` / `BaseClient` on `hiyelx.Machine`. |
+| **Pre-Seed Exit (`v1.5`)** | Physical Bench Proof & Edge Deploy | Energized bench validation (DYNAMIXEL XL430-W250-T, Feetech STS3215 / `Kouros S5`, CAN/BLDC rover drive) running unchanged `hiyelx.Machine` code, USB Camera & Serial IMU HAL drivers, SSH/`systemd` `hiyelx deploy` + `hiyelx hardware preflight` on Linux edge targets, and HIL Real-to-Sim fidelity reports. |
+| **Seed Target (`v2.0`)** | Multi-Team Platform & Embodied-AI Runtime | Optional local `OnnxPolicyAdapter` (`hiyelx[onnx]`) executing ACT/Diffusion/VLA `.onnx` policies behind `PolicyShield`, `auth.hiyelx.com` (OIDC/PKCE + Location/Team RBAC), opt-in mTLS Fleet Relay & Canary Rollout, remote Verified Community Registry, and selective Rust/C++ RT bridge (`500 Hz–1 kHz`). |
 
 ---
 
-## Non-Negotiable Engineering Invariants
+## 2. Core Pre-Seed Modules
 
-1. **Local-First Forever:** The Python `hiyelx` runtime, Motion Service, `PolicyShield`, `safe_stop()`, and `history.sqlite3` must always operate 100% locally with zero required cloud service, internet connection, or external control plane.
-2. **Single Execution Authority:** Studio designs, plans, simulates, and observes; Runtime is the sole process authorized to lock devices, arbitrate commands, and enforce `safe_stop()`.
-3. **HAL & Brand Isolation:** Vendor SDKs (`mujoco`, `dynamixel_sdk`, future ML/hardware SDKs) live strictly behind HAL adapters. All Studio 3D Simulation and Motion Planning twins render under **HIYELX Robotics** branding.
-4. **Fail-Closed Contracts:** Unknown config schemas, tampered `MotionPlanSnapshot` signatures, invalid LeRobot datasets, and unsafe policy chunks (`NaN`, collision, singularity, torque breach) fail closed — never silently coerce or auto-recover.
-5. **Honest Safety Boundary:** Pre-Flight gates, `PolicyShield`, collision clearance checks, and `safe_stop()` are a deterministic best-effort software engineering baseline. HIYELX does **not** claim certified functional safety (e.g., ISO 13849 / IEC 61508) or hard real-time guarantees in Python user space.
-6. **Honest Hardware Claims:** Software tests and MuJoCo simulation never substitute for physical hardware acceptance. Physical validation claims require explicit opt-in bench evidence.
+Detailed technical specifications live in [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md):
+
+1. **Core Runtime & Safety Kernel (`hiyelx.runtime`, `resources`, `rpc`):** Topological Kahn DAG lifecycle, operation deadlines, reverse-DAG `safe_stop()`, private `0700` Unix control socket, loopback gRPC, and SQLite WAL `history.sqlite3`.
+2. **HAL, Drivers & External Driver SDK (`hiyelx.core`, `components`, `presets`, `drivers`, `sdk`):** Vendor-neutral `Motor` & `CalibratedMotor` interfaces, 10 `@hiyelx` composable resources, DYNAMIXEL XL430 driver, and external driver compliance harness (`hiyelx scaffold motor-driver`).
+3. **Configuration (`v2`/`v3`) & Frame System (`hiyelx.config`, `motion.frames`, `@hiyelx/config-engine`):** Fail-closed `robot.yaml` (`v2`) and multi-part `hiyelx.yaml` (`v3`) schemas with cycle-checked `world → parent → child` coordinate frames (`mm`, `ov_degrees`, `box`/`sphere`/`capsule` collision volumes).
+4. **`RobotDesign` Registry & Reference Fleet (`hiyelx.design`, `library`):** Scoped `community/<publisher>/<id>@<version>`, `workspace/<ws>/<id>@<version>`, and `local/<id>@<version>` packages plus 5 `@hiyelx Verified` platforms (**`Discobolus A6`**, **`Kouros S5`**, **`Laocoon B8`**, **`Nike R2`**, **`Apollo G2`**).
+5. **Kinematics & Frame-Aware 6-Stage Motion (`hiyelx.kinematics`, `motion`, `@hiyelx/kinematics-engine`):** `HIYELXSolver`, `MultiLimbKinematics` (bimanual self-collision), and `HiyelxMotionService` (frame-aware IK, `BiRRT-Connect`, `CHOMP`, 50 Hz `TOPP-RA`, SHA-256 `MotionPlanSnapshot`, 2D Hybrid A*).
+6. **Dual Simulation (`HIYELX Pulse` & `HIYELX Forge`) & CI (`hiyelx.simulation`):** Zero-dependency 50 Hz kinematic twin + optional 500 Hz MuJoCo rigid-body contact engine (`hiyelx[mujoco]`) + headless `hiyelx verify` Domain Randomization CI.
+7. **`hiyelx.Machine` Python SDK & Loopback Bridge (`hiyelx.client`, `studio.machine_bridge`):** `from hiyelx import Machine` supporting both direct offline `robot.yaml` execution and live `127.0.0.1` control of Studio's 3D Scene.
+8. **Embodied-AI Safety & Task Planning (`hiyelx.policy`, `HIYELX Cortex`):** Fail-closed `PolicyShield` / `MultiLimbPolicyShield`, zero-dependency **LeRobot `v2.1`** dataset recorder/validator, and **`HIYELX Cortex`** deterministic task planner.
+9. **HIYELX Studio Workbench (`hiyelx.studio`, `studio-app/`):** Local-first web/desktop RDE structured around `Workspace → Location (Team) → Machine` and the 4-stage `Configure → Motion → Simulate → Observe & Connect` workflow.
 
 ---
 
-## Delivery Quality Gate
+## 3. Non-Negotiable Engineering Invariants
 
-Every change merges only when all local gates pass with zero weakened checks:
+1. **Local-First Forever:** Runtime, Motion, `HIYELX Pulse`, `HIYELX Forge`, `PolicyShield`, `hiyelx.Machine`, and `history.sqlite3` operate 100% offline with zero required cloud service, internet connection, or external control plane.
+2. **Single Execution Authority:** Studio designs, plans, simulates, and observes; Runtime is the sole process authorized to lock hardware, apply joint calibration, arbitrate commands, and enforce `safe_stop()`.
+3. **HAL & Brand Isolation:** Third-party SDKs (`mujoco`, `dynamixel_sdk`, future ML/hardware libraries) remain strictly behind HAL adapters. All Studio digital twins render under **HIYELX Robotics** (`HIYELX Pulse` / `HIYELX Forge`) branding.
+4. **Design vs. Machine Separation:** Shared geometry and URDF live in immutable `RobotDesign` packages; per-machine port bindings (`bind_to`), spatial mount offsets (`frame`), and physical `calibration` stay strictly in `robot.yaml` / `hiyelx.yaml`.
+5. **Fail-Closed Contracts:** Unknown schema fields, cyclic frame trees, tampered motion snapshots, invalid LeRobot datasets, and unsafe policy action chunks (`NaN`, collision, singularity, torque breach) fail closed immediately.
+6. **Honest Safety & Hardware Claims:** Software Pre-Flight gates, `PolicyShield`, and `safe_stop()` are a deterministic best-effort software engineering baseline — **not** certified functional safety (ISO 13849 / IEC 61508). Physical hardware readiness always requires explicit opt-in bench evidence (`pytest -m hardware`).
+
+---
+
+## 4. Mandatory Quality Gate
+
+Every change merges only when all local verification gates pass with zero weakened checks:
 
 ```bash
-uv run ruff check src tests scripts
+uv run ruff check .
 uv run pyright
 TMPDIR=/tmp uv run pytest
 TMPDIR=/tmp uv run python scripts/verify_clean_install.py
-cd studio-app && pnpm typecheck && pnpm test && pnpm build && pnpm build:cloud
+pnpm --dir studio-app typecheck && pnpm --dir studio-app test && pnpm --dir studio-app build && pnpm --dir studio-app build:cloud
 ```

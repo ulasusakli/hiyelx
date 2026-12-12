@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADRs)
 
-Authoritative architectural decisions governing **HIYELX `v1.0`** and its path to **Pre-Seed `v2.0`**.
+Authoritative architectural decisions governing **HIYELX (`v1.2.5`)** and its roadmap through **`v1.5` (Hardware Gate)** and **`v2.0` (Multi-Team Platform)**.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -10,7 +10,9 @@ Authoritative architectural decisions governing **HIYELX `v1.0`** and its path t
 | [`0004`](0004-workspace-hierarchy-and-config-v3.md) | 3-Tier Workspace Hierarchy, Multi-Part Config v3 & Working Environment | Accepted |
 | [`0005`](0005-hiyelx-forge-mujoco-physics.md) | HIYELX Forge — Local-First Rigid-Body Physics Behind HAL | Accepted |
 | [`0006`](0006-policy-shield-and-lerobot-pipeline.md) | Fail-Closed `PolicyShield` & Zero-Dependency LeRobot `v2.1` Pipeline | Accepted |
+| [`0007`](0007-design-bound-machines-and-workspace-simulation.md) | Single-Source Design-Bound Machines, Curated Platforms & Workspace Simulation Scope | Accepted *(Refined by 0008)* |
+| [`0008`](0008-frame-system-and-composable-resources.md) | Composable Resources, Component Frame Tree & `hiyelx.Machine` Python SDK | Accepted |
 
 ## Policy
 
-Create a new ADR only for cross-cutting, hard-to-reverse architectural choices (transport contracts, schema versions, security boundaries, or core runtime invariants). Routine, reversible implementation details do not require an ADR.
+Record a new ADR before implementing cross-cutting, hard-to-reverse architectural decisions (transport protocols, schema versions, security boundaries, or core runtime invariants). Routine, reversible implementation details do not require an ADR.

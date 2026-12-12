@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: HIYELX Documentation
-    url: https://github.com/ulasusakli/hiyelx/blob/main/docs/README.md
-    about: Architecture specs, quickstart, ADRs, and v0.8 → v2.0 project plan.
-  - name: Security Policy
+  - name: HIYELX Pre-Seed Architecture & Module Guide
+    url: https://github.com/ulasusakli/hiyelx/blob/main/docs/architecture/preseed-modules.md
+    about: Complete Pre-Seed module inventory, public contracts, and directory map.
+  - name: HIYELX Roadmap & Project Plan
+    url: https://github.com/ulasusakli/hiyelx/blob/main/docs/ROADMAP.md
+    about: Milestone progression (v1.2.5 → v1.3 → v1.5 → v2.0), WBS, and exit gates.
+  - name: Security & Safety Policy
     url: https://github.com/ulasusakli/hiyelx/blob/main/SECURITY.md
-    about: Report security or local-host boundary issues privately.
+    about: Report loopback security or safety-boundary issues privately.

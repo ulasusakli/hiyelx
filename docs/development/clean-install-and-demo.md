@@ -1,10 +1,10 @@
-# Clean Installed-Wheel Verification
+# Isolated Wheel Verification
 
-Verifies that a freshly built HIYELX wheel runs the deterministic simulation demo, local Unix-socket process control, and SQLite WAL `history.sqlite3` journey inside an isolated non-editable Python 3.12 virtual environment with zero source-tree import leaks.
+`scripts/verify_clean_install.py` proves that a freshly built, non-editable **HIYELX** wheel (`hiyelx-<version>-py3-none-any.whl`) installs cleanly into a brand-new Python 3.12 virtual environment and executes core runtime, Unix-socket control, simulation preview, and SQLite WAL persistence workflows **with zero imports leaking from the git checkout.**
 
 ---
 
-## Automated Verification Command
+## 1. Automated Verification Commands
 
 ```bash
 uv sync --locked --dev
@@ -12,13 +12,37 @@ uv lock --check
 TMPDIR=/tmp uv run python scripts/verify_clean_install.py
 ```
 
-The verifier builds a wheel, installs it non-editably, rejects checkout imports, validates `sim-motor.yaml` and the loopback demo, exercises concurrent foreground owners (`start`, `status`, `runs list/show`, `events`, `prune --keep 1`, `stop`, `SIGINT`, crash recovery, negative CLI matrix, and fault fixtures), scans output for leaks, and cleans up all temporary roots.
+For external HAL driver packages scaffolded via `hiyelx scaffold motor-driver`, run the companion wheel verifier:
+
+```bash
+TMPDIR=/tmp uv run python scripts/verify_external_driver_install.py
+```
 
 ---
 
-## Manual Fail-Closed Cleanup Contract
+## 2. What `verify_clean_install.py` Audits
 
-When running manual isolated checks against a task-owned `$WORK_DIR`, stop any active owner and remove only verified task-owned temporary roots:
+1. **Wheel Packaging & Source Isolation (`clean-install`):**
+   - Builds the distribution wheel via `uv build --wheel` and installs it into an isolated virtual environment outside the repository root.
+   - Asserts that `hiyelx.__file__` resolves strictly inside the temporary `site-packages` directory (never the working tree) and that optional heavy extras (`mujoco`, `pybullet`, `onnxruntime`, `pyarrow`) are **not** required for core imports or CLI execution.
+   - Verifies packaged embedded `StudioHost` fallback assets (`hiyelx/studio/assets/`) and reference configuration (`sim-motor.yaml`).
+
+2. **Foreground Process Control & Durable History (`history-*` / `rto4-*`):**
+   - Launches concurrent foreground `hiyelx runtime start` sessions communicating over private (`0700`) Unix-domain sockets.
+   - Exercises `status`, `runs list`, `runs show`, cursor-paginated `events --json`, `runs prune --keep 1`, graceful `stop`, `SIGINT` handling, stale-socket crash recovery, and the negative CLI error matrix.
+   - Confirms that error outputs are sanitized (zero raw tracebacks, private socket paths, or secret leakage) and that SQLite WAL (`history.sqlite3`) remains queryable after shutdown.
+
+3. **Live Simulation Preview & Cleanup (`sim-preview-*`):**
+   - Queries repeated live `hiyelx runtime preview` snapshots while a session is active, verifies clean disconnect handling after `stop`, and removes all temporary directories deterministically on exit.
+
+---
+
+## 3. Manual Sandbox Cleanup Appendix
+
+When performing manual isolated wheel checks inside a temporary `$WORK_DIR`, stop active foreground sessions first and use the fail-closed cleanup guard below rather than unconstrained `rm -rf`:
+
+<details>
+<summary>Fail-closed manual sandbox cleanup helper</summary>
 
 ```bash
 "$HIYELX" runtime stop --session wheel-one
@@ -63,4 +87,10 @@ cleanup_status=0
 cleanup_hiyelx_rto3_manual || cleanup_status=$?
 ```
 
-> **Boundary:** Clean-install verification establishes software packaging, local process-control, persistence, and cleanup reliability. It never enumerates hardware and is not physical hardware acceptance.
+</details>
+
+---
+
+## Scope Boundary
+
+Isolated wheel verification establishes **packaging integrity, source-tree isolation, local process control, and SQLite persistence reliability**. It never probes serial, USB, or CAN ports and never substitutes for opt-in physical bench validation (`pytest -m hardware`).

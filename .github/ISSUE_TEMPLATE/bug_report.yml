@@ -1,27 +1,30 @@
 name: Bug Report
-description: Report a reproducible bug in HIYELX Runtime, Motion, Simulation, or Studio
+description: Report a reproducible bug in HIYELX Runtime, Frame System, Motion, Forge, Python SDK, or Studio
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: dropdown
-    id: area
+    id: module
     attributes:
-      label: Subsystem
+      label: Pre-Seed Module
       options:
-        - Core Runtime / HAL
-        - Config v2/v3 / CLI
-        - Kinematics & Motion
-        - 3D Simulation / Physics
-        - HIYELX Studio UI
-        - Driver SDK / Hardware
+        - "M1 · Core Runtime & Safety (RuntimeManager, safe_stop, history.sqlite3)"
+        - "M2 · HAL & Physical Drivers (Motor/Sensor HAL, XL430, External SDK)"
+        - "M3 · Config v2/v3 & Frame System (robot.yaml, hiyelx.yaml, FrameTree)"
+        - "M4 · Design Registry & Calibration (RobotDesign, LibraryProvider, bind_to)"
+        - "M5 · Kinematics & Motion Engine (HIYELXSolver, MultiLimb, BiRRT/TOPP-RA)"
+        - "M6 · Simulation Engines (HIYELX Pulse 50 Hz / HIYELX Forge 500 Hz MuJoCo)"
+        - "M7 · hiyelx.Machine Python SDK & Loopback Bridge"
+        - "M8 · Embodied AI & Safety (PolicyShield, LeRobot v2.1, HIYELX Cortex)"
+        - "M9 · HIYELX Studio (Fleet, Configure, Motion, Simulate, Observe)"
     validations:
       required: true
 
   - type: textarea
     id: summary
     attributes:
-      label: What happened?
-      description: Clear, concise description of the bug and expected behavior.
+      label: What happened vs. what was expected?
+      description: Concise description of the observed failure and expected contract behavior.
     validations:
       required: true
 
@@ -29,7 +32,7 @@ body:
     id: repro
     attributes:
       label: Minimal Reproduction
-      description: Commands, `hiyelx.yaml` snippet, or Studio steps to reproduce.
+      description: CLI commands, `robot.yaml` / `hiyelx.yaml` snippet, `hiyelx.Machine` script, or Studio steps.
     validations:
       required: true
 
@@ -37,6 +40,6 @@ body:
     id: env
     attributes:
       label: Environment
-      placeholder: "e.g. macOS 15 arm64, Python 3.12, Node 24, commit SHA"
+      placeholder: "e.g. macOS 15 arm64, Python 3.12, Node 24, hiyelx v1.2.5"
     validations:
       required: true

@@ -4,52 +4,24 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
 jobs:
-  python-linux:
-    name: Python Quality Gate (Ubuntu)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Install uv and Python 3.12
-        uses: astral-sh/setup-uv@v10.2.0
-        with:
-          python-version: "3.12"
-          enable-cache: true
-
-      - name: Install locked dependencies
-        run: uv sync --locked --dev
-
-      - name: Ruff lint
-        run: uv run ruff check src tests scripts
-
-      - name: Pyright strict typecheck
-        run: uv run pyright
-
-      - name: Pytest suite
-        run: uv run pytest
-
-      - name: Quickstart CLI smoke
-        run: |
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          uv run hiyelx init "$tmp_dir/arm-quickstart" --template 6-dof-arm --physics kinematic
-          uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
-          uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario nominal --json
-          uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario collision_block --json
-
-      - name: Clean installed wheel verification
-        run: uv run python scripts/verify_clean_install.py
-
-  python-macos:
-    name: Runtime & Studio Portability (macOS)
-    runs-on: macos-15-intel
-    timeout-minutes: 20
+  python-core:
+    name: Python Core & Clean Wheel (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     env:
       TMPDIR: /tmp
     steps:
@@ -65,40 +37,16 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked --dev
 
-      - name: Focused runtime, kinematics, motion, config v3, and Studio tests
-        run: >-
-          uv run pytest
-          tests/unit/presets/test_sim_presets.py
-          tests/unit/kinematics/test_kinematics_solver.py
-          tests/unit/motion/test_motion_planner.py
-          tests/unit/motion/test_motion_service_pipeline.py
-          tests/unit/motion/test_motion_studio_bridge.py
-          tests/unit/policy/test_policy_shield_and_lerobot.py
-          tests/unit/test_config_v3_and_deploy.py
-          tests/unit/simulation/test_preview.py
-          tests/unit/simulation/test_simulation_backends.py
-          tests/unit/simulation/test_forge_ci_and_dataset.py
-          tests/unit/runtime/test_history.py
-          tests/unit/runtime/test_control.py
-          tests/unit/runtime/test_session_discovery.py
-          tests/unit/studio/test_application.py
-          tests/unit/studio/test_host.py
-          tests/unit/studio/test_replay.py
-          tests/unit/studio/test_telemetry_stream.py
-          tests/unit/studio/test_web_console.py
-          tests/unit/project/test_init_templates.py
-          tests/unit/project/test_project_engine.py
-          tests/unit/manifests/test_manifest_engine.py
-          tests/unit/test_cli.py
-          tests/integration/test_runtime_cli.py
-          tests/integration/test_studio_host.py
-          tests/studio/test_static_shell.py
-          tests/studio/test_host_client.py
-          tests/studio/test_live_composition.py
-          tests/studio/test_p1_preservation.py
-          tests/unit/test_verify_clean_install.py
+      - name: Ruff lint
+        run: uv run ruff check .
 
-      - name: Quickstart CLI smoke
+      - name: Pyright strict typecheck
+        run: uv run pyright
+
+      - name: Pytest suite
+        run: uv run pytest
+
+      - name: Quickstart CLI & hiyelx.Machine SDK smoke
         run: |
           tmp_dir="$(mktemp -d /tmp/hiyelx-qs.XXXXXX)"
           trap 'rm -rf "$tmp_dir"' EXIT
@@ -106,9 +54,44 @@ jobs:
           uv run hiyelx validate-config "$tmp_dir/arm-quickstart/hiyelx.yaml"
           uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario nominal --json
           uv run hiyelx policy test "$tmp_dir/arm-quickstart" --scenario collision_block --json
+          uv run python -c '
+          import asyncio, sys
+          from hiyelx import Machine
+          async def smoke(cfg: str) -> None:
+              async with await Machine.connect(cfg) as m:
+                  assert len(await m.resources()) > 0
+                  assert len(await m.motion.frames()) > 0
+          asyncio.run(smoke(sys.argv[1]))
+          ' "$tmp_dir/arm-quickstart/hiyelx.yaml"
 
       - name: Clean installed wheel verification
         run: uv run python scripts/verify_clean_install.py
+
+  forge-physics:
+    name: HIYELX Forge Physics Gate (MuJoCo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked dependencies with MuJoCo extra
+        run: uv sync --locked --dev --extra mujoco
+
+      - name: HIYELX Forge & Frame-Aware Motion physics suite
+        run: >-
+          uv run pytest
+          tests/unit/simulation/test_forge_mujoco_physics.py
+          tests/unit/simulation/test_forge_design_compiler.py
+          tests/unit/simulation/test_forge_ci_and_dataset.py
+          tests/unit/design/test_robot_design_and_library.py
+          tests/unit/motion/test_frame_aware_motion.py
 
   studio-app:
     name: HIYELX Studio (${{ matrix.os }})
@@ -117,6 +100,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: studio-app
