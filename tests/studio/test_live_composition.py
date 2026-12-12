@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-STUDIO = ROOT / "studio"
+STUDIO = ROOT / "src" / "hiyelx" / "studio" / "assets"
 LIVE_HTML = STUDIO / "live.html"
 LIVE_APP = STUDIO / "live-app.js"
 HOST_CLIENT = STUDIO / "host-client.js"

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-CLIENT = ROOT / "studio" / "host-client.js"
+CLIENT = ROOT / "src" / "hiyelx" / "studio" / "assets" / "host-client.js"
 
 NODE_PROBE = r"""
 const assert = require("node:assert/strict");

@@ -1,6 +1,8 @@
+import { stringify as stringifyYaml } from "yaml";
 import {
   createStarterProjectSnapshot,
   createV1ProjectSnapshot,
+  projectManifestSchema,
   type CanvasLayoutDocument,
   type ProjectManifest,
   type StarterTemplate,
@@ -8,6 +10,10 @@ import {
   type V1RobotTemplate,
 } from "@hiyelx/project-engine";
 import { validateRobotConfigYaml, type PhysicsEngine } from "@hiyelx/config-engine";
+import {
+  findRobotTemplate,
+  type RobotTemplateSpec,
+} from "@hiyelx/workspace-engine";
 
 export type ProjectCategory = "arm" | "mobile" | "other";
 
@@ -20,13 +26,25 @@ export interface StoredStudioProject {
   readonly updatedAt: string;
 }
 
-const STORAGE_KEY = "hiyelx.studio.projects.v2";
+const STORAGE_KEY = "hiyelx.studio.projects.v3";
 
 export function classifyProjectCategory(template: string | null | undefined): ProjectCategory {
-  if (template === "6-dof-arm" || template === "4-dof-arm" || template === "gimbal") {
+  if (
+    template === "6-dof-arm" ||
+    template === "4-dof-arm" ||
+    template === "gimbal" ||
+    template === "discobolus-a6" ||
+    template === "kouros-s5" ||
+    template === "laocoon-b8" ||
+    template === "apollo-g2"
+  ) {
     return "arm";
   }
-  if (template === "diff-drive" || template === "canonical-mock-rover") {
+  if (
+    template === "diff-drive" ||
+    template === "canonical-mock-rover" ||
+    template === "nike-r2"
+  ) {
     return "mobile";
   }
   return "other";
@@ -35,12 +53,20 @@ export function classifyProjectCategory(template: string | null | undefined): Pr
 export function extractProjectSummary(project: StoredStudioProject): {
   readonly valid: boolean;
   readonly physicsEngine: PhysicsEngine;
+  readonly engineLabel: string;
   readonly componentCount: number;
+  readonly frameCount: number;
+  readonly designRef: string | null;
   readonly templateLabel: string;
 } {
   const parsed = validateRobotConfigYaml(project.robotYaml);
   const template = project.manifest.project.template ?? "custom";
   const templateLabels: Record<string, string> = {
+    "discobolus-a6": "6-DOF Arm",
+    "kouros-s5": "5-DOF Arm",
+    "laocoon-b8": "2×4-DOF Bimanual",
+    "nike-r2": "Diff-Drive AMR",
+    "apollo-g2": "2-Axis Gimbal",
     "6-dof-arm": "6-DOF",
     "4-dof-arm": "4-DOF",
     "diff-drive": "Diff-Drive",
@@ -50,11 +76,134 @@ export function extractProjectSummary(project: StoredStudioProject): {
     "blank-robot": "Blank",
     blank: "Blank",
   };
+  const physicsEngine: PhysicsEngine = parsed.ok ? parsed.config.physics_engine : "kinematic";
+  const engineLabel =
+    physicsEngine === "mujoco" || physicsEngine === "pybullet" ? "HIYELX Forge" : "HIYELX Pulse";
+  const frameCount = parsed.ok
+    ? parsed.config.components.filter((c) => c.frame !== undefined).length
+    : 0;
   return {
     valid: parsed.ok,
-    physicsEngine: parsed.ok ? parsed.config.physics_engine : "kinematic",
+    physicsEngine,
+    engineLabel,
     componentCount: parsed.ok ? parsed.config.components.length : 0,
+    frameCount,
+    designRef: parsed.ok ? (parsed.config.robot.design_ref ?? null) : null,
     templateLabel: templateLabels[template] ?? "Custom",
+  };
+}
+
+export function buildProjectSnapshotFromRobotTemplate(options: {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly templateSlug: string;
+  readonly template: RobotTemplateSpec;
+  readonly physicsEngine?: PhysicsEngine;
+  readonly updatedAt: string;
+}): StoredStudioProject {
+  const { projectId, projectName, templateSlug, template } = options;
+  const manifest = projectManifestSchema.parse({
+    schema_version: "1",
+    project: {
+      id: projectId,
+      name: projectName,
+      version: "1.0.0",
+      description: template.summary,
+      template: templateSlug,
+    },
+    workspace: {
+      robot_config: "robot/robot.yaml",
+      graph_file: "robot/connections/graph.yaml",
+      layout_file: "robot/connections/layout.yaml",
+      default_profile: "sim",
+    },
+    profiles: {
+      sim: {
+        description: "Deterministic local simulation profile",
+        overrides: "configs/sim.yaml",
+      },
+      dev: {
+        description: "Local developer profile",
+        overrides: "configs/dev.yaml",
+      },
+    },
+    runtime: {
+      min_version: "1.0.0",
+      robot_schema_version: "2",
+    },
+  });
+
+  const robotDoc = {
+    schema_version: "2",
+    backend: "sim",
+    physics_engine: options.physicsEngine ?? "kinematic",
+    robot: {
+      id: projectId,
+      name: projectName,
+      version: "1.0.0",
+      ...(template.designRef ? { design_ref: template.designRef } : {}),
+    },
+    runtime: {
+      tick_rate_hz: 50.0,
+      log_level: "INFO",
+      history_retention_days: 7,
+    },
+    components: template.components.map((c) => ({
+      id: c.suggestedId,
+      category: c.category,
+      model: c.model,
+      ...(c.dependsOn.length > 0 ? { depends_on: [...c.dependsOn] } : {}),
+      ...(c.bindTo ? { bind_to: { ...c.bindTo } } : {}),
+      settings: { ...c.settings },
+    })),
+  };
+
+  const robotYaml = `# ${projectName} — HIYELX Curated Robot Configuration\n${stringifyYaml(robotDoc)}`;
+
+  const nodes = template.components.map((c) => ({
+    id: c.suggestedId,
+    kind: c.category === "actuator" ? "actuator" : "sensor",
+    label: c.suggestedId.replace(/_/g, " "),
+    component_id: c.suggestedId,
+    category: c.category,
+    model: c.model,
+  }));
+
+  const edges: Array<{
+    readonly id: string;
+    readonly source: string;
+    readonly target: string;
+    readonly kind: "dependency";
+  }> = [];
+  for (const c of template.components) {
+    for (const dep of c.dependsOn) {
+      edges.push({
+        id: `dep-${dep}-${c.suggestedId}`,
+        source: dep,
+        target: c.suggestedId,
+        kind: "dependency",
+      });
+    }
+  }
+
+  const positions: Record<string, { readonly x: number; readonly y: number }> = {};
+  template.components.forEach((c, idx) => {
+    positions[c.suggestedId] = {
+      x: 80 + (idx % 4) * 230,
+      y: 110 + Math.floor(idx / 4) * 155,
+    };
+  });
+
+  return {
+    id: projectId,
+    manifest,
+    robotYaml,
+    graphYaml: stringifyYaml({ schema_version: "1", nodes, edges }),
+    layout: {
+      schema_version: "1",
+      positions,
+    },
+    updatedAt: options.updatedAt,
   };
 }
 
@@ -62,64 +211,66 @@ export function createDefaultProjectLibrary(): readonly StoredStudioProject[] {
   const now = new Date();
   const minsAgo = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
 
-  const arm6 = createV1ProjectSnapshot({
-    projectId: "assembly-arm-6dof",
-    projectName: "Assembly Arm 6-DOF",
-    template: "6-dof-arm",
-    physicsEngine: "kinematic",
-  });
-  const arm4 = createV1ProjectSnapshot({
-    projectId: "lab-manipulator-4dof",
-    projectName: "Lab Manipulator 4-DOF",
-    template: "4-dof-arm",
-    physicsEngine: "kinematic",
-  });
-  const rover = createStarterProjectSnapshot(
-    "canonical-mock-rover",
-    "hiyelx-rover-01",
-    "HIYELX Canonical Rover",
-  );
-  const gimbal = createV1ProjectSnapshot({
-    projectId: "optical-gimbal-2axis",
-    projectName: "Optical Gimbal 2-Axis",
-    template: "gimbal",
-    physicsEngine: "kinematic",
-  });
-
-  return [
+  const specs: readonly {
+    readonly projectId: string;
+    readonly projectName: string;
+    readonly templateId: string;
+    readonly templateSlug: string;
+    readonly ageMins: number;
+  }[] = [
     {
-      id: arm6.manifest.project.id,
-      manifest: arm6.manifest,
-      robotYaml: arm6.robotYaml,
-      graphYaml: arm6.graphYaml,
-      layout: arm6.layout,
-      updatedAt: minsAgo(2),
+      projectId: "hiyelx-discobolus-a6",
+      projectName: "HIYELX Discobolus A6",
+      templateId: "tpl-hiyelx-discobolus-a6",
+      templateSlug: "discobolus-a6",
+      ageMins: 2,
     },
     {
-      id: arm4.manifest.project.id,
-      manifest: arm4.manifest,
-      robotYaml: arm4.robotYaml,
-      graphYaml: arm4.graphYaml,
-      layout: arm4.layout,
-      updatedAt: minsAgo(60),
+      projectId: "hiyelx-kouros-s5",
+      projectName: "HIYELX Kouros S5",
+      templateId: "tpl-hiyelx-kouros-s5",
+      templateSlug: "kouros-s5",
+      ageMins: 45,
     },
     {
-      id: rover.manifest.project.id,
-      manifest: rover.manifest,
-      robotYaml: rover.robotYaml,
-      graphYaml: rover.graphYaml,
-      layout: rover.layout,
-      updatedAt: minsAgo(360),
+      projectId: "hiyelx-laocoon-b8",
+      projectName: "HIYELX Laocoon B8",
+      templateId: "tpl-hiyelx-laocoon-b8",
+      templateSlug: "laocoon-b8",
+      ageMins: 120,
     },
     {
-      id: gimbal.manifest.project.id,
-      manifest: gimbal.manifest,
-      robotYaml: gimbal.robotYaml,
-      graphYaml: gimbal.graphYaml,
-      layout: gimbal.layout,
-      updatedAt: minsAgo(1440),
+      projectId: "hiyelx-nike-r2",
+      projectName: "HIYELX Nike R2",
+      templateId: "tpl-hiyelx-nike-r2",
+      templateSlug: "nike-r2",
+      ageMins: 240,
+    },
+    {
+      projectId: "hiyelx-apollo-g2",
+      projectName: "HIYELX Apollo G2",
+      templateId: "tpl-hiyelx-apollo-g2",
+      templateSlug: "apollo-g2",
+      ageMins: 720,
     },
   ];
+
+  const projects: StoredStudioProject[] = [];
+  for (const s of specs) {
+    const tpl = findRobotTemplate(s.templateId);
+    if (!tpl) continue;
+    projects.push(
+      buildProjectSnapshotFromRobotTemplate({
+        projectId: s.projectId,
+        projectName: s.projectName,
+        templateSlug: s.templateSlug,
+        template: tpl,
+        physicsEngine: "kinematic",
+        updatedAt: minsAgo(s.ageMins),
+      }),
+    );
+  }
+  return projects;
 }
 
 export function loadProjectLibrary(): readonly StoredStudioProject[] {

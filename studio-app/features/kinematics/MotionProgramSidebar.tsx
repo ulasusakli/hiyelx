@@ -13,12 +13,12 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  SAMPLE_MOTION_ROUTES,
+  getRecommendedRoutinesForArchetype,
   type MotionTaskStep,
   type NamedPosePreset,
-  type SampleMotionRouteId,
+  type RobotArchetype,
 } from "@hiyelx/kinematics-engine";
-import type { SharedSimulationScene } from "../simulation/sceneTypes.ts";
+import { getSceneZones, type SharedSimulationScene } from "../simulation/sceneTypes.ts";
 
 export type MotionSelection =
   | { readonly kind: "step"; readonly id: string }
@@ -30,6 +30,9 @@ interface CommandBadgeSpec {
 }
 
 export function getMotionCommandBadge(step: MotionTaskStep): CommandBadgeSpec {
+  if (step.basePose2D) {
+    return { label: "Nav2D", toneClass: "border-cyan-200 bg-cyan-50 text-cyan-800" };
+  }
   if (step.action === "grasp") {
     return { label: "Grip", toneClass: "border-amber-200 bg-amber-50 text-amber-800" };
   }
@@ -46,11 +49,12 @@ export function getMotionCommandBadge(step: MotionTaskStep): CommandBadgeSpec {
 }
 
 interface MotionProgramSidebarProps {
+  readonly archetype: RobotArchetype;
   readonly steps: readonly MotionTaskStep[];
   readonly selection: MotionSelection;
   readonly scene: SharedSimulationScene;
   readonly activeObjectId: string;
-  readonly activeSampleRouteId: SampleMotionRouteId | null;
+  readonly activeRoutineId: string | null;
   readonly namedPoses: readonly NamedPosePreset[];
   readonly onApplyNamedPose: (preset: NamedPosePreset) => void;
   readonly onSelectStep: (step: MotionTaskStep) => void;
@@ -60,20 +64,19 @@ interface MotionProgramSidebarProps {
   readonly onMoveStepOrder: (index: number, delta: -1 | 1) => void;
   readonly onDeleteStep: (stepId: string) => void;
   readonly onResetProgram: () => void;
-  readonly onAutoPickAndPlace: () => void;
-  readonly onApplySampleRoute: (routeId: SampleMotionRouteId) => void;
+  readonly onRunSmartRoutine: (routineId: string) => void;
   readonly onChangeActiveObjectId: (objectId: string) => void;
-  readonly onAddObstacle: () => void;
-  readonly onRemoveObstacle: (obstacleId: string) => void;
+  readonly onOpenSceneTab: () => void;
   readonly onOpenBuilderEnvironment?: () => void;
 }
 
 export function MotionProgramSidebar({
+  archetype,
   steps,
   selection,
   scene,
   activeObjectId,
-  activeSampleRouteId,
+  activeRoutineId,
   namedPoses,
   onApplyNamedPose,
   onSelectStep,
@@ -83,21 +86,22 @@ export function MotionProgramSidebar({
   onMoveStepOrder,
   onDeleteStep,
   onResetProgram,
-  onAutoPickAndPlace,
-  onApplySampleRoute,
+  onRunSmartRoutine,
   onChangeActiveObjectId,
-  onAddObstacle,
-  onRemoveObstacle,
+  onOpenSceneTab,
   onOpenBuilderEnvironment,
 }: MotionProgramSidebarProps) {
-  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [routinesOpen, setRoutinesOpen] = useState(false);
+  const routines = getRecommendedRoutinesForArchetype(archetype);
+  const primaryRoutine = routines[0]!;
+  const zones = getSceneZones(scene);
 
   return (
     <aside
       aria-label="Motion Program Tree"
       className="flex w-[264px] shrink-0 flex-col overflow-hidden border-r border-slate-200/80 bg-white"
     >
-      {/* Top Program Header + Templates Menu */}
+      {/* Top Program Header + Archetype-Aware Routines Menu */}
       <div className="relative flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5">
         <div className="flex items-center gap-1.5">
           <ListOrdered className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
@@ -107,80 +111,58 @@ export function MotionProgramSidebar({
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-expanded={templatesOpen}
-            aria-label="Motion templates"
-            onClick={() => setTemplatesOpen((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition ${
-              templatesOpen
-                ? "border-blue-500 bg-blue-50 text-blue-700"
-                : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/50"
-            }`}
-          >
-            <Sparkles className="h-3 w-3 text-blue-600" aria-hidden="true" />
-            Templates
-            <ChevronDown className="h-3 w-3 text-slate-400" aria-hidden="true" />
-          </button>
-        </div>
+        <button
+          type="button"
+          aria-expanded={routinesOpen}
+          aria-label="Smart routines"
+          onClick={() => setRoutinesOpen((v) => !v)}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition ${
+            routinesOpen
+              ? "border-blue-500 bg-blue-50 text-blue-700"
+              : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/50"
+          }`}
+        >
+          <Sparkles className="h-3 w-3 text-blue-600" aria-hidden="true" />
+          Routines
+          <ChevronDown className="h-3 w-3 text-slate-400" aria-hidden="true" />
+        </button>
 
-        {/* Clean Templates Popover */}
-        {templatesOpen && (
+        {routinesOpen && (
           <div
-            aria-label="Sample Motion Routes"
+            aria-label="Archetype smart routines"
             className="absolute top-full right-2 left-2 z-30 mt-1 space-y-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-xl"
           >
             <div className="flex items-center justify-between px-1">
               <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-                Quick Templates
+                Environment-Adaptive Routines
               </span>
               <span className="font-mono text-[9px] text-slate-400">50 Hz</span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                onAutoPickAndPlace();
-                setTemplatesOpen(false);
-              }}
-              className="flex w-full items-center justify-between rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-left transition hover:bg-blue-600 hover:text-white"
-            >
-              <div>
-                <span className="block text-[11px] font-semibold">Auto Pick &amp; Place</span>
-                <span className="block font-mono text-[9px] opacity-75">
-                  7-step grasp &amp; release cycle
-                </span>
-              </div>
-              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            </button>
-
-            <div className="h-px bg-slate-100" />
-
             <div className="space-y-1">
-              {SAMPLE_MOTION_ROUTES.map((route) => {
-                const active = activeSampleRouteId === route.id;
+              {routines.map((rt) => {
+                const active = activeRoutineId === rt.id;
                 return (
                   <button
-                    key={route.id}
+                    key={rt.id}
                     type="button"
                     aria-pressed={active}
                     onClick={() => {
-                      onApplySampleRoute(route.id);
-                      setTemplatesOpen(false);
+                      onRunSmartRoutine(rt.id);
+                      setRoutinesOpen(false);
                     }}
                     className={`flex w-full flex-col rounded-lg border px-2.5 py-1.5 text-left transition ${
                       active
                         ? "border-blue-600 bg-blue-600 text-white"
-                        : "border-slate-200/80 bg-slate-50/70 text-slate-700 hover:border-blue-300 hover:bg-blue-50/50"
+                        : "border-slate-200/80 bg-slate-50/70 text-slate-800 hover:border-blue-300 hover:bg-blue-50/50"
                     }`}
                   >
-                    <span className="truncate text-[10.5px] font-semibold">{route.name}</span>
+                    <span className="text-[10.5px] font-semibold">{rt.label}</span>
                     <span
-                      className={`truncate font-mono text-[9px] ${
-                        active ? "text-blue-100" : "text-slate-400"
+                      className={`text-[9.5px] leading-snug ${
+                        active ? "text-blue-100" : "text-slate-500"
                       }`}
                     >
-                      {route.badge}
+                      {rt.description}
                     </span>
                   </button>
                 );
@@ -190,7 +172,7 @@ export function MotionProgramSidebar({
         )}
       </div>
 
-      {/* Scrollable Program Sequence & Safety Zones */}
+      {/* Scrollable Program Sequence & Scene Context */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2.5">
         {/* Step Sequence List */}
         <div className="space-y-1.5">
@@ -200,11 +182,11 @@ export function MotionProgramSidebar({
             </span>
             <button
               type="button"
-              onClick={onAutoPickAndPlace}
+              onClick={() => onRunSmartRoutine(primaryRoutine.id)}
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-blue-600 transition hover:bg-blue-50"
             >
               <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
-              Auto Pick &amp; Place
+              {primaryRoutine.label}
             </button>
           </div>
 
@@ -229,19 +211,15 @@ export function MotionProgramSidebar({
                     >
                       <span
                         className={`grid h-5 w-5 shrink-0 place-items-center rounded-md font-mono text-[9.5px] font-bold ${
-                          isSelected
-                            ? "bg-blue-600 text-white"
-                            : "bg-slate-900 text-white"
+                          isSelected ? "bg-blue-600 text-white" : "bg-slate-900 text-white"
                         }`}
                       >
                         {idx + 1}
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1">
-                          <span className="truncate text-[11px] font-semibold text-slate-900">
-                            {step.name}
-                          </span>
-                        </div>
+                        <span className="block truncate text-[11px] font-semibold text-slate-900">
+                          {step.name}
+                        </span>
                         <div className="mt-0.5 flex items-center gap-1 font-mono text-[9px] text-slate-400">
                           <span
                             className={`rounded border px-1 py-0 font-semibold ${badge.toneClass}`}
@@ -249,24 +227,20 @@ export function MotionProgramSidebar({
                             {badge.label}
                           </span>
                           <span>{Math.round(step.speedScale * 100)}%</span>
-                          {step.blendRadiusM > 0 && (
-                            <span>· r{Math.round(step.blendRadiusM * 1000)}mm</span>
-                          )}
                           {step.dwellS > 0 && <span>· {step.dwellS.toFixed(2)}s</span>}
                         </div>
                       </div>
                     </button>
 
                     <div className="flex shrink-0 items-center gap-0.5">
-                      {idx < steps.length - 1 && (
+                      {idx < steps.length - 1 && archetype !== "amr_diff" && (
                         <button
                           type="button"
                           title="Insert intermediate via-point"
                           onClick={() => onInsertViaAfter(idx)}
                           className="inline-flex items-center gap-0.5 rounded-md border border-blue-200 bg-blue-50 px-1 py-0.5 font-mono text-[9px] font-semibold text-blue-700 hover:bg-blue-100"
                         >
-                          <GitCommitHorizontal className="h-2.5 w-2.5" aria-hidden="true" />
-                          + Via
+                          <GitCommitHorizontal className="h-2.5 w-2.5" aria-hidden="true" />+ Via
                         </button>
                       )}
                       <button
@@ -325,111 +299,102 @@ export function MotionProgramSidebar({
           </div>
         </div>
 
-        {/* Named Poses Quick Recall */}
-        <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
-          <span className="block px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-            Named Poses
-          </span>
-          <div aria-label="Named pose presets" className="grid grid-cols-2 gap-1">
-            {namedPoses.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => onApplyNamedPose(preset)}
-                className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-2 py-1 text-left text-[10.5px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"
-              >
-                {preset.label}
-              </button>
-            ))}
+        {/* Named Poses Quick Recall (Arms / Bimanual / Gimbal) */}
+        {archetype !== "amr_diff" && namedPoses.length > 0 && (
+          <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
+            <span className="block px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              Named Poses
+            </span>
+            <div aria-label="Named pose presets" className="grid grid-cols-2 gap-1">
+              {namedPoses.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onApplyNamedPose(preset)}
+                  className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-2 py-1 text-left text-[10.5px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Target & Safety Zones Section */}
+        {/* Active Target & Obstacles Quick Reference */}
         <div className="space-y-2 border-t border-slate-100 pt-3">
           <div className="flex items-center justify-between px-1">
             <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
               <ShieldAlert className="h-3 w-3 text-rose-500" aria-hidden="true" />
-              Targets &amp; Safety Zones
+              Scene Targets
             </span>
             <button
               type="button"
-              onClick={onAddObstacle}
-              className="rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 transition hover:bg-rose-100"
+              onClick={onOpenSceneTab}
+              className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 transition hover:border-blue-300 hover:bg-blue-50"
             >
-              + Obstacle
+              Edit Scene
             </button>
           </div>
 
-          <div className="space-y-1 px-0.5">
-            <label
-              htmlFor="motion-target-part"
-              className="block text-[10px] font-medium text-slate-500"
-            >
-              Grasp Target Object
-            </label>
-            <select
-              id="motion-target-part"
-              aria-label="Active workspace object"
-              value={activeObjectId}
-              onChange={(e) => onChangeActiveObjectId(e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800 outline-none focus:border-blue-500"
-            >
-              {scene.workpieces.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name} ({o.massKg} kg)
-                </option>
-              ))}
-            </select>
-          </div>
+          {archetype !== "amr_diff" && scene.workpieces.length > 0 && (
+            <div className="space-y-1 px-0.5">
+              <label
+                htmlFor="motion-target-part"
+                className="block text-[10px] font-medium text-slate-500"
+              >
+                {archetype === "gimbal" ? "Primary Track Target" : "Active Target Object"}
+              </label>
+              <select
+                id="motion-target-part"
+                aria-label="Active workspace object"
+                value={activeObjectId}
+                onChange={(e) => onChangeActiveObjectId(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800 outline-none focus:border-blue-500"
+              >
+                {scene.workpieces.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name} ({o.shape})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
-          {scene.obstacles.length > 0 ? (
+          {scene.obstacles.length > 0 && (
             <ul aria-label="Safety obstacles" className="space-y-1">
               {scene.obstacles.map((obs) => {
                 const isObsSel = selection.kind === "obstacle" && selection.id === obs.id;
                 return (
-                  <li
-                    key={obs.id}
-                    className={`flex items-center justify-between rounded-lg border px-2 py-1 font-mono text-[10px] transition ${
-                      isObsSel
-                        ? "border-rose-400 bg-rose-50 text-rose-900"
-                        : "border-rose-200/80 bg-rose-50/40 text-rose-800 hover:border-rose-300"
-                    }`}
-                  >
+                  <li key={obs.id}>
                     <button
                       type="button"
                       onClick={() => onSelectObstacle(obs.id)}
-                      className="min-w-0 flex-1 truncate text-left"
+                      className={`flex w-full items-center justify-between rounded-lg border px-2 py-1 font-mono text-[10px] transition ${
+                        isObsSel
+                          ? "border-rose-400 bg-rose-50 text-rose-900"
+                          : "border-rose-200/80 bg-rose-50/40 text-rose-800 hover:border-rose-300"
+                      }`}
                     >
-                      {obs.label} ({obs.x.toFixed(2)}, {obs.y.toFixed(2)}, {obs.z.toFixed(2)})
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${obs.label}`}
-                      onClick={() => onRemoveObstacle(obs.id)}
-                      className="ml-1 shrink-0 text-rose-500 hover:text-rose-800"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      <span className="truncate">{obs.label}</span>
+                      <span className="ml-1 shrink-0 text-[9px] opacity-75 uppercase">
+                        {obs.shape ?? "sphere"}
+                      </span>
                     </button>
                   </li>
                 );
               })}
             </ul>
-          ) : (
-            <p className="rounded-lg border border-dashed border-slate-200 px-2.5 py-2 text-[10px] text-slate-400">
-              No keep-out obstacles in planner. Click <strong>+ Obstacle</strong> to add one.
-            </p>
           )}
         </div>
       </div>
 
-      {/* Compact Single-Source-of-Truth Working Cell Footer */}
+      {/* Compact Single-Source Working Environment Footer */}
       <div
         aria-label="Motion working cell summary"
         className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3 py-2"
       >
         <span className="truncate font-mono text-[9.5px] text-slate-500">
-          {scene.conveyors.length} conv · {scene.workpieces.length} obj · {scene.obstacles.length}{" "}
-          obs
+          {zones.length}z · {scene.workpieces.length}p · {scene.obstacles.length}o
         </span>
         {onOpenBuilderEnvironment && (
           <button
@@ -437,7 +402,7 @@ export function MotionProgramSidebar({
             onClick={onOpenBuilderEnvironment}
             className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
           >
-            Edit Cell in Builder
+            Builder Cell
             <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
           </button>
         )}

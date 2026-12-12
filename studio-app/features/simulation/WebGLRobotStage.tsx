@@ -7,13 +7,17 @@ import {
   solveFk,
   type JointPositions,
   type KinematicChainSpec,
+  type MachineFrameTreeResult,
+  type Mat3,
   type MotionTaskStep,
   type PlannedTrajectory,
+  type Pose2D,
 } from "@hiyelx/kinematics-engine";
 import type {
   EvaluatedConveyorState,
   EvaluatedWorkpieceState,
   SimObstacleSpec,
+  SimZoneSpec,
 } from "./sceneTypes.ts";
 import {
   disposeCadMeshChildren,
@@ -35,11 +39,22 @@ export interface StageContactVector {
   readonly normalForceN: number;
 }
 
+export interface CompanionLimbStageInput {
+  readonly groupId: string;
+  readonly chain: KinematicChainSpec;
+  readonly joints: JointPositions;
+  readonly gripperApertureM?: number;
+}
+
 export interface WebGLRobotStageProps {
   readonly ariaLabel: string;
   readonly chain: KinematicChainSpec;
   readonly maxReachM: number;
   readonly activeJoints: JointPositions;
+  /** Companion limbs rendered simultaneously on multi-limb / bimanual robots (e.g. HIYELX Laocoon B8). */
+  readonly companionLimbs?: readonly CompanionLimbStageInput[];
+  /** Planar 2D mobile base pose for differential-drive AMR robots (e.g. HIYELX Nike R2). */
+  readonly basePose2D?: Pose2D | null;
   readonly ghostJoints?: JointPositions | null;
   readonly showGhost?: boolean;
   readonly gripperApertureM: number;
@@ -55,6 +70,7 @@ export interface WebGLRobotStageProps {
   readonly conveyors?: readonly EvaluatedConveyorState[];
   readonly workpieces?: readonly EvaluatedWorkpieceState[];
   readonly obstacles?: readonly SimObstacleSpec[];
+  readonly zones?: readonly SimZoneSpec[];
   readonly dropZone?: readonly [number, number, number];
   readonly planned?: PlannedTrajectory | null;
   readonly steps?: readonly MotionTaskStep[];
@@ -71,8 +87,36 @@ export interface WebGLRobotStageProps {
   readonly linkVisualMeshes?: Readonly<Record<string, LinkVisualMeshOverride>>;
   /** Optional named RobotDesign mount frames (e.g. `wrist_camera_mount`, `tool0`). */
   readonly mountFrames?: readonly StageMountFrameSpec[];
+  /** Live resolved World -> Parent -> Child Frame Tree for modular components & geometries. */
+  readonly frameTree?: MachineFrameTreeResult | null;
+  /** Optional component IDs toggled hidden from the World Frame Tree overlay. */
+  readonly hiddenFrameIds?: ReadonlySet<string>;
+  /** Optional component ID highlighted from the World Frame Tree overlay. */
+  readonly selectedFrameId?: string | null;
   /** Capability-authenticated mesh fetcher for `/api/v1/library/mesh/...` URLs. */
   readonly fetchMeshBuffer?: (meshPath: string) => Promise<ArrayBuffer>;
+}
+
+function mat3ToThreeQuaternion(r: Mat3): THREE.Quaternion {
+  const m = new THREE.Matrix4().set(
+    r[0][0],
+    r[0][1],
+    r[0][2],
+    0,
+    r[1][0],
+    r[1][1],
+    r[1][2],
+    0,
+    r[2][0],
+    r[2][1],
+    r[2][2],
+    0,
+    0,
+    0,
+    0,
+    1,
+  );
+  return new THREE.Quaternion().setFromRotationMatrix(m);
 }
 
 /** Converts Z-up robotics coordinates [x, y, z] to Y-up Three.js world coordinates. */
@@ -188,6 +232,7 @@ interface JointRigNode {
 interface BuiltRobotRig {
   readonly signature: string;
   readonly baseLink: string;
+  readonly archetype: "arm" | "bimanual" | "amr_diff" | "gimbal";
   readonly root: THREE.Group;
   readonly baseMeshHost: THREE.Group;
   readonly baseMountHost: THREE.Group;
@@ -214,16 +259,270 @@ interface RobotMaterialPalette {
   readonly statusLedGreen: THREE.MeshBasicMaterial;
 }
 
+function resolveRigArchetype(chain: KinematicChainSpec): "arm" | "bimanual" | "amr_diff" | "gimbal" {
+  if (chain.archetype) return chain.archetype;
+  if (chain.mobileBase) return "amr_diff";
+  const firstY = Math.abs(chain.joints[0]?.originXyz[1] ?? 0);
+  if (firstY >= 0.08 || chain.baseLink === "torso_link") return "bimanual";
+  if (!chain.gripper && chain.joints.length === 2) return "gimbal";
+  return "arm";
+}
+
+function buildDiffDriveRoverRig(
+  chain: KinematicChainSpec,
+  mats: RobotMaterialPalette,
+): BuiltRobotRig {
+  const root = new THREE.Group();
+  root.name = `hiyelx-amr-rig-${chain.id}`;
+
+  const baseMeshHost = new THREE.Group();
+  baseMeshHost.name = `custom_mesh_${chain.baseLink}`;
+  root.add(baseMeshHost);
+
+  const baseMountHost = new THREE.Group();
+  baseMountHost.name = `mounts_${chain.baseLink}`;
+  root.add(baseMountHost);
+
+  const accentMeshes: THREE.Mesh[] = [];
+  const shellMeshes: THREE.Mesh[] = [];
+  const jointNodes: JointRigNode[] = [];
+
+  const mb = chain.mobileBase;
+  const wheelR = mb?.wheelRadiusM ?? 0.055;
+  const trackW = mb?.trackWidthM ?? 0.29;
+  const bodyL = mb?.chassisLengthM ?? 0.34;
+  const bodyW = mb?.chassisWidthM ?? 0.24;
+  const bodyH = 0.08;
+  const groundZ = 0.032;
+
+  // Lower dark-graphite bumper chassis
+  const lowerDeck = new THREE.Mesh(
+    new RoundedBoxGeometry(bodyL, bodyW, bodyH * 0.55, 4, 0.012),
+    mats.darkGraphite,
+  );
+  lowerDeck.position.set(0, 0, groundZ + bodyH * 0.28);
+  lowerDeck.castShadow = true;
+  lowerDeck.receiveShadow = true;
+  root.add(lowerDeck);
+
+  // Sculpted HIYELX ceramic-white top aerodynamic shell
+  const upperDeck = new THREE.Mesh(
+    new RoundedBoxGeometry(bodyL * 0.94, bodyW * 0.94, bodyH * 0.58, 4, 0.014),
+    mats.ceramicShell,
+  );
+  upperDeck.position.set(0, 0, groundZ + bodyH * 0.72);
+  upperDeck.castShadow = true;
+  upperDeck.receiveShadow = true;
+  root.add(upperDeck);
+  shellMeshes.push(upperDeck);
+
+  // Forward direction cobalt chevron accent bar (+X nose)
+  const noseBar = new THREE.Mesh(
+    new RoundedBoxGeometry(0.016, bodyW * 0.62, 0.012, 2, 0.003),
+    mats.accentCobalt,
+  );
+  noseBar.position.set(bodyL * 0.48, 0, groundZ + bodyH * 0.74);
+  root.add(noseBar);
+  accentMeshes.push(noseBar);
+
+  // Rear omni caster wheel touching z = 0
+  const casterYoke = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.016, 0.016, 0.022, 16),
+    mats.brushedTitanium,
+  );
+  casterYoke.rotation.x = Math.PI / 2;
+  casterYoke.position.set(-bodyL * 0.36, 0, 0.03);
+  root.add(casterYoke);
+
+  const casterBall = new THREE.Mesh(
+    new THREE.SphereGeometry(0.022, 18, 14),
+    mats.rubberPad,
+  );
+  casterBall.position.set(-bodyL * 0.36, 0, 0.022);
+  casterBall.castShadow = true;
+  root.add(casterBall);
+
+  // Top 360° LiDAR turret with cobalt beacon ring
+  const lidarZ = groundZ + bodyH;
+  const lidarBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.044, 0.026, 28),
+    mats.darkGraphite,
+  );
+  lidarBase.rotation.x = Math.PI / 2;
+  lidarBase.position.set(0.03, 0, lidarZ + 0.013);
+  lidarBase.castShadow = true;
+  root.add(lidarBase);
+
+  const lidarRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.041, 0.0038, 12, 32),
+    mats.accentCobalt,
+  );
+  lidarRing.position.set(0.03, 0, lidarZ + 0.026);
+  root.add(lidarRing);
+  accentMeshes.push(lidarRing);
+
+  const lidarCap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.036, 0.038, 0.016, 24),
+    mats.ceramicShell,
+  );
+  lidarCap.rotation.x = Math.PI / 2;
+  lidarCap.position.set(0.03, 0, lidarZ + 0.036);
+  lidarCap.castShadow = true;
+  root.add(lidarCap);
+  shellMeshes.push(lidarCap);
+
+  // Front RGB-D stereo vision bar (+X)
+  const frontCam = new THREE.Mesh(
+    new RoundedBoxGeometry(0.028, 0.088, 0.026, 3, 0.004),
+    mats.darkGraphite,
+  );
+  frontCam.position.set(bodyL * 0.44, 0, lidarZ + 0.014);
+  frontCam.castShadow = true;
+  root.add(frontCam);
+
+  for (const ly of [-0.022, 0.022] as const) {
+    const lens = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.007, 0.006, 16),
+      mats.cameraGlass,
+    );
+    lens.rotation.z = Math.PI / 2;
+    lens.position.set(bodyL * 0.44 + 0.014, ly, lidarZ + 0.014);
+    root.add(lens);
+  }
+
+  // Two motorized differential-drive traction wheels driven LIVE by wheel joint angles!
+  for (let i = 0; i < chain.joints.length; i += 1) {
+    const spec = chain.joints[i]!;
+    const ySign = spec.name.toLowerCase().includes("right") ? -1 : 1;
+    const mountGroup = new THREE.Group();
+    mountGroup.name = `mount_${spec.name}`;
+    const wx = spec.originXyz[0] || 0.02;
+    const wy = Math.abs(spec.originXyz[1]) > 0.04 ? spec.originXyz[1] : ySign * (trackW * 0.5);
+    const wz = Math.abs(spec.originXyz[2]) > 0.01 ? spec.originXyz[2] : wheelR;
+    mountGroup.position.set(wx, wy, wz);
+    root.add(mountGroup);
+
+    // Axle hub shaft connecting chassis cleanly to wheel center
+    const axle = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.011, 0.011, 0.036, 16),
+      mats.brushedTitanium,
+    );
+    axle.position.set(0, -ySign * 0.018, 0);
+    mountGroup.add(axle);
+
+    const spinGroup = new THREE.Group();
+    spinGroup.name = `spin_${spec.name}`;
+    mountGroup.add(spinGroup);
+
+    // Rubber tire drum (Three.js CylinderGeometry aligns along Y, which IS the rover wheel axis!)
+    const tire = new THREE.Mesh(
+      new THREE.CylinderGeometry(wheelR, wheelR, 0.036, 32),
+      mats.rubberPad,
+    );
+    tire.castShadow = true;
+    tire.receiveShadow = true;
+    spinGroup.add(tire);
+
+    // Machined titanium wheel rim
+    const rim = new THREE.Mesh(
+      new THREE.CylinderGeometry(wheelR * 0.62, wheelR * 0.62, 0.039, 24),
+      mats.brushedTitanium,
+    );
+    spinGroup.add(rim);
+
+    // Rotating cobalt spoke bar so wheel rotation is unmistakable in 3D!
+    const spoke = new THREE.Mesh(
+      new THREE.BoxGeometry(wheelR * 1.12, 0.042, 0.008),
+      mats.accentCobalt,
+    );
+    spinGroup.add(spoke);
+    accentMeshes.push(spoke);
+
+    const customMeshHost = new THREE.Group();
+    customMeshHost.name = `custom_mesh_${spec.childLink}`;
+    spinGroup.add(customMeshHost);
+
+    const mountHost = new THREE.Group();
+    mountHost.name = `mounts_${spec.childLink}`;
+    spinGroup.add(mountHost);
+
+    const tfGroup = buildFrameTriad(0.052, 0.0017);
+    tfGroup.visible = false;
+    spinGroup.add(tfGroup);
+
+    jointNodes.push({
+      name: spec.name,
+      childLink: spec.childLink,
+      spinGroup,
+      axisUnit: new THREE.Vector3(0, 1, 0),
+      accentMeshes: [spoke],
+      shellMeshes: [],
+      tfGroup,
+      parametricLinkGroup: null,
+      customMeshHost,
+      mountHost,
+    });
+  }
+
+  const toolOffset = chain.toolOffsetXyz ?? ([0.16, 0, 0.14] as const);
+  const toolGroup = new THREE.Group();
+  toolGroup.name = "tool0_frame";
+  toolGroup.position.set(toolOffset[0], toolOffset[1], toolOffset[2]);
+  root.add(toolGroup);
+
+  const toolMeshHost = new THREE.Group();
+  toolMeshHost.name = "custom_mesh_tool0";
+  toolGroup.add(toolMeshHost);
+
+  const toolMountHost = new THREE.Group();
+  toolMountHost.name = "mounts_tool0";
+  toolGroup.add(toolMountHost);
+
+  const toolTfGroup = buildFrameTriad(0.072, 0.0021);
+  toolTfGroup.visible = false;
+  toolGroup.add(toolTfGroup);
+
+  return {
+    signature: JSON.stringify({
+      id: chain.id,
+      archetype: "amr_diff",
+      joints: chain.joints.map((j) => [j.name, j.originXyz, j.axisXyz]),
+    }),
+    baseLink: chain.baseLink,
+    archetype: "amr_diff",
+    root,
+    baseMeshHost,
+    baseMountHost,
+    toolGroup,
+    toolMeshHost,
+    toolMountHost,
+    joints: jointNodes,
+    toolTfGroup,
+    jawLeft: null,
+    jawRight: null,
+    accentMeshes,
+    shellMeshes,
+  };
+}
+
 /**
  * Constructs a true URDF-style SE(3) hierarchical Three.js robot assembly in native
- * Z-up robotics coordinates. Every joint rotates cleanly around its exact local axisXyz,
- * links span mathematically from joint i to joint i+1 without shearing, and the ISO-9409
- * parallel gripper / camera pod inherits full 6-DOF end-effector orientation.
+ * Z-up robotics coordinates. Dispatches cleanly by robot archetype:
+ *   - amr_diff  : HIYELX Nike R2 differential-drive wheeled rover
+ *   - bimanual  : HIYELX Laocoon B8 torso + head visor + flush dual-arm mount (zero gap)
+ *   - gimbal    : HIYELX Apollo G2 U-yoke + forward +X optical camera & FOV cone
+ *   - arm       : HIYELX Discobolus A6 / Kouros S5 / custom articulated manipulators
  */
 function buildIndustrialRobotRig(
   chain: KinematicChainSpec,
   mats: RobotMaterialPalette,
+  options?: { readonly skipBase?: boolean; readonly deferGripperToFrameTree?: boolean },
 ): BuiltRobotRig {
+  const archetype = resolveRigArchetype(chain);
+  if (archetype === "amr_diff") {
+    return buildDiffDriveRoverRig(chain, mats);
+  }
+
   const root = new THREE.Group();
   root.name = `hiyelx-rig-${chain.id}`;
 
@@ -239,69 +538,148 @@ function buildIndustrialRobotRig(
   const shellMeshes: THREE.Mesh[] = [];
   const jointNodes: JointRigNode[] = [];
   const upY = new THREE.Vector3(0, 1, 0);
-  const isOpticalGimbal = !chain.gripper && chain.joints.length === 2;
+  const isOpticalGimbal = archetype === "gimbal";
+  const isBimanual = archetype === "bimanual";
+  const skipBase = Boolean(options?.skipBase);
 
-  // 1. Machined Base Pedestal bolted to floor (z = 0 up to Joint 0 origin)
+  // 1. Machined Base Pedestal or Bimanual Torso Column bolted to floor (z = 0)
   const firstOrigin = chain.joints[0]?.originXyz ?? ([0, 0, 0.12] as const);
   const pedestalH = Math.max(0.04, firstOrigin[2]);
   const baseScale = isOpticalGimbal ? 0.72 : 1.0;
 
-  const anchorFlange = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.094 * baseScale, 0.104 * baseScale, 0.018, 36),
-    mats.darkGraphite,
-  );
-  anchorFlange.rotation.x = Math.PI / 2;
-  anchorFlange.position.z = 0.009;
-  anchorFlange.castShadow = true;
-  anchorFlange.receiveShadow = true;
-  root.add(anchorFlange);
-
-  // Stainless M8 socket-head anchor bolts around base flange
-  const boltGeo = new THREE.CylinderGeometry(0.0042 * baseScale, 0.0042 * baseScale, 0.007, 6);
-  for (let b = 0; b < 8; b += 1) {
-    const theta = (b / 8) * Math.PI * 2;
-    const bolt = new THREE.Mesh(boltGeo, mats.brushedTitanium);
-    bolt.rotation.x = Math.PI / 2;
-    bolt.position.set(
-      Math.cos(theta) * 0.082 * baseScale,
-      Math.sin(theta) * 0.082 * baseScale,
-      0.02,
-    );
-    root.add(bolt);
-  }
-
-  // Rear power / umbilical junction box (arm pedestals only)
-  if (!isOpticalGimbal) {
-    const junctionBox = new THREE.Mesh(
-      new RoundedBoxGeometry(0.046, 0.056, 0.042, 3, 0.006),
+  if (!skipBase && isBimanual) {
+    // HIYELX Laocoon B8 — Sculpted Torso Pedestal & Stereo Head Visor
+    // Exact 0 mm flush mount with shoulder_yaw origins at (0.02, ±0.12, 0.37)
+    const footPlate = new THREE.Mesh(
+      new RoundedBoxGeometry(0.24, 0.32, 0.028, 4, 0.008),
       mats.darkGraphite,
     );
-    junctionBox.position.set(-0.072, 0, 0.036);
-    junctionBox.castShadow = true;
-    root.add(junctionBox);
+    footPlate.position.set(0, 0, 0.014);
+    footPlate.castShadow = true;
+    footPlate.receiveShadow = true;
+    root.add(footPlate);
+
+    const torsoW = Math.max(0.22, Math.abs(firstOrigin[1]) * 2);
+    const torsoH = Math.max(0.34, firstOrigin[2] + 0.02);
+    const torsoColumn = new THREE.Mesh(
+      new RoundedBoxGeometry(0.14, torsoW, torsoH, 4, 0.016),
+      mats.ceramicShell,
+    );
+    torsoColumn.position.set(0, 0, 0.028 + torsoH * 0.5);
+    torsoColumn.castShadow = true;
+    torsoColumn.receiveShadow = true;
+    root.add(torsoColumn);
+    shellMeshes.push(torsoColumn);
+
+    // Front chest graphite inlay & HIYELX cobalt chevron
+    const chestPlate = new THREE.Mesh(
+      new RoundedBoxGeometry(0.014, torsoW * 0.62, torsoH * 0.56, 3, 0.004),
+      mats.darkGraphite,
+    );
+    chestPlate.position.set(0.068, 0, 0.028 + torsoH * 0.58);
+    root.add(chestPlate);
+
+    const chestStripe = new THREE.Mesh(
+      new THREE.BoxGeometry(0.006, torsoW * 0.42, 0.012),
+      mats.accentCobalt,
+    );
+    chestStripe.position.set(0.075, 0, 0.028 + torsoH * 0.76);
+    root.add(chestStripe);
+    accentMeshes.push(chestStripe);
+
+    // Flush bilateral shoulder bearing collars bridging torso wall directly to shoulder_yaw
+    for (const sSign of [-1, 1] as const) {
+      const collar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.036, 0.038, 0.024, 24),
+        mats.brushedTitanium,
+      );
+      collar.position.set(firstOrigin[0], sSign * (torsoW * 0.5), firstOrigin[2]);
+      collar.castShadow = true;
+      root.add(collar);
+    }
+
+    // Neck stalk & stereo head RGB-D perception visor
+    const headBaseZ = 0.028 + torsoH;
+    const neck = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.022, 0.026, 0.034, 20),
+      mats.brushedTitanium,
+    );
+    neck.rotation.x = Math.PI / 2;
+    neck.position.set(0.01, 0, headBaseZ + 0.017);
+    root.add(neck);
+
+    const headPod = new THREE.Mesh(
+      new RoundedBoxGeometry(0.088, 0.132, 0.056, 4, 0.012),
+      mats.darkGraphite,
+    );
+    headPod.position.set(0.025, 0, headBaseZ + 0.052);
+    headPod.castShadow = true;
+    root.add(headPod);
+
+    const visorGlass = new THREE.Mesh(
+      new RoundedBoxGeometry(0.012, 0.098, 0.024, 2, 0.004),
+      mats.cameraGlass,
+    );
+    visorGlass.position.set(0.068, 0, headBaseZ + 0.054);
+    root.add(visorGlass);
+  } else if (!skipBase) {
+    const anchorFlange = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.094 * baseScale, 0.104 * baseScale, 0.018, 36),
+      mats.darkGraphite,
+    );
+    anchorFlange.rotation.x = Math.PI / 2;
+    anchorFlange.position.z = 0.009;
+    anchorFlange.castShadow = true;
+    anchorFlange.receiveShadow = true;
+    root.add(anchorFlange);
+
+    // Stainless M8 socket-head anchor bolts around base flange
+    const boltGeo = new THREE.CylinderGeometry(0.0042 * baseScale, 0.0042 * baseScale, 0.007, 6);
+    for (let b = 0; b < 8; b += 1) {
+      const theta = (b / 8) * Math.PI * 2;
+      const bolt = new THREE.Mesh(boltGeo, mats.brushedTitanium);
+      bolt.rotation.x = Math.PI / 2;
+      bolt.position.set(
+        Math.cos(theta) * 0.082 * baseScale,
+        Math.sin(theta) * 0.082 * baseScale,
+        0.02,
+      );
+      root.add(bolt);
+    }
+
+    // Rear power / umbilical junction box (arm pedestals only)
+    if (!isOpticalGimbal) {
+      const junctionBox = new THREE.Mesh(
+        new RoundedBoxGeometry(0.046, 0.056, 0.042, 3, 0.006),
+        mats.darkGraphite,
+      );
+      junctionBox.position.set(-0.072, 0, 0.036);
+      junctionBox.castShadow = true;
+      root.add(junctionBox);
+    }
+
+    // Ceramic-white pedestal riser column
+    const riserH = Math.max(0.025, pedestalH - 0.022);
+    const baseRiser = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.056 * baseScale, 0.068 * baseScale, riserH, 32),
+      mats.ceramicShell,
+    );
+    baseRiser.rotation.x = Math.PI / 2;
+    baseRiser.position.z = 0.018 + riserH * 0.5;
+    baseRiser.castShadow = true;
+    baseRiser.receiveShadow = true;
+    root.add(baseRiser);
+    shellMeshes.push(baseRiser);
+
+    // Signature HIYELX Cobalt status bezel ring on pedestal collar
+    const baseHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.058 * baseScale, 0.0036, 14, 36),
+      mats.accentCobalt,
+    );
+    baseHalo.position.z = Math.max(0.028, pedestalH - 0.012);
+    root.add(baseHalo);
+    accentMeshes.push(baseHalo);
   }
-
-  // Ceramic-white pedestal riser column
-  const riserH = Math.max(0.025, pedestalH - 0.022);
-  const baseRiser = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.056 * baseScale, 0.068 * baseScale, riserH, 32),
-    mats.ceramicShell,
-  );
-  baseRiser.rotation.x = Math.PI / 2;
-  baseRiser.position.z = 0.018 + riserH * 0.5;
-  baseRiser.castShadow = true;
-  baseRiser.receiveShadow = true;
-  root.add(baseRiser);
-  shellMeshes.push(baseRiser);
-
-  // Signature HIYELX Cobalt status bezel ring on pedestal collar
-  const baseHalo = new THREE.Mesh(
-    new THREE.TorusGeometry(0.058 * baseScale, 0.0036, 14, 36),
-    mats.accentCobalt,
-  );
-  baseHalo.position.z = Math.max(0.028, pedestalH - 0.012);
-  root.add(baseHalo);
-  accentMeshes.push(baseHalo);
 
   // 2. Recursively assemble parent -> mount(originXyz, originRpy) -> spin(axis, q) -> link -> child
   let parentGroup: THREE.Group = root;
@@ -324,7 +702,7 @@ function buildIndustrialRobotRig(
     if (axisUnit.lengthSq() < 1e-6) axisUnit.set(0, 0, 1);
 
     const alignAxisQ = new THREE.Quaternion().setFromUnitVectors(upY, axisUnit);
-    const radiusScale = Math.max(0.55, 1.0 - i * 0.095);
+    const radiusScale = Math.max(0.55, (isBimanual ? 0.74 : 1.0) - i * 0.085);
     const jr = 0.042 * radiusScale;
     const jLen = jr * 1.65;
 
@@ -412,8 +790,8 @@ function buildIndustrialRobotRig(
     let parametricLinkGroup: THREE.Group | null = null;
 
     if (isOpticalGimbal && i === 0 && spanLen > 0.01) {
-      // Dedicated CNC Aluminum U-Yoke Fork for 2-Axis Optical Gimbal (Pan -> Tilt)
-      const yokeWidth = 0.096;
+      // Dedicated CNC Aluminum U-Yoke Fork for HIYELX Apollo G2 (Pan -> Tilt)
+      const yokeWidth = 0.098;
       const yokeBase = new THREE.Mesh(
         new RoundedBoxGeometry(0.036, yokeWidth, 0.014, 3, 0.0035),
         mats.ceramicShell,
@@ -444,9 +822,9 @@ function buildIndustrialRobotRig(
         spinGroup.add(bearingBoss);
       }
     } else if (isOpticalGimbal && i === 1) {
-      // Compact Tilt Cradle Shaft inside U-Yoke
+      // Compact Tilt Cradle Shaft inside U-Yoke (camera mounts directly forward along +X)
       const cradleShaft = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.009, 0.009, 0.086, 20),
+        new THREE.CylinderGeometry(0.009, 0.009, 0.088, 20),
         mats.brushedTitanium,
       );
       cradleShaft.position.set(0, 0, 0);
@@ -564,124 +942,173 @@ function buildIndustrialRobotRig(
 
   let jawLeft: THREE.Group | null = null;
   let jawRight: THREE.Group | null = null;
+  const renderBuiltInGripper = Boolean(chain.gripper) && !options?.deferGripperToFrameTree;
 
-  if (chain.gripper) {
+  if (renderBuiltInGripper) {
     // ISO-9409 stainless tool flange (sits behind TCP so TCP z=0 is right between fingertips!)
+    const gScale = isBimanual ? 0.82 : 1.0;
     const isoFlange = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.023, 0.025, 0.012, 24),
+      new THREE.CylinderGeometry(0.023 * gScale, 0.025 * gScale, 0.012, 24),
       mats.brushedTitanium,
     );
     isoFlange.rotation.x = Math.PI / 2;
-    isoFlange.position.z = -0.056;
+    isoFlange.position.z = -0.056 * gScale;
     isoFlange.castShadow = true;
     toolGroup.add(isoFlange);
 
     const flangeRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.0235, 0.0026, 10, 24),
+      new THREE.TorusGeometry(0.0235 * gScale, 0.0024, 10, 24),
       mats.accentCobalt,
     );
-    flangeRing.position.z = -0.05;
+    flangeRing.position.z = -0.05 * gScale;
     toolGroup.add(flangeRing);
     accentMeshes.push(flangeRing);
 
     // Chamfered electric parallel gripper actuator housing
     const body = new THREE.Mesh(
-      new RoundedBoxGeometry(0.088, 0.032, 0.024, 3, 0.005),
+      new RoundedBoxGeometry(0.088 * gScale, 0.032 * gScale, 0.024 * gScale, 3, 0.005),
       mats.ceramicShell,
     );
-    body.position.z = -0.038;
+    body.position.z = -0.038 * gScale;
     body.castShadow = true;
     toolGroup.add(body);
     shellMeshes.push(body);
 
     // Linear guide rail on front face of gripper body
     const rail = new THREE.Mesh(
-      new THREE.BoxGeometry(0.082, 0.014, 0.007),
+      new THREE.BoxGeometry(0.082 * gScale, 0.014 * gScale, 0.007 * gScale),
       mats.brushedTitanium,
     );
-    rail.position.z = -0.024;
+    rail.position.z = -0.024 * gScale;
     toolGroup.add(rail);
 
     const buildFinger = (sign: -1 | 1): THREE.Group => {
       const fg = new THREE.Group();
-      // Carriage base
       const carriage = new THREE.Mesh(
-        new RoundedBoxGeometry(0.014, 0.02, 0.014, 2, 0.0025),
+        new RoundedBoxGeometry(0.014 * gScale, 0.02 * gScale, 0.014 * gScale, 2, 0.0025),
         mats.darkGraphite,
       );
-      carriage.position.set(0, 0, -0.017);
+      carriage.position.set(0, 0, -0.017 * gScale);
       carriage.castShadow = true;
       fg.add(carriage);
 
-      // Tapered aluminum finger extending forward to TCP (z = 0 -> +0.012)
       const finger = new THREE.Mesh(
-        new RoundedBoxGeometry(0.009, 0.016, 0.038, 2, 0.002),
+        new RoundedBoxGeometry(0.009 * gScale, 0.016 * gScale, 0.038 * gScale, 2, 0.002),
         mats.brushedTitanium,
       );
-      finger.position.set(0, 0, 0.002);
+      finger.position.set(0, 0, 0.002 * gScale);
       finger.castShadow = true;
       fg.add(finger);
 
-      // Inner high-friction rubber grip pad facing the workpiece
       const pad = new THREE.Mesh(
-        new THREE.BoxGeometry(0.0032, 0.015, 0.024),
+        new THREE.BoxGeometry(0.0032 * gScale, 0.015 * gScale, 0.024 * gScale),
         mats.rubberPad,
       );
-      pad.position.set(-sign * 0.0052, 0, 0.008);
+      pad.position.set(-sign * 0.0052 * gScale, 0, 0.008 * gScale);
       fg.add(pad);
 
       return fg;
     };
 
     jawLeft = buildFinger(-1);
-    jawLeft.position.x = -0.024;
+    jawLeft.position.x = -0.024 * gScale;
     toolGroup.add(jawLeft);
 
     jawRight = buildFinger(1);
-    jawRight.position.x = 0.024;
+    jawRight.position.x = 0.024 * gScale;
     toolGroup.add(jawRight);
-  } else {
-    // HIYELX Optical RGB-D Inspection Camera Pod (for 2-axis gimbals / sensor rigs)
+  } else if (isOpticalGimbal) {
+    // HIYELX Apollo G2 Forward +X Optical RGB-D Camera Pod + Translucent FOV Cone
+    const forwardX = Math.abs(toolOffset[0]) >= Math.abs(toolOffset[2]);
+    const podGroup = new THREE.Group();
+    if (forwardX) {
+      // Point local +Z of the camera barrel along +X boresight!
+      podGroup.rotation.y = Math.PI / 2;
+      podGroup.position.x = -0.032;
+    }
+    toolGroup.add(podGroup);
+
     const camBody = new THREE.Mesh(
-      new RoundedBoxGeometry(0.068, 0.044, 0.046, 3, 0.006),
+      new RoundedBoxGeometry(0.048, 0.068, 0.052, 3, 0.007),
       mats.darkGraphite,
     );
-    camBody.position.z = -0.018;
+    camBody.position.z = -0.008;
     camBody.castShadow = true;
-    toolGroup.add(camBody);
+    podGroup.add(camBody);
 
     const lensBarrel = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.016, 0.018, 0.018, 24),
+      new THREE.CylinderGeometry(0.018, 0.02, 0.024, 26),
       mats.brushedTitanium,
     );
     lensBarrel.rotation.x = Math.PI / 2;
-    lensBarrel.position.z = 0.012;
-    toolGroup.add(lensBarrel);
+    lensBarrel.position.z = 0.024;
+    podGroup.add(lensBarrel);
 
     const lensGlass = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.012, 0.012, 0.004, 24),
+      new THREE.CylinderGeometry(0.014, 0.014, 0.004, 24),
       mats.cameraGlass,
     );
     lensGlass.rotation.x = Math.PI / 2;
-    lensGlass.position.z = 0.021;
-    toolGroup.add(lensGlass);
+    lensGlass.position.z = 0.036;
+    podGroup.add(lensGlass);
 
     const camLed = new THREE.Mesh(
-      new THREE.SphereGeometry(0.0032, 10, 10),
+      new THREE.SphereGeometry(0.0034, 10, 10),
       mats.statusLedGreen,
     );
-    camLed.position.set(0.022, 0.012, 0.006);
-    toolGroup.add(camLed);
+    camLed.position.set(0.016, 0.022, 0.016);
+    podGroup.add(camLed);
+
+    // Translucent cyan optical FOV viewing cone projecting along boresight!
+    if (isOpticalGimbal) {
+      const fovConeMat = new THREE.MeshBasicMaterial({
+        color: "#0ea5e9",
+        transparent: true,
+        opacity: 0.11,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const fovCone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.44, 24, 1, true),
+        fovConeMat,
+      );
+      // ConeGeometry points apex at +Y and opens toward -Y; orient apex at lens (z=0.038) opening forward along +Z
+      fovCone.rotation.x = -Math.PI / 2;
+      fovCone.position.z = 0.038 + 0.22;
+      podGroup.add(fovCone);
+    }
+  } else {
+    // Clean bare ISO-9409 machined wrist flange when no gripper is attached (or gripper is managed via Frame Tree)
+    const bareFlange = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.027, 0.014, 28),
+      mats.brushedTitanium,
+    );
+    bareFlange.rotation.x = Math.PI / 2;
+    bareFlange.position.z = -0.007;
+    bareFlange.castShadow = true;
+    toolGroup.add(bareFlange);
+
+    const flangeRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.024, 0.0024, 10, 28),
+      mats.accentCobalt,
+    );
+    flangeRing.position.z = -0.002;
+    toolGroup.add(flangeRing);
+    accentMeshes.push(flangeRing);
   }
 
   return {
     signature: JSON.stringify({
       id: chain.id,
+      archetype,
+      skipBase,
+      deferGripper: Boolean(options?.deferGripperToFrameTree),
       joints: chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
       tool: chain.toolOffsetXyz ?? null,
       hasGripper: Boolean(chain.gripper),
     }),
     baseLink: chain.baseLink,
+    archetype,
     root,
     baseMeshHost,
     baseMountHost,
@@ -901,6 +1328,54 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     worldZUpRoot.add(robotMountHost);
     let currentRig: BuiltRobotRig | null = null;
 
+    // Live Frame Tree host (renders grippers, cameras, LiDARs, IMUs & collision geometries in exact Z-up SE(3) frames)
+    const frameTreeHost = new THREE.Group();
+    frameTreeHost.name = "hiyelx-frame-tree-host";
+    worldZUpRoot.add(frameTreeHost);
+
+    const frameGripperMat = new THREE.MeshPhysicalMaterial({
+      color: "#0284c7",
+      roughness: 0.24,
+      metalness: 0.32,
+      clearcoat: 0.65,
+      emissive: "#0369a1",
+      emissiveIntensity: 0.16,
+    });
+    const frameGeometryFillMat = new THREE.MeshPhysicalMaterial({
+      color: "#6366f1",
+      roughness: 0.3,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    });
+    const frameGeometryWireMat = new THREE.MeshBasicMaterial({
+      color: "#4f46e5",
+      wireframe: true,
+      transparent: true,
+      opacity: 0.55,
+    });
+    const frameSelectedRingMat = new THREE.MeshBasicMaterial({
+      color: "#4f46e5",
+      side: THREE.DoubleSide,
+    });
+
+    // Companion limbs host (e.g. non-active arm on HIYELX Laocoon B8 rendered simultaneously on the shared torso)
+    const companionAccentMat = new THREE.MeshStandardMaterial({
+      color: "#64748b",
+      emissive: "#475569",
+      emissiveIntensity: 0.14,
+      roughness: 0.28,
+      metalness: 0.45,
+    });
+    const companionMats: RobotMaterialPalette = {
+      ...robotMats,
+      accentCobalt: companionAccentMat,
+    };
+    const companionMountHost = new THREE.Group();
+    worldZUpRoot.add(companionMountHost);
+    const companionRigs = new Map<string, BuiltRobotRig>();
+
     // Translucent Sapphire Ghost Target Robot Palette (1:1 kinematic parity with primary rig)
     const ghostShellMat = new THREE.MeshPhysicalMaterial({
       color: "#3b82f6",
@@ -1087,6 +1562,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       robotMats.rubberPad,
       robotMats.cameraGlass,
       robotMats.statusLedGreen,
+      companionAccentMat,
       ghostShellMat,
       ghostAccentMat,
       ghostMats.statusLedGreen,
@@ -1154,22 +1630,279 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const loadedMeshIdByHost = new Map<THREE.Group, string>();
     let lastMountsSignature = "";
 
-    function ensureRobotRig(chain: KinematicChainSpec): BuiltRobotRig {
-      const nextSig = JSON.stringify({
-        id: chain.id,
-        joints: chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
-        tool: chain.toolOffsetXyz ?? null,
-        hasGripper: Boolean(chain.gripper),
-      });
+    function ensureRobotRig(
+      chain: KinematicChainSpec,
+      deferGripperToFrameTree: boolean,
+    ): BuiltRobotRig {
+      const archetype = resolveRigArchetype(chain);
+      const nextSig =
+        archetype === "amr_diff"
+          ? JSON.stringify({
+              id: chain.id,
+              archetype: "amr_diff",
+              joints: chain.joints.map((j) => [j.name, j.originXyz, j.axisXyz]),
+            })
+          : JSON.stringify({
+              id: chain.id,
+              archetype,
+              skipBase: false,
+              deferGripper: deferGripperToFrameTree,
+              joints: chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
+              tool: chain.toolOffsetXyz ?? null,
+              hasGripper: Boolean(chain.gripper),
+            });
       if (currentRig && currentRig.signature === nextSig) {
         return currentRig;
       }
       disposeChildren(robotMountHost);
       loadedMeshIdByHost.clear();
       lastMountsSignature = "";
-      currentRig = buildIndustrialRobotRig(chain, robotMats);
+      currentRig = buildIndustrialRobotRig(chain, robotMats, { deferGripperToFrameTree });
       robotMountHost.add(currentRig.root);
       return currentRig;
+    }
+
+    function syncFrameTreeNodes(
+      frameTree: MachineFrameTreeResult | null | undefined,
+      gripperApertureM: number,
+      showFrames: boolean,
+      hiddenIds: ReadonlySet<string> | undefined,
+      selectedFrameId: string | null | undefined,
+    ) {
+      disposeChildren(frameTreeHost);
+      if (!frameTree || frameTree.nodes.length === 0) return;
+
+      for (const node of frameTree.nodes) {
+        if (hiddenIds?.has(node.id)) continue;
+
+        const nodeGroup = new THREE.Group();
+        nodeGroup.name = `frame_node_${node.id}`;
+        nodeGroup.position.set(
+          node.worldPositionM[0],
+          node.worldPositionM[1],
+          node.worldPositionM[2],
+        );
+        nodeGroup.quaternion.copy(mat3ToThreeQuaternion(node.worldRotation));
+
+        const isSelected = selectedFrameId === node.id;
+
+        if (node.visualKind === "gripper") {
+          // Sculpted cobalt-cyan parallel gripper assembly (tip origin at local z=0, body extends cleanly toward -Z!)
+          const body = new THREE.Mesh(
+            new RoundedBoxGeometry(0.09, 0.036, 0.032, 3, 0.006),
+            frameGripperMat,
+          );
+          body.position.z = -0.044;
+          body.castShadow = true;
+          nodeGroup.add(body);
+
+          const collar = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.024, 0.026, 0.018, 24),
+            robotMats.brushedTitanium,
+          );
+          collar.rotation.x = Math.PI / 2;
+          collar.position.z = -0.068;
+          collar.castShadow = true;
+          nodeGroup.add(collar);
+
+          const clampedAp = Math.max(0, Math.min(0.085, gripperApertureM));
+          const halfSpread = 0.011 + (clampedAp / 0.085) * 0.028;
+          for (const sign of [-1, 1] as const) {
+            const finger = new THREE.Mesh(
+              new RoundedBoxGeometry(0.011, 0.018, 0.044, 2, 0.0025),
+              frameGripperMat,
+            );
+            finger.position.set(sign * halfSpread, 0, -0.006);
+            finger.castShadow = true;
+            nodeGroup.add(finger);
+
+            const pad = new THREE.Mesh(
+              new THREE.BoxGeometry(0.0035, 0.016, 0.026),
+              robotMats.rubberPad,
+            );
+            pad.position.set(sign * (halfSpread - 0.006), 0, 0.002);
+            nodeGroup.add(pad);
+          }
+
+          // When mounted on an arm flange with offset (e.g. z = 196 mm), draw machined ISO extension tube back to flange
+          if (node.attachedToArmTip) {
+            const pPos = new THREE.Vector3(
+              node.parentAttachmentPositionM[0],
+              node.parentAttachmentPositionM[1],
+              node.parentAttachmentPositionM[2],
+            );
+            const cPos = new THREE.Vector3(
+              node.worldPositionM[0],
+              node.worldPositionM[1],
+              node.worldPositionM[2],
+            );
+            const dist = pPos.distanceTo(cPos);
+            if (dist > 0.075) {
+              const shaftLen = Math.max(0.01, dist - 0.068);
+              const shaft = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.016, 0.019, shaftLen, 20),
+                robotMats.brushedTitanium,
+              );
+              const dirWorld = new THREE.Vector3().subVectors(cPos, pPos).normalize();
+              const midWorld = pPos.clone().addScaledVector(dirWorld, shaftLen * 0.5);
+              shaft.position.copy(midWorld);
+              shaft.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirWorld);
+              shaft.castShadow = true;
+              frameTreeHost.add(shaft);
+            }
+          }
+        } else if (node.visualKind === "camera") {
+          const camBody = new THREE.Mesh(
+            new RoundedBoxGeometry(0.048, 0.068, 0.042, 3, 0.006),
+            robotMats.darkGraphite,
+          );
+          camBody.castShadow = true;
+          nodeGroup.add(camBody);
+
+          const lens = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.016, 0.018, 0.022, 22),
+            robotMats.brushedTitanium,
+          );
+          lens.rotation.x = Math.PI / 2;
+          lens.position.z = 0.026;
+          nodeGroup.add(lens);
+
+          const glass = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.013, 0.013, 0.004, 20),
+            robotMats.cameraGlass,
+          );
+          glass.rotation.x = Math.PI / 2;
+          glass.position.z = 0.037;
+          nodeGroup.add(glass);
+
+          const fovMat = new THREE.MeshBasicMaterial({
+            color: "#0ea5e9",
+            transparent: true,
+            opacity: 0.1,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          });
+          const fov = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.28, 20, 1, true), fovMat);
+          fov.rotation.x = -Math.PI / 2;
+          fov.position.z = 0.038 + 0.14;
+          nodeGroup.add(fov);
+        } else if (node.visualKind === "lidar") {
+          const turret = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.034, 0.038, 0.042, 24),
+            robotMats.darkGraphite,
+          );
+          turret.rotation.x = Math.PI / 2;
+          turret.position.z = 0.021;
+          turret.castShadow = true;
+          nodeGroup.add(turret);
+
+          const ring = new THREE.Mesh(
+            new THREE.TorusGeometry(0.036, 0.003, 10, 28),
+            robotMats.accentCobalt,
+          );
+          ring.position.z = 0.028;
+          nodeGroup.add(ring);
+        } else if (node.visualKind === "imu") {
+          const pcb = new THREE.Mesh(
+            new RoundedBoxGeometry(0.036, 0.036, 0.014, 2, 0.003),
+            robotMats.accentCobalt,
+          );
+          pcb.castShadow = true;
+          nodeGroup.add(pcb);
+        } else if (node.visualKind !== "arm") {
+          const block = new THREE.Mesh(
+            new RoundedBoxGeometry(0.045, 0.045, 0.045, 2, 0.005),
+            robotMats.brushedTitanium,
+          );
+          block.castShadow = true;
+          nodeGroup.add(block);
+        }
+
+        // Collision Geometry Overlay (Box / Sphere / Capsule from Frame definition)
+        if (node.geometryM) {
+          const g = node.geometryM;
+          let geomGeo: THREE.BufferGeometry | null = null;
+          if (g.type === "box" && g.xM && g.yM && g.zM) {
+            geomGeo = new THREE.BoxGeometry(g.xM, g.yM, g.zM);
+          } else if (g.type === "sphere" && g.rM) {
+            geomGeo = new THREE.SphereGeometry(g.rM, 20, 16);
+          } else if (g.type === "capsule" && g.rM && g.lM) {
+            geomGeo = new THREE.CapsuleGeometry(g.rM, Math.max(0.005, g.lM - 2 * g.rM), 8, 18);
+          }
+          if (geomGeo) {
+            const fillMesh = new THREE.Mesh(geomGeo, frameGeometryFillMat);
+            const wireMesh = new THREE.Mesh(geomGeo, frameGeometryWireMat);
+            if (g.type === "capsule") {
+              fillMesh.rotation.x = Math.PI / 2;
+              wireMesh.rotation.x = Math.PI / 2;
+            }
+            nodeGroup.add(fillMesh);
+            nodeGroup.add(wireMesh);
+          }
+        }
+
+        // Frame RGB Coordinate Triad (shown when showFrames is active, mounted on a parent, or selected!)
+        if (showFrames || isSelected || node.parentId !== "world") {
+          nodeGroup.add(buildFrameTriad(isSelected ? 0.082 : 0.058, isSelected ? 0.0024 : 0.0017));
+        }
+        if (isSelected) {
+          const selRing = new THREE.Mesh(new THREE.RingGeometry(0.052, 0.062, 28), frameSelectedRingMat);
+          nodeGroup.add(selRing);
+        }
+
+        frameTreeHost.add(nodeGroup);
+      }
+    }
+
+    function syncCompanionLimbs(
+      limbs: readonly CompanionLimbStageInput[] | undefined,
+      showFrames: boolean,
+    ) {
+      if (!limbs || limbs.length === 0) {
+        if (companionRigs.size > 0) {
+          disposeChildren(companionMountHost);
+          companionRigs.clear();
+        }
+        return;
+      }
+      const wantedKeys = new Set(limbs.map((l) => l.groupId));
+      for (const [key, rig] of Array.from(companionRigs.entries())) {
+        if (!wantedKeys.has(key)) {
+          companionMountHost.remove(rig.root);
+          companionRigs.delete(key);
+        }
+      }
+      for (const limb of limbs) {
+        const archetype = resolveRigArchetype(limb.chain);
+        const expectedSig = JSON.stringify({
+          id: limb.chain.id,
+          archetype,
+          skipBase: true,
+          joints: limb.chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
+          tool: limb.chain.toolOffsetXyz ?? null,
+          hasGripper: Boolean(limb.chain.gripper),
+        });
+        let cRig = companionRigs.get(limb.groupId);
+        if (!cRig || cRig.signature !== expectedSig) {
+          if (cRig) companionMountHost.remove(cRig.root);
+          cRig = buildIndustrialRobotRig(limb.chain, companionMats, { skipBase: true });
+          companionMountHost.add(cRig.root);
+          companionRigs.set(limb.groupId, cRig);
+        }
+        for (const jNode of cRig.joints) {
+          const angle = limb.joints[jNode.name] ?? 0;
+          jNode.spinGroup.quaternion.setFromAxisAngle(jNode.axisUnit, angle);
+          jNode.tfGroup.visible = showFrames;
+        }
+        cRig.toolTfGroup.visible = showFrames;
+        if (cRig.jawLeft && cRig.jawRight) {
+          const maxAp = limb.chain.gripper?.maxApertureM ?? 0.068;
+          const ap = Math.max(0, Math.min(maxAp, limb.gripperApertureM ?? maxAp * 0.7));
+          const halfSpread = 0.008 + (ap / Math.max(0.01, maxAp)) * 0.022;
+          cRig.jawLeft.position.x = -halfSpread;
+          cRig.jawRight.position.x = halfSpread;
+        }
+      }
     }
 
     function syncCustomCadMeshes(
@@ -1285,12 +2018,22 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     }
 
     function ensureGhostRig(chain: KinematicChainSpec): BuiltRobotRig {
-      const nextSig = JSON.stringify({
-        id: chain.id,
-        joints: chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
-        tool: chain.toolOffsetXyz ?? null,
-        hasGripper: Boolean(chain.gripper),
-      });
+      const archetype = resolveRigArchetype(chain);
+      const nextSig =
+        archetype === "amr_diff"
+          ? JSON.stringify({
+              id: chain.id,
+              archetype: "amr_diff",
+              joints: chain.joints.map((j) => [j.name, j.originXyz, j.axisXyz]),
+            })
+          : JSON.stringify({
+              id: chain.id,
+              archetype,
+              skipBase: false,
+              joints: chain.joints.map((j) => [j.name, j.originXyz, j.originRpy, j.axisXyz]),
+              tool: chain.toolOffsetXyz ?? null,
+              hasGripper: Boolean(chain.gripper),
+            });
       if (currentGhostRig && currentGhostRig.signature === nextSig) {
         return currentGhostRig;
       }
@@ -1312,7 +2055,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       const showFrames = Boolean(p.showFrames);
 
       // 1. Update True SE(3) Hierarchical Robot Kinematics (O(DOF) zero-allocation joint rotation!)
-      const rig = ensureRobotRig(p.chain);
+      const deferGripperToFrameTree = Boolean(p.frameTree?.hasExplicitGripperFrame);
+      const rig = ensureRobotRig(p.chain, deferGripperToFrameTree);
       syncCustomCadMeshes(rig, p.linkVisualMeshes, p.fetchMeshBuffer);
       syncMountFrames(rig, p.mountFrames);
       for (const jNode of rig.joints) {
@@ -1322,8 +2066,40 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       }
       rig.toolTfGroup.visible = showFrames;
 
+      // Apply planar 2D pose transform for mobile rover archetypes, OR Frame Tree base transform for arms
+      if (rig.archetype === "amr_diff" && p.basePose2D) {
+        robotMountHost.visible = true;
+        robotMountHost.position.set(p.basePose2D.x, p.basePose2D.y, 0);
+        robotMountHost.rotation.set(0, 0, p.basePose2D.theta);
+      } else if (p.frameTree?.armBaseTransform) {
+        const armBase = p.frameTree.armBaseTransform;
+        robotMountHost.visible = !p.hiddenFrameIds?.has(armBase.componentId);
+        robotMountHost.position.set(
+          armBase.positionM[0],
+          armBase.positionM[1],
+          armBase.positionM[2],
+        );
+        robotMountHost.quaternion.copy(mat3ToThreeQuaternion(armBase.rotation));
+      } else {
+        robotMountHost.visible = true;
+        robotMountHost.position.set(0, 0, 0);
+        robotMountHost.rotation.set(0, 0, 0);
+      }
+
+      // 1a. Synchronize live Frame Tree component nodes (grippers, cameras, LiDARs, IMUs, collision geometries)
+      syncFrameTreeNodes(
+        p.frameTree,
+        p.gripperApertureM,
+        showFrames,
+        p.hiddenFrameIds,
+        p.selectedFrameId,
+      );
+
+      // 1b. Synchronize companion limbs simultaneously (HIYELX Laocoon B8 dual-arm parity!)
+      syncCompanionLimbs(p.companionLimbs, showFrames);
+
       // 1b. Update Translucent Ghost Target Robot (visible when enabled & pose differs from active)
-      if (p.showGhost && p.ghostJoints) {
+      if (p.showGhost && p.ghostJoints && rig.archetype !== "amr_diff") {
         const maxDiff = p.chain.joints.reduce(
           (acc, spec) =>
             Math.max(
@@ -1363,14 +2139,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         rig.jawRight.position.x = halfSpread;
       }
 
-      // 2. Workspace Reach Dome & Floor Reach Calibration Ring
+      // 2. Workspace Reach Dome & Floor Reach Calibration Ring (hide dome for mobile rover arena)
       const reachR = Math.max(0.28, p.maxReachM * 0.85);
-      domeMesh.visible = p.showDome !== false;
+      domeMesh.visible = p.showDome !== false && rig.archetype !== "amr_diff";
       domeMesh.scale.setScalar(reachR);
+      floorReachRing.visible = rig.archetype !== "amr_diff";
       floorReachRing.scale.setScalar(reachR);
 
-      // 3. Drop Pallet Zone
-      if (p.dropZone) {
+      // 3. Legacy Drop Pallet Zone (only when semantic v2 zones are not provided)
+      const hasSemanticZones = Boolean(p.zones && p.zones.length > 0);
+      if (p.dropZone && !hasSemanticZones) {
         dropGroup.visible = true;
         dropGroup.position.copy(
           toThree(p.dropZone[0], p.dropZone[1], Math.max(0.009, p.dropZone[2] - 0.009)),
@@ -1480,16 +2258,21 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         dynamicGroup.add(cGroup);
       }
 
-      // Dynamic 3D Workpieces (Chamfered Boxes, Turned Cylinders, Glossy Spheres)
+      // Dynamic 3D Workpieces (Chamfered Cubes, Rectangular Prisms, Turned Cylinders, Glossy Spheres)
       for (const wp of p.workpieces ?? []) {
         const isSel = wp.spec.id === p.selectedWorkpieceId;
         const s = wp.spec.sizeM;
+        const bx = wp.spec.sizeXyz?.[0] ?? s;
+        const by = wp.spec.sizeXyz?.[1] ?? s;
+        const bz = wp.spec.sizeXyz?.[2] ?? s;
         const geom =
           wp.spec.shape === "cylinder"
-            ? new THREE.CylinderGeometry(s * 0.44, s * 0.44, s, 28)
+            ? new THREE.CylinderGeometry(s * 0.44, s * 0.44, bz, 28)
             : wp.spec.shape === "sphere"
               ? new THREE.SphereGeometry(s * 0.5, 28, 20)
-              : new RoundedBoxGeometry(s, s, s, 3, s * 0.14);
+              : wp.spec.shape === "box" && wp.spec.sizeXyz
+                ? new RoundedBoxGeometry(bx, bz, by, 3, Math.min(bx, by, bz) * 0.14)
+                : new RoundedBoxGeometry(s, s, s, 3, s * 0.14);
         const mat = new THREE.MeshPhysicalMaterial({
           color: wp.spec.color,
           roughness: wp.spec.shape === "cylinder" ? 0.24 : 0.34,
@@ -1531,32 +2314,177 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         if (isSel) {
           const halo = new THREE.Mesh(new THREE.RingGeometry(s * 0.72, s * 0.86, 28), haloMat);
           halo.rotation.x = -Math.PI / 2;
-          halo.position.copy(toThree(wp.worldPos[0], wp.worldPos[1], wp.worldPos[2] - s * 0.48));
+          halo.position.copy(toThree(wp.worldPos[0], wp.worldPos[1], wp.worldPos[2] - bz * 0.48));
           dynamicGroup.add(halo);
         }
       }
 
-      // Translucent Industrial Safety Obstacles
+      // Semantic Colored Working Environment Zones (Place / Pick / Waypoint / Inspect / Keep-Out)
+      for (const zone of p.zones ?? []) {
+        const zGroup = new THREE.Group();
+        const [zx, zy, zz] = zone.position;
+        const [zw, zd, zh] = zone.sizeXyz;
+        zGroup.position.copy(toThree(zx, zy, Math.max(0.005, zz)));
+        zGroup.rotation.y = ((zone.yawDeg ?? 0) * Math.PI) / 180;
+
+        const isKeepOut = zone.kind === "keep_out";
+        const padMat = new THREE.MeshStandardMaterial({
+          color: zone.color,
+          roughness: 0.45,
+          metalness: 0.18,
+          transparent: true,
+          opacity: isKeepOut ? 0.2 : 0.28,
+        });
+        const rimMat = new THREE.MeshBasicMaterial({
+          color: zone.color,
+          side: THREE.DoubleSide,
+        });
+
+        if (isKeepOut) {
+          const volH = Math.max(0.18, zh);
+          const volGeo =
+            zone.shape === "circle"
+              ? new THREE.CylinderGeometry(zw * 0.5, zw * 0.5, volH, 28)
+              : new THREE.BoxGeometry(zw, volH, zd);
+          const volMesh = new THREE.Mesh(volGeo, padMat);
+          volMesh.position.y = volH * 0.5;
+          zGroup.add(volMesh);
+
+          const wireMesh = new THREE.Mesh(
+            volGeo.clone(),
+            new THREE.MeshBasicMaterial({
+              color: zone.color,
+              wireframe: true,
+              transparent: true,
+              opacity: 0.48,
+            }),
+          );
+          wireMesh.position.y = volH * 0.5;
+          zGroup.add(wireMesh);
+        } else if (zone.shape === "circle") {
+          const r = Math.max(0.03, zw * 0.5);
+          const disc = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.008, 32), padMat);
+          disc.receiveShadow = true;
+          zGroup.add(disc);
+          const ring = new THREE.Mesh(new THREE.RingGeometry(r * 0.84, r, 36), rimMat);
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.y = 0.005;
+          zGroup.add(ring);
+        } else {
+          // Precision colored workcell pad with dark base plate and corner markers
+          const deck = new THREE.Mesh(
+            new RoundedBoxGeometry(zw, 0.01, zd, 2, 0.002),
+            new THREE.MeshStandardMaterial({ color: "#e2e8f0", roughness: 0.4, metalness: 0.45 }),
+          );
+          deck.position.y = -0.004;
+          deck.receiveShadow = true;
+          zGroup.add(deck);
+
+          const inner = new THREE.Mesh(new THREE.BoxGeometry(zw * 0.88, 0.004, zd * 0.88), padMat);
+          inner.position.y = 0.003;
+          inner.receiveShadow = true;
+          zGroup.add(inner);
+
+          const borderH = 0.005;
+          const borderT = 0.008;
+          const edges: readonly [number, number, number, number][] = [
+            [0, zd * 0.5 - borderT * 0.5, zw, borderT],
+            [0, -(zd * 0.5 - borderT * 0.5), zw, borderT],
+            [zw * 0.5 - borderT * 0.5, 0, borderT, zd],
+            [-(zw * 0.5 - borderT * 0.5), 0, borderT, zd],
+          ];
+          for (const [ex, ez, ew, ed] of edges) {
+            const bar = new THREE.Mesh(new THREE.BoxGeometry(ew, borderH, ed), rimMat);
+            bar.position.set(ex, 0.004, ez);
+            zGroup.add(bar);
+          }
+
+          const reticleR = Math.min(zw, zd) * 0.28;
+          const reticle = new THREE.Mesh(
+            new THREE.RingGeometry(reticleR * 0.78, reticleR, 28),
+            rimMat,
+          );
+          reticle.rotation.x = -Math.PI / 2;
+          reticle.position.y = 0.006;
+          zGroup.add(reticle);
+        }
+
+        dynamicGroup.add(zGroup);
+      }
+
+      // Multi-Shape Translucent Industrial Safety Obstacles (Sphere / Cube / Box Prism / Cylinder)
       if (p.showObstacles !== false) {
         for (const obs of p.obstacles ?? []) {
-          const r = obs.sizeM * 0.55;
+          const shape = obs.shape ?? "sphere";
           const pos = toThree(obs.x, obs.y, obs.z);
-          const sphere = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), obsMat);
-          sphere.position.copy(pos);
-          sphere.castShadow = true;
-          dynamicGroup.add(sphere);
+          const yawRad = ((obs.yawDeg ?? 0) * Math.PI) / 180;
+          const fillMat = obs.color
+            ? new THREE.MeshPhysicalMaterial({
+                color: obs.color,
+                roughness: 0.26,
+                metalness: 0.08,
+                transparent: true,
+                opacity: 0.34,
+              })
+            : obsMat;
+          const edgeMat = obs.color
+            ? new THREE.MeshBasicMaterial({
+                color: obs.color,
+                wireframe: true,
+                transparent: true,
+                opacity: 0.44,
+              })
+            : obsWireMat;
 
-          const cage = new THREE.Mesh(new THREE.SphereGeometry(r * 1.03, 14, 10), obsWireMat);
-          cage.position.copy(pos);
-          dynamicGroup.add(cage);
+          if (shape === "box" || shape === "cube") {
+            const wx = shape === "cube" ? obs.sizeM : (obs.sizeXyz?.[0] ?? obs.sizeM);
+            const dy = shape === "cube" ? obs.sizeM : (obs.sizeXyz?.[1] ?? obs.sizeM);
+            const hz = shape === "cube" ? obs.sizeM : (obs.sizeXyz?.[2] ?? obs.sizeM);
+            // Note: robotics (X, Y, Z) maps to Three.js (X, Z, Y) sizes!
+            const boxGeo = new THREE.BoxGeometry(wx, hz, dy);
+            const body = new THREE.Mesh(boxGeo, fillMat);
+            body.position.copy(pos);
+            body.rotation.y = yawRad;
+            body.castShadow = true;
+            dynamicGroup.add(body);
 
-          const equator = new THREE.Mesh(
-            new THREE.TorusGeometry(r * 1.05, 0.0018, 8, 28),
-            obsWireMat,
-          );
-          equator.rotation.x = Math.PI / 2;
-          equator.position.copy(pos);
-          dynamicGroup.add(equator);
+            const wire = new THREE.Mesh(new THREE.BoxGeometry(wx * 1.015, hz * 1.015, dy * 1.015), edgeMat);
+            wire.position.copy(pos);
+            wire.rotation.y = yawRad;
+            dynamicGroup.add(wire);
+          } else if (shape === "cylinder") {
+            const radius = (obs.sizeXyz?.[0] ?? obs.sizeM) * 0.5;
+            const height = obs.sizeXyz?.[2] ?? obs.sizeM;
+            const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, 28), fillMat);
+            cyl.position.copy(pos);
+            cyl.castShadow = true;
+            dynamicGroup.add(cyl);
+
+            const wire = new THREE.Mesh(
+              new THREE.CylinderGeometry(radius * 1.02, radius * 1.02, height * 1.01, 16),
+              edgeMat,
+            );
+            wire.position.copy(pos);
+            dynamicGroup.add(wire);
+          } else {
+            const r = obs.sizeM * 0.55;
+            const sphere = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), fillMat);
+            sphere.position.copy(pos);
+            sphere.castShadow = true;
+            dynamicGroup.add(sphere);
+
+            const cage = new THREE.Mesh(new THREE.SphereGeometry(r * 1.03, 14, 10), edgeMat);
+            cage.position.copy(pos);
+            dynamicGroup.add(cage);
+
+            const equator = new THREE.Mesh(
+              new THREE.TorusGeometry(r * 1.05, 0.0018, 8, 28),
+              edgeMat,
+            );
+            equator.rotation.x = Math.PI / 2;
+            equator.position.copy(pos);
+            dynamicGroup.add(equator);
+          }
         }
       }
 
@@ -1592,12 +2520,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
           const stride = Math.max(1, Math.floor(p.planned.points.length / 80));
           for (let i = 0; i < p.planned.points.length; i += stride) {
             const pt = p.planned.points[i]!;
-            const qMap: Record<string, number> = {};
-            for (let k = 0; k < p.planned.jointNames.length; k += 1) {
-              qMap[p.planned.jointNames[k]!] = pt.positions[k] ?? 0;
+            if (rig.archetype === "amr_diff" && pt.basePose2D) {
+              curvePts.push(toThree(pt.basePose2D.x, pt.basePose2D.y, 0.02));
+            } else {
+              const qMap: Record<string, number> = {};
+              for (let k = 0; k < p.planned.jointNames.length; k += 1) {
+                qMap[p.planned.jointNames[k]!] = pt.positions[k] ?? 0;
+              }
+              const fk = solveFk(p.chain, qMap);
+              curvePts.push(toThree(fk.x, fk.y, fk.z));
             }
-            const fk = solveFk(p.chain, qMap);
-            curvePts.push(toThree(fk.x, fk.y, fk.z));
 
             let colorHex = "#2563eb";
             if (colorMode === "risk") {
@@ -1662,7 +2594,6 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         }
 
         for (const step of p.steps ?? []) {
-          const fk = solveFk(p.chain, step.joints);
           const color =
             step.action === "grasp"
               ? "#f59e0b"
@@ -1672,7 +2603,13 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
                   ? "#2563eb"
                   : "#475569";
           const isSelStep = step.id === p.selectedStepId;
-          const pos = toThree(fk.x, fk.y, fk.z);
+          const pos =
+            rig.archetype === "amr_diff" && step.basePose2D
+              ? toThree(step.basePose2D.x, step.basePose2D.y, 0.024)
+              : (() => {
+                  const fk = solveFk(p.chain, step.joints);
+                  return toThree(fk.x, fk.y, fk.z);
+                })();
 
           const marker = new THREE.Mesh(
             new THREE.SphereGeometry(isSelStep ? 0.0105 : 0.007, 16, 16),
@@ -1772,9 +2709,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       disposeChildren(robotMountHost);
+      disposeChildren(frameTreeHost);
+      disposeChildren(companionMountHost);
+      companionRigs.clear();
       disposeChildren(ghostMountHost);
       disposeChildren(dynamicGroup);
       disposeChildren(pathGroup);
+      frameGripperMat.dispose();
+      frameGeometryFillMat.dispose();
+      frameGeometryWireMat.dispose();
+      frameSelectedRingMat.dispose();
       for (const mat of sharedMaterials) {
         mat.dispose();
       }
@@ -1793,6 +2737,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.chain,
     props.maxReachM,
     props.activeJoints,
+    props.companionLimbs,
+    props.basePose2D,
     props.ghostJoints,
     props.showGhost,
     props.gripperApertureM,
@@ -1806,6 +2752,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.conveyors,
     props.workpieces,
     props.obstacles,
+    props.zones,
     props.dropZone,
     props.planned,
     props.steps,
@@ -1820,6 +2767,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.showContactForces,
     props.linkVisualMeshes,
     props.mountFrames,
+    props.frameTree,
+    props.hiddenFrameIds,
+    props.selectedFrameId,
     props.fetchMeshBuffer,
   ]);
 
@@ -1834,14 +2784,21 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
   if (isJsdom) {
     const meshCount = Object.keys(props.linkVisualMeshes ?? {}).length;
     const mountCount = (props.mountFrames ?? []).length;
+    const companionCount = (props.companionLimbs ?? []).length;
+    const zoneCount = (props.zones ?? []).length;
+    const frameNodeCount = (props.frameTree?.nodes ?? []).length;
+    const arch = resolveRigArchetype(props.chain);
     return (
       <div
         role="img"
         aria-label={props.ariaLabel}
         className="flex h-full min-h-[360px] w-full flex-1 items-center justify-center bg-[#ecf1f7] font-mono text-xs text-slate-500"
       >
-        HIYELX Robotics 3D Stage · {props.chain.joints.length}-DOF ·{" "}
+        HIYELX Robotics 3D Stage · {arch} · {props.chain.joints.length}-DOF ·{" "}
         {(props.conveyors ?? []).length} conveyor(s) · {(props.workpieces ?? []).length} part(s)
+        {zoneCount > 0 ? ` · ${zoneCount} zone(s)` : ""}
+        {frameNodeCount > 0 ? ` · ${frameNodeCount} frame(s)` : ""}
+        {companionCount > 0 ? ` · +${companionCount} companion limb(s)` : ""}
         {meshCount > 0 ? ` · ${meshCount} CAD mesh(es)` : ""}
         {mountCount > 0 ? ` · ${mountCount} mount(s)` : ""}
       </div>

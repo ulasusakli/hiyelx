@@ -151,6 +151,7 @@ class RobotDesignManifest(BaseModel):
     license: str = "Apache-2.0"
     forked_from: str | None = None
     description: str = ""
+    tags: tuple[str, ...] = ()
     urdf: str = "model.urdf"
     thumbnail: str | None = None
     floating_base: bool = False
@@ -210,8 +211,16 @@ class RobotDesignManifest(BaseModel):
         return self
 
     @property
+    def publisher_slug(self) -> str:
+        """Normalized lowercase publisher handle (e.g. ``hiyelx``) used in community refs."""
+        cleaned = re.sub(r"[^a-z0-9._-]+", "-", self.author.strip().lower()).strip("-._")
+        return cleaned or "community"
+
+    @property
     def qualified_ref(self) -> str:
-        """Canonical scoped reference such as ``community/so101-arm@1.0.0``."""
+        """Canonical scoped reference such as ``community/hiyelx/so101-arm@1.0.0``."""
         if self.visibility == "workspace" and self.owner_workspace_id:
             return f"workspace/{self.owner_workspace_id}/{self.id}@{self.version}"
+        if self.visibility == "community":
+            return f"community/{self.publisher_slug}/{self.id}@{self.version}"
         return f"{self.visibility}/{self.id}@{self.version}"

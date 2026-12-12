@@ -1,0 +1,976 @@
+"""High-level local-first HIYELX Python Client SDK (`hiyelx.Machine`).
+
+Connects cleanly to either:
+1. A live loopback HIYELX Studio Host (`http://127.0.0.1:<port>`) so Python scripts
+   run in your terminal or IDE and animate HIYELX Studio's 3D Scene in real time.
+2. A local `robot.yaml` / `hiyelx.yaml` file directly in-process via `RuntimeManager`
+   with 100% API parity and zero external services.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import http.client
+import json
+import math
+import os
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, cast
+from urllib.parse import urlsplit
+
+from hiyelx.config.v2 import RobotConfig, load_robot_config
+from hiyelx.core import ComponentRegistry
+from hiyelx.kinematics.solver import HIYELXSolver
+from hiyelx.kinematics.types import Pose
+from hiyelx.motion.collision import CollisionChecker
+from hiyelx.motion.contracts import WorldState
+from hiyelx.motion.frames import (
+    FrameTreeError,
+    extract_attached_frame_geometries,
+    extract_frame_obstacles,
+    list_controllable_target_frames,
+    resolve_target_frame_chain,
+)
+from hiyelx.motion.studio_bridge import chain_from_robot_config
+from hiyelx.presets.sim import SimArm, SimGripper, SimServo, register_sim_presets
+from hiyelx.resources import ResourceIdentity
+from hiyelx.runtime import RuntimeManager
+
+_CAPABILITY_HEADER = "X-HIYELX-Studio-Capability"
+_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
+_LOOPBACK_HOST = "127.0.0.1"
+
+
+def _as_mapping(raw: object) -> Mapping[object, object] | None:
+    if isinstance(raw, Mapping):
+        return cast(Mapping[object, object], raw)
+    return None
+
+
+def _as_sequence(raw: object) -> Sequence[object] | None:
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return cast(Sequence[object], raw)
+    return None
+
+
+class MachineClientError(Exception):
+    """Base error raised by the high-level HIYELX Machine client."""
+
+
+class MachineConnectionError(MachineClientError):
+    """Raised when connecting to a local Studio Host or loading a robot config fails."""
+
+
+class MachineCommandError(MachineClientError):
+    """Raised when a machine command is rejected or contains invalid arguments."""
+
+
+@dataclass(frozen=True, slots=True)
+class MachineResourceInfo:
+    """One declared resource exposed by a connected HIYELX machine."""
+
+    id: str
+    model: str
+    category: str
+    parent: str = "world"
+
+
+@dataclass(frozen=True, slots=True)
+class MachineLiveState:
+    """Typed snapshot of a connected HIYELX machine's live kinematic and safety state."""
+
+    machine_id: str
+    machine_name: str
+    revision: int
+    command_revision: int
+    resources: tuple[MachineResourceInfo, ...]
+    joint_names: tuple[str, ...]
+    joint_positions_rad: dict[str, float]
+    joint_positions_deg: dict[str, float]
+    gripper_apertures_m: dict[str, float]
+    safe_stopped: bool
+    last_command: str | None
+    last_source: str
+    updated_at_utc: str
+    target_frames: tuple[str, ...] = ("tool0",)
+
+
+def _parse_api_key_file(path: str | Path) -> str:
+    file_path = Path(path).expanduser()
+    try:
+        raw_text = file_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise MachineConnectionError(f"Could not read API key file: {file_path}") from exc
+    if not raw_text:
+        raise MachineConnectionError(f"API key file is empty: {file_path}")
+    if raw_text.startswith("{"):
+        try:
+            decoded: object = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise MachineConnectionError(f"API key file is not valid JSON: {file_path}") from exc
+        decoded_map = _as_mapping(decoded)
+        if decoded_map is None:
+            raise MachineConnectionError("API key JSON must be an object.")
+        candidate = (
+            decoded_map.get("key")
+            or decoded_map.get("api_key")
+            or decoded_map.get("capability")
+        )
+        if not isinstance(candidate, str) or not candidate.strip():
+            raise MachineConnectionError(
+                "API key JSON must include a non-empty 'key' string."
+            )
+        return candidate.strip()
+    return raw_text
+
+
+def _parse_loopback_target(
+    address: str,
+    *,
+    api_key: str | None,
+    api_key_file: str | Path | None,
+) -> tuple[str, int, str]:
+    parsed = urlsplit(address.strip())
+    if parsed.scheme != "http" or parsed.hostname != _LOOPBACK_HOST:
+        raise MachineConnectionError(
+            "HIYELX Studio Host connections must use IPv4 loopback (http://127.0.0.1:<port>)."
+        )
+    if parsed.port is None or not (1 <= parsed.port <= 65535):
+        raise MachineConnectionError("Studio Host address must include an explicit loopback port.")
+    if parsed.username is not None or parsed.password is not None:
+        raise MachineConnectionError("Credentials must not appear in URL userinfo.")
+
+    fragment_token: str | None = None
+    if parsed.fragment and parsed.fragment.startswith("capability="):
+        fragment_token = parsed.fragment[len("capability=") :].strip()
+
+    resolved_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+    if resolved_key is None and fragment_token:
+        resolved_key = fragment_token
+    if resolved_key is None and api_key_file is not None:
+        resolved_key = _parse_api_key_file(api_key_file)
+    if resolved_key is None:
+        env_key = os.environ.get("HIYELX_API_KEY", "").strip()
+        if env_key:
+            resolved_key = env_key
+
+    if resolved_key is None:
+        raise MachineConnectionError(
+            "Missing local API key. Pass api_key=..., api_key_file='api-key.json', "
+            "a full Studio launch URL (#capability=...), or set HIYELX_API_KEY."
+        )
+    if _TOKEN_PATTERN.fullmatch(resolved_key) is None:
+        raise MachineConnectionError(
+            "Invalid local API key format (expected 43-character Studio Host capability token)."
+        )
+    return (_LOOPBACK_HOST, parsed.port, resolved_key)
+
+
+def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
+    raw_resources = _as_sequence(document.get("resources", []))
+    resources: list[MachineResourceInfo] = []
+    if raw_resources is not None:
+        for item_raw in raw_resources:
+            item = _as_mapping(item_raw)
+            if item is not None:
+                resources.append(
+                    MachineResourceInfo(
+                        id=str(item.get("id", "")),
+                        model=str(item.get("model", "")),
+                        category=str(item.get("category", "actuator")),
+                        parent=str(item.get("parent", "world")),
+                    )
+                )
+
+    raw_joint_names = _as_sequence(document.get("joint_names", []))
+    joint_names = (
+        tuple(str(name) for name in raw_joint_names) if raw_joint_names is not None else ()
+    )
+
+    raw_rad = _as_mapping(document.get("joint_positions_rad", {}))
+    joint_positions_rad: dict[str, float] = {}
+    if raw_rad is not None:
+        for k, v in raw_rad.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                joint_positions_rad[str(k)] = float(v)
+
+    raw_deg = _as_mapping(document.get("joint_positions_deg", {}))
+    joint_positions_deg: dict[str, float] = {}
+    if raw_deg is not None:
+        for k, v in raw_deg.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                joint_positions_deg[str(k)] = float(v)
+
+    raw_grippers = _as_mapping(document.get("gripper_apertures_m", {}))
+    gripper_apertures_m: dict[str, float] = {}
+    if raw_grippers is not None:
+        for k, v in raw_grippers.items():
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                gripper_apertures_m[str(k)] = float(v)
+
+    raw_rev = document.get("revision", 0)
+    raw_cmd_rev = document.get("command_revision", 0)
+    raw_target_frames = _as_sequence(document.get("target_frames"))
+    target_frames = (
+        tuple(str(item) for item in raw_target_frames)
+        if raw_target_frames is not None and len(raw_target_frames) > 0
+        else ("tool0",)
+    )
+    last_command = document.get("last_command")
+    return MachineLiveState(
+        machine_id=str(document.get("machine_id", "local-machine")),
+        machine_name=str(document.get("machine_name", "HIYELX Local Machine")),
+        revision=int(raw_rev) if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) else 0,
+        command_revision=(
+            int(raw_cmd_rev)
+            if isinstance(raw_cmd_rev, int) and not isinstance(raw_cmd_rev, bool)
+            else 0
+        ),
+        resources=tuple(resources),
+        joint_names=joint_names,
+        joint_positions_rad=joint_positions_rad,
+        joint_positions_deg=joint_positions_deg,
+        gripper_apertures_m=gripper_apertures_m,
+        safe_stopped=bool(document.get("safe_stopped", False)),
+        last_command=str(last_command) if isinstance(last_command, str) else None,
+        last_source=str(document.get("last_source", "studio")),
+        updated_at_utc=str(document.get("updated_at_utc", "")),
+        target_frames=target_frames,
+    )
+
+
+class _LoopbackHttpBackend:
+    """Strict IPv4 127.0.0.1 HTTP client for StudioHost's machine bridge."""
+
+    def __init__(self, host: str, port: int, capability: str, timeout_s: float) -> None:
+        self._host = host
+        self._port = port
+        self._capability = capability
+        self._timeout_s = timeout_s
+
+    @property
+    def origin(self) -> str:
+        return f"http://{self._host}:{self._port}"
+
+    def _request_sync(
+        self,
+        method: Literal["GET", "POST"],
+        path: str,
+        payload: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        body_bytes = b""
+        headers = {
+            "Accept": "application/json",
+            "Host": f"{self._host}:{self._port}",
+            _CAPABILITY_HEADER: self._capability,
+        }
+        if payload is not None:
+            try:
+                body_bytes = json.dumps(payload, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError) as exc:
+                raise MachineCommandError("Command payload contains non-finite values.") from exc
+            headers["Content-Type"] = "application/json"
+
+        conn = http.client.HTTPConnection(self._host, self._port, timeout=self._timeout_s)
+        try:
+            conn.request(
+                method,
+                path,
+                body=body_bytes if method == "POST" else None,
+                headers=headers,
+            )
+            response = conn.getresponse()
+            raw_body = response.read()
+        except OSError as exc:
+            raise MachineConnectionError(
+                f"Could not reach HIYELX Studio Host at {self.origin}."
+            ) from exc
+        finally:
+            conn.close()
+
+        try:
+            decoded: object = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise MachineConnectionError(
+                f"Studio Host returned non-JSON response (HTTP {response.status})."
+            ) from exc
+
+        if not isinstance(decoded, dict):
+            raise MachineConnectionError("Studio Host returned unexpected JSON root.")
+
+        typed_doc = cast(dict[str, object], decoded)
+        if response.status >= 400:
+            error_block = _as_mapping(typed_doc.get("error"))
+            code = "request_rejected"
+            message = f"Studio Host returned HTTP {response.status}."
+            if error_block is not None:
+                raw_code = error_block.get("code")
+                raw_msg = error_block.get("message")
+                if isinstance(raw_code, str):
+                    code = raw_code
+                if isinstance(raw_msg, str):
+                    message = raw_msg
+            if response.status in {401, 403, 421}:
+                raise MachineConnectionError(f"{code}: {message}")
+            raise MachineCommandError(f"{code}: {message}")
+
+        return typed_doc
+
+    async def ping(self) -> dict[str, object]:
+        return await asyncio.to_thread(self._request_sync, "GET", "/api/v1/meta", None)
+
+    async def fetch_state(self) -> MachineLiveState:
+        doc = await asyncio.to_thread(self._request_sync, "GET", "/api/v1/machine/state", None)
+        return _decode_live_state(doc)
+
+    async def send_command(self, payload: Mapping[str, object]) -> MachineLiveState:
+        doc = await asyncio.to_thread(
+            self._request_sync,
+            "POST",
+            "/api/v1/machine/command",
+            payload,
+        )
+        return _decode_live_state(doc)
+
+    async def close(self) -> None:
+        return None
+
+
+class _LocalRuntimeBackend:
+    """In-process local `RuntimeManager` backend with 100% API parity."""
+
+    def __init__(self, config: RobotConfig, manager: RuntimeManager) -> None:
+        self._config = config
+        self._manager = manager
+        self._revision = 1
+        self._command_revision = 0
+        self._safe_stopped = False
+        self._last_command: str | None = None
+        self._updated_at_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        self._closed = False
+
+    def _touch(self, command: str) -> None:
+        self._revision += 1
+        self._command_revision += 1
+        self._last_command = command
+        self._updated_at_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+    def _snapshot(self) -> MachineLiveState:
+        resources: list[MachineResourceInfo] = []
+        joint_names: list[str] = []
+        joint_positions_rad: dict[str, float] = {}
+        gripper_apertures_m: dict[str, float] = {}
+
+        for comp in self._config.components:
+            parent = comp.frame.parent if comp.frame is not None else "world"
+            resources.append(
+                MachineResourceInfo(
+                    id=comp.id.value,
+                    model=comp.model,
+                    category="actuator",
+                    parent=parent,
+                )
+            )
+            instance = self._manager.get_resource(comp.id)
+            if isinstance(instance, SimArm):
+                pos = instance.get_joint_positions()
+                for j_name in instance.joint_names:
+                    if j_name not in joint_positions_rad:
+                        joint_names.append(j_name)
+                    joint_positions_rad[j_name] = round(pos.get(j_name, 0.0), 6)
+            elif isinstance(instance, SimServo):
+                j_name = comp.id.value
+                joint_names.append(j_name)
+                joint_positions_rad[j_name] = round(math.radians(instance.angle_deg), 6)
+            elif isinstance(instance, SimGripper):
+                gripper_apertures_m[comp.id.value] = round(instance.aperture_m, 6)
+
+        joint_positions_deg = {
+            name: round(math.degrees(val), 4) for name, val in joint_positions_rad.items()
+        }
+        return MachineLiveState(
+            machine_id=self._config.robot.id,
+            machine_name=self._config.robot.name,
+            revision=self._revision,
+            command_revision=self._command_revision,
+            resources=tuple(resources),
+            joint_names=tuple(joint_names),
+            joint_positions_rad=joint_positions_rad,
+            joint_positions_deg=joint_positions_deg,
+            gripper_apertures_m=gripper_apertures_m,
+            safe_stopped=self._safe_stopped,
+            last_command=self._last_command,
+            last_source="python_sdk",
+            updated_at_utc=self._updated_at_utc,
+            target_frames=list_controllable_target_frames(self._config),
+        )
+
+    async def fetch_state(self) -> MachineLiveState:
+        return self._snapshot()
+
+    async def send_command(self, payload: Mapping[str, object]) -> MachineLiveState:
+        action = str(payload.get("action", "")).strip().lower()
+        if action == "move_joints":
+            component_name = payload.get("component")
+            units = str(payload.get("units", "deg"))
+            is_deg = units == "deg"
+            raw_values = payload.get("values")
+            seq_values = _as_sequence(raw_values)
+            map_values = _as_mapping(raw_values)
+
+            target_arm: SimArm | None = None
+            if isinstance(component_name, str):
+                try:
+                    candidate = self._manager.get_resource(ResourceIdentity(component_name))
+                except Exception:
+                    candidate = None
+                if isinstance(candidate, SimArm):
+                    target_arm = candidate
+            if target_arm is None:
+                for comp in self._config.components:
+                    inst = self._manager.get_resource(comp.id)
+                    if isinstance(inst, SimArm):
+                        target_arm = inst
+                        break
+
+            if target_arm is not None:
+                rad_map: dict[str, float] = {}
+                if seq_values is not None:
+                    if len(seq_values) == 0 or len(seq_values) > len(target_arm.joint_names):
+                        raise MachineCommandError("Joint vector length does not match arm DOF.")
+                    for idx, raw_v in enumerate(seq_values):
+                        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                            raise MachineCommandError("Joint value must be numeric.")
+                        val = float(raw_v)
+                        if not math.isfinite(val):
+                            raise MachineCommandError("Joint value must be finite.")
+                        rad_map[target_arm.joint_names[idx]] = (
+                            math.radians(val) if is_deg else val
+                        )
+                elif map_values is not None:
+                    for k, raw_v in map_values.items():
+                        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                            raise MachineCommandError("Joint value must be numeric.")
+                        val = float(raw_v)
+                        if not math.isfinite(val):
+                            raise MachineCommandError("Joint value must be finite.")
+                        rad_map[str(k)] = math.radians(val) if is_deg else val
+                else:
+                    raise MachineCommandError("values must be a sequence or mapping.")
+                try:
+                    target_arm.move_to_joint_positions(rad_map)
+                except Exception as exc:
+                    raise MachineCommandError(str(exc)) from exc
+            else:
+                servos: list[tuple[str, SimServo]] = []
+                for comp in self._config.components:
+                    inst = self._manager.get_resource(comp.id)
+                    if isinstance(inst, SimServo):
+                        servos.append((comp.id.value, inst))
+                if not servos:
+                    raise MachineCommandError("No arm or servo components exist in this config.")
+                if seq_values is not None:
+                    if len(seq_values) == 0 or len(seq_values) > len(servos):
+                        raise MachineCommandError("Joint vector length exceeds servo count.")
+                    for idx, raw_v in enumerate(seq_values):
+                        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                            raise MachineCommandError("Joint value must be numeric.")
+                        val = float(raw_v)
+                        if not math.isfinite(val):
+                            raise MachineCommandError("Joint value must be finite.")
+                        deg = val if is_deg else math.degrees(val)
+                        try:
+                            servos[idx][1].set_target_angle(deg)
+                            servos[idx][1].step(10.0)
+                        except Exception as exc:
+                            raise MachineCommandError(str(exc)) from exc
+                elif map_values is not None:
+                    by_id = dict(servos)
+                    for k, raw_v in map_values.items():
+                        servo = by_id.get(str(k))
+                        if servo is None:
+                            raise MachineCommandError(f"Unknown joint/servo {k!r}.")
+                        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                            raise MachineCommandError("Joint value must be numeric.")
+                        val = float(raw_v)
+                        if not math.isfinite(val):
+                            raise MachineCommandError("Joint value must be finite.")
+                        deg = val if is_deg else math.degrees(val)
+                        try:
+                            servo.set_target_angle(deg)
+                            servo.step(10.0)
+                        except Exception as exc:
+                            raise MachineCommandError(str(exc)) from exc
+                else:
+                    raise MachineCommandError("values must be a sequence or mapping.")
+
+            self._safe_stopped = False
+            label = payload.get("label")
+            self._touch(
+                str(label)
+                if isinstance(label, str) and label
+                else f"{component_name or 'arm'}.move_joints"
+            )
+            return self._snapshot()
+
+        if action == "move_to_frame":
+            raw_x = payload.get("x")
+            raw_y = payload.get("y")
+            raw_z = payload.get("z")
+            if (
+                isinstance(raw_x, bool)
+                or isinstance(raw_y, bool)
+                or isinstance(raw_z, bool)
+                or not isinstance(raw_x, (int, float))
+                or not isinstance(raw_y, (int, float))
+                or not isinstance(raw_z, (int, float))
+            ):
+                raise MachineCommandError("Target coordinates x, y, z must be finite numbers.")
+            tx, ty, tz = float(raw_x), float(raw_y), float(raw_z)
+            if not (math.isfinite(tx) and math.isfinite(ty) and math.isfinite(tz)):
+                raise MachineCommandError("Target coordinates x, y, z must be finite.")
+
+            raw_roll = payload.get("roll")
+            raw_pitch = payload.get("pitch")
+            raw_yaw = payload.get("yaw")
+            has_orient = any(val is not None for val in (raw_roll, raw_pitch, raw_yaw))
+            roll = (
+                float(raw_roll)
+                if isinstance(raw_roll, (int, float)) and not isinstance(raw_roll, bool)
+                else 0.0
+            )
+            pitch = (
+                float(raw_pitch)
+                if isinstance(raw_pitch, (int, float)) and not isinstance(raw_pitch, bool)
+                else 0.0
+            )
+            yaw = (
+                float(raw_yaw)
+                if isinstance(raw_yaw, (int, float)) and not isinstance(raw_yaw, bool)
+                else 0.0
+            )
+
+            raw_frame = payload.get("frame")
+            frame_name = str(raw_frame).strip() if isinstance(raw_frame, str) else None
+
+            base_chain = chain_from_robot_config(self._config)
+            try:
+                resolved = resolve_target_frame_chain(self._config, base_chain, frame_name)
+            except FrameTreeError as exc:
+                raise MachineCommandError(str(exc)) from exc
+
+            current_state = self._snapshot()
+            seed_joints = {
+                j.name: current_state.joint_positions_rad.get(j.name, 0.0)
+                for j in resolved.chain.joints
+            }
+            solver = HIYELXSolver(resolved.chain)
+            ik_res = solver.solve_ik(
+                Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw),
+                initial_joints=seed_joints,
+                position_tolerance_m=0.006,
+                orientation_weight=0.35 if has_orient else 0.0,
+                multi_seed=True,
+                avoid_collision=True,
+            )
+            if not ik_res.converged:
+                raise MachineCommandError(
+                    ik_res.reason
+                    or f"Target pose for frame {resolved.target_frame!r} is unreachable."
+                )
+
+            solved_map = ik_res.joint_target.as_dict()
+            frame_obstacles = extract_frame_obstacles(self._config)
+            attached_geoms = extract_attached_frame_geometries(
+                self._config,
+                target_frame=resolved.target_frame,
+            )
+            if frame_obstacles or attached_geoms:
+                checker = CollisionChecker(solver)
+                world = WorldState(obstacles=frame_obstacles, attached_geometries=attached_geoms)
+                q_vec = [solved_map[j.name] for j in resolved.chain.joints]
+                violation = checker.check_state(q_vec, world)
+                if violation is not None:
+                    raise MachineCommandError(
+                        f"Target pose collides with {violation.body_b}: {violation.detail}"
+                    )
+
+            applied = False
+            for comp in self._config.components:
+                inst = self._manager.get_resource(comp.id)
+                if isinstance(inst, SimArm):
+                    inst.move_to_joint_positions(
+                        {j: solved_map[j] for j in inst.joint_names if j in solved_map}
+                    )
+                    applied = True
+                    break
+            if not applied:
+                for comp in self._config.components:
+                    inst = self._manager.get_resource(comp.id)
+                    if isinstance(inst, SimServo) and comp.id.value in solved_map:
+                        inst.set_target_angle(math.degrees(solved_map[comp.id.value]))
+                        inst.step(10.0)
+                        applied = True
+            if not applied:
+                raise MachineCommandError("No arm or servo components exist in this config.")
+
+            self._safe_stopped = False
+            label = payload.get("label")
+            self._touch(
+                str(label)
+                if isinstance(label, str) and label
+                else f"move_to:{resolved.target_frame}"
+            )
+            return self._snapshot()
+
+        if action == "zero":
+            for comp in self._config.components:
+                inst = self._manager.get_resource(comp.id)
+                if isinstance(inst, SimArm):
+                    inst.move_to_joint_positions({j: 0.0 for j in inst.joint_names})
+                elif isinstance(inst, SimServo):
+                    inst.set_target_angle(0.0)
+                    inst.step(10.0)
+            self._safe_stopped = False
+            comp_name = payload.get("component")
+            self._touch(f"{comp_name}.zero" if isinstance(comp_name, str) else "zero")
+            return self._snapshot()
+
+        if action == "set_gripper":
+            comp_name = str(payload.get("component", "gripper-1"))
+            mode = str(payload.get("mode", "aperture"))
+            try:
+                inst = self._manager.get_resource(ResourceIdentity(comp_name))
+            except Exception as exc:
+                raise MachineCommandError(f"Gripper {comp_name!r} not found.") from exc
+            if not isinstance(inst, SimGripper):
+                raise MachineCommandError(f"Component {comp_name!r} is not a gripper.")
+            try:
+                if mode == "open":
+                    inst.open()
+                elif mode == "close":
+                    inst.close()
+                elif mode == "aperture":
+                    raw_ap = payload.get("aperture_m")
+                    if isinstance(raw_ap, bool) or not isinstance(raw_ap, (int, float)):
+                        raise MachineCommandError("aperture_m must be numeric.")
+                    inst.set_aperture(float(raw_ap))
+                else:
+                    raise MachineCommandError(f"Unknown gripper mode {mode!r}.")
+            except MachineCommandError:
+                raise
+            except Exception as exc:
+                raise MachineCommandError(str(exc)) from exc
+            self._safe_stopped = False
+            self._touch(f"{comp_name}.{mode}")
+            return self._snapshot()
+
+        if action == "safe_stop":
+            await self._manager.safe_stop()
+            self._safe_stopped = True
+            self._touch("safe_stop")
+            return self._snapshot()
+
+        raise MachineCommandError(f"Unsupported local command action {action!r}.")
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        await self._manager.safe_stop()
+        await self._manager.shutdown()
+
+
+class ArmClient:
+    """Ergonomic high-level handle for controlling a robotic arm resource."""
+
+    def __init__(self, machine: Machine, name: str) -> None:
+        self._machine = machine
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def move_joints(
+        self,
+        values: Sequence[float] | Mapping[str, float],
+        *,
+        units: Literal["deg", "rad"] = "deg",
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Move arm joints by ordered vector (degrees by default) or joint-name mapping."""
+        if units not in {"deg", "rad"}:
+            raise MachineCommandError("units must be 'deg' or 'rad'.")
+        payload_values: list[float] | dict[str, float]
+        if isinstance(values, Mapping):
+            payload_values = {}
+            for k, v in values.items():
+                if isinstance(v, bool) or not math.isfinite(v):
+                    raise MachineCommandError(f"Joint value for {k!r} must be finite.")
+                payload_values[str(k)] = float(v)
+        else:
+            payload_values = []
+            for v in values:
+                if isinstance(v, bool) or not math.isfinite(v):
+                    raise MachineCommandError("All joint values must be finite numbers.")
+                payload_values.append(float(v))
+
+        cmd: dict[str, object] = {
+            "action": "move_joints",
+            "component": self._name,
+            "units": units,
+            "values": payload_values,
+        }
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+    async def zero(self) -> MachineLiveState:
+        """Return all arm joints cleanly to 0 degrees."""
+        return await self._machine.send_raw_command(
+            {"action": "zero", "component": self._name}
+        )
+
+    async def joint_positions(
+        self,
+        *,
+        units: Literal["deg", "rad"] = "deg",
+    ) -> dict[str, float]:
+        """Read current arm joint positions in degrees (default) or radians."""
+        if units not in {"deg", "rad"}:
+            raise MachineCommandError("units must be 'deg' or 'rad'.")
+        state = await self._machine.state()
+        return dict(state.joint_positions_deg if units == "deg" else state.joint_positions_rad)
+
+
+class MotionClient:
+    """Frame-aware Motion Planning client handle (`machine.motion`)."""
+
+    def __init__(self, machine: Machine) -> None:
+        self._machine = machine
+
+    async def frames(self) -> tuple[str, ...]:
+        """List all controllable target frames attached to the active arm tip chain."""
+        state = await self._machine.state()
+        return state.target_frames
+
+    async def move_to(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        *,
+        frame: str | None = None,
+        roll: float | None = None,
+        pitch: float | None = None,
+        yaw: float | None = None,
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Solve frame-aware IK (with `frame.geometry` collision checks) and move target frame."""
+        for axis_name, val in (("x", x), ("y", y), ("z", z)):
+            if isinstance(val, bool) or not math.isfinite(val):
+                raise MachineCommandError(f"Coordinate {axis_name!r} must be a finite number.")
+        cmd: dict[str, object] = {
+            "action": "move_to_frame",
+            "x": float(x),
+            "y": float(y),
+            "z": float(z),
+        }
+        if frame is not None:
+            cmd["frame"] = frame
+        for angle_name, angle_val in (("roll", roll), ("pitch", pitch), ("yaw", yaw)):
+            if angle_val is not None:
+                if isinstance(angle_val, bool) or not math.isfinite(angle_val):
+                    raise MachineCommandError(
+                        f"Orientation angle {angle_name!r} must be a finite number."
+                    )
+                cmd[angle_name] = float(angle_val)
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+
+class GripperClient:
+    """Ergonomic high-level handle for controlling a gripper resource."""
+
+    def __init__(self, machine: Machine, name: str) -> None:
+        self._machine = machine
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def open(self) -> MachineLiveState:
+        """Open gripper jaws to configured open aperture."""
+        return await self._machine.send_raw_command(
+            {"action": "set_gripper", "component": self._name, "mode": "open"}
+        )
+
+    async def close(self) -> MachineLiveState:
+        """Close gripper jaws."""
+        return await self._machine.send_raw_command(
+            {"action": "set_gripper", "component": self._name, "mode": "close"}
+        )
+
+    async def set_aperture(self, aperture_m: float) -> MachineLiveState:
+        """Command an explicit gripper jaw opening in meters."""
+        if isinstance(aperture_m, bool) or not math.isfinite(aperture_m):
+            raise MachineCommandError("aperture_m must be a finite number.")
+        return await self._machine.send_raw_command(
+            {
+                "action": "set_gripper",
+                "component": self._name,
+                "mode": "aperture",
+                "aperture_m": float(aperture_m),
+            }
+        )
+
+
+def _is_local_config_target(address: str | Path) -> bool:
+    if isinstance(address, Path):
+        return True
+    cleaned = address.strip()
+    if cleaned.startswith(("http://", "https://")):
+        return False
+    if cleaned.endswith((".yaml", ".yml")):
+        return True
+    return Path(cleaned).expanduser().is_file()
+
+
+def _load_local_config_sync(config_path: str | Path) -> tuple[RobotConfig, str]:
+    resolved = Path(config_path).expanduser()
+    try:
+        config = load_robot_config(resolved)
+    except Exception as exc:
+        raise MachineConnectionError(f"Could not load robot config {resolved}: {exc}") from exc
+    return (config, str(resolved))
+
+
+class Machine:
+    """Primary local-first HIYELX Python client for controlling simulated or local machines."""
+
+    def __init__(
+        self,
+        backend: _LoopbackHttpBackend | _LocalRuntimeBackend,
+        *,
+        address: str,
+    ) -> None:
+        self._backend = backend
+        self._address = address
+
+    @property
+    def address(self) -> str:
+        return self._address
+
+    @classmethod
+    async def connect(
+        cls,
+        address: str | Path,
+        *,
+        api_key: str | None = None,
+        api_key_file: str | Path | None = None,
+        timeout_s: float = 5.0,
+    ) -> Machine:
+        """Connect to a live loopback Studio Host URL or boot a local `robot.yaml` directly."""
+        if await asyncio.to_thread(_is_local_config_target, address):
+            return await cls.from_config(address)
+
+        if not isinstance(address, str):
+            raise MachineConnectionError("Machine address must be a loopback URL or YAML path.")
+
+        host, port, token = await asyncio.to_thread(
+            _parse_loopback_target,
+            address,
+            api_key=api_key,
+            api_key_file=api_key_file,
+        )
+        backend = _LoopbackHttpBackend(host, port, token, timeout_s=max(0.5, float(timeout_s)))
+        await backend.ping()
+        return cls(backend, address=backend.origin)
+
+    @classmethod
+    async def from_config(cls, config_path: str | Path) -> Machine:
+        """Boot an in-process local HIYELX `RuntimeManager` directly from `robot.yaml`."""
+        config, resolved_label = await asyncio.to_thread(_load_local_config_sync, config_path)
+        registry = ComponentRegistry()
+        register_sim_presets(registry)
+        manager = RuntimeManager(config, registry)
+        try:
+            await manager.start()
+        except Exception as exc:
+            raise MachineConnectionError(
+                f"Could not start local HIYELX runtime for {resolved_label}: {exc}"
+            ) from exc
+        return cls(_LocalRuntimeBackend(config, manager), address=resolved_label)
+
+    def arm(self, name: str = "arm-1") -> ArmClient:
+        """Return a typed client handle for an arm resource."""
+        return ArmClient(self, name)
+
+    def gripper(self, name: str = "gripper-1") -> GripperClient:
+        """Return a typed client handle for a gripper resource."""
+        return GripperClient(self, name)
+
+    @property
+    def motion(self) -> MotionClient:
+        """Return the frame-aware Motion Planning client handle."""
+        return MotionClient(self)
+
+    async def resources(self) -> list[str]:
+        """List declared resource identifiers on this machine."""
+        live = await self.state()
+        return [item.id for item in live.resources]
+
+    async def resource_details(self) -> tuple[MachineResourceInfo, ...]:
+        """Return full resource metadata (id, model, category, frame parent)."""
+        live = await self.state()
+        return live.resources
+
+    async def state(self) -> MachineLiveState:
+        """Read current live state snapshot from the machine."""
+        return await self._backend.fetch_state()
+
+    async def safe_stop(self, *, reason: str | None = None) -> MachineLiveState:
+        """Engage immediate best-effort safe-stop on the connected machine."""
+        cmd: dict[str, object] = {"action": "safe_stop"}
+        if reason is not None:
+            cmd["reason"] = reason
+        return await self.send_raw_command(cmd)
+
+    async def close(self) -> None:
+        """Close the client handle (and safely shut down in-process local runtime if owned)."""
+        await self._backend.close()
+
+    async def send_raw_command(self, payload: Mapping[str, object]) -> MachineLiveState:
+        """Send a validated command envelope to the connected machine backend."""
+        return await self._backend.send_command(payload)
+
+    async def __aenter__(self) -> Machine:
+        return self
+
+    async def __aexit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _tb: object,
+    ) -> None:
+        await self.close()
+
+
+__all__ = [
+    "ArmClient",
+    "GripperClient",
+    "Machine",
+    "MachineClientError",
+    "MachineCommandError",
+    "MachineConnectionError",
+    "MachineLiveState",
+    "MachineResourceInfo",
+    "MotionClient",
+]

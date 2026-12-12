@@ -37,10 +37,30 @@ export interface GripperSpec {
   readonly maxForceN: number;
 }
 
+export type RobotArchetype = "arm" | "bimanual" | "amr_diff" | "gimbal";
+export type ObstacleShapeKind = "sphere" | "cube" | "box" | "cylinder";
+
+export interface Pose2D {
+  readonly x: number;
+  readonly y: number;
+  readonly theta: number;
+}
+
+export interface MobileBaseSpec {
+  readonly wheelRadiusM: number;
+  readonly trackWidthM: number;
+  readonly chassisLengthM: number;
+  readonly chassisWidthM: number;
+  readonly maxLinearSpeedMps: number;
+  readonly maxAngularSpeedRadS: number;
+}
+
 export interface KinematicChainSpec {
   readonly id: string;
   readonly label: string;
   readonly baseLink: string;
+  readonly archetype?: RobotArchetype;
+  readonly mobileBase?: MobileBaseSpec | null;
   readonly joints: readonly JointSpec[];
   /** Fixed terminal offset from the final joint pivot to the tool0 / gripper TCP flange. */
   readonly toolOffsetXyz?: readonly [number, number, number];
@@ -51,6 +71,48 @@ export interface KinematicGroupChain {
   readonly groupId: string;
   readonly label: string;
   readonly chain: KinematicChainSpec;
+}
+
+/**
+ * Structural subset of a RobotDesign (Community, Workspace fork, or custom imported
+ * URDF) needed to construct exact 1:1 kinematic chains without circular imports.
+ */
+export interface RobotDesignKinematicsInput {
+  readonly ref: string;
+  readonly name: string;
+  readonly archetype: string;
+  readonly root_link: string;
+  readonly floating_base?: boolean;
+  readonly kinematic_groups: Readonly<
+    Record<
+      string,
+      {
+        readonly joints: readonly string[];
+        readonly end_effector_link?: string | null;
+        readonly role?: string;
+      }
+    >
+  >;
+  readonly mounts: readonly {
+    readonly name: string;
+    readonly parent_link: string;
+    readonly origin_xyz: readonly [number, number, number];
+    readonly origin_rpy: readonly [number, number, number];
+    readonly accepted_categories?: readonly string[];
+  }[];
+  readonly joints: readonly {
+    readonly name: string;
+    readonly joint_type: string;
+    readonly parent_link: string;
+    readonly child_link: string;
+    readonly origin_xyz: readonly [number, number, number];
+    readonly origin_rpy: readonly [number, number, number];
+    readonly axis_xyz: readonly [number, number, number];
+    readonly lower: number;
+    readonly upper: number;
+    readonly max_velocity: number;
+    readonly max_effort: number;
+  }[];
 }
 
 export interface LimbPoseInput {
@@ -97,12 +159,17 @@ export interface MotionTaskStep {
   readonly speedScale: number;
   readonly space: PlanningSpace;
   readonly targetObjectId?: string | null;
+  readonly targetZoneId?: string | null;
+  readonly targetReleasePosition?: readonly [number, number, number] | null;
+  readonly basePose2D?: Pose2D | null;
+  readonly companionJoints?: Readonly<Record<string, JointPositions>> | null;
+  readonly limbGroupId?: string | null;
 }
 
 export interface SceneObject {
   readonly id: string;
   readonly name: string;
-  readonly shape: "cube" | "cylinder";
+  readonly shape: "cube" | "box" | "cylinder" | "sphere";
   readonly position: readonly [number, number, number];
   readonly sizeM: number;
   readonly massKg: number;
@@ -112,8 +179,11 @@ export interface SceneObject {
 export interface WorkspaceObstacle {
   readonly id: string;
   readonly name: string;
+  readonly shape?: ObstacleShapeKind;
   readonly position: readonly [number, number, number];
   readonly radiusM: number;
+  readonly sizeXyz?: readonly [number, number, number];
+  readonly yawDeg?: number;
 }
 
 export interface ClearanceReport {
@@ -168,6 +238,9 @@ export interface TrajectoryPoint {
   readonly stepAction?: MotionStepAction;
   readonly gripperApertureM?: number;
   readonly graspedObjectId?: string | null;
+  readonly placedObjectPositions?: Readonly<Record<string, readonly [number, number, number]>> | null;
+  readonly basePose2D?: Pose2D | null;
+  readonly companionJoints?: Readonly<Record<string, JointPositions>> | null;
   readonly obstacleClearanceMm?: number;
 }
 
@@ -353,11 +426,219 @@ export const DEFAULT_CONTROL_TUNING: ControlTuningParams = {
   disturbanceTorqueNm: 0.0,
 };
 
+const DISCOBOLUS_A6_CHAIN: KinematicChainSpec = {
+  id: "discobolus-a6",
+  label: "HIYELX Robotics · Discobolus A6 (6-DOF Industrial Arm)",
+  baseLink: "base_link",
+  archetype: "arm",
+  toolOffsetXyz: [0, 0, 0.065],
+  gripper: { id: "tool_gripper", minApertureM: 0.0, maxApertureM: 0.085, maxForceN: 40.0 },
+  joints: [
+    {
+      name: "joint_1",
+      parentLink: "base_link",
+      childLink: "shoulder_link",
+      originXyz: [0, 0, 0.125],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 0, 1],
+      homeRad: 0.0,
+      limit: { lowerRad: -2.9671, upperRad: 2.9671, maxVelocityRadS: 3.14, maxAccelerationRadS2: 6.28, maxEffortNm: 45.0, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "joint_2",
+      parentLink: "shoulder_link",
+      childLink: "upper_arm_link",
+      originXyz: [0, 0.044, 0.06],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.42,
+      limit: { lowerRad: -1.92, upperRad: 1.92, maxVelocityRadS: 2.8, maxAccelerationRadS2: 5.6, maxEffortNm: 42.0, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "joint_3",
+      parentLink: "upper_arm_link",
+      childLink: "elbow_link",
+      originXyz: [0, -0.038, 0.26],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 1.08,
+      limit: { lowerRad: -2.35, upperRad: 2.35, maxVelocityRadS: 3.14, maxAccelerationRadS2: 6.28, maxEffortNm: 28.0, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "joint_4",
+      parentLink: "elbow_link",
+      childLink: "forearm_link",
+      originXyz: [0, 0, 0.145],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 0, 1],
+      homeRad: 0.0,
+      limit: { lowerRad: -3.1416, upperRad: 3.1416, maxVelocityRadS: 3.8, maxAccelerationRadS2: 7.6, maxEffortNm: 16.0, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "joint_5",
+      parentLink: "forearm_link",
+      childLink: "wrist_link",
+      originXyz: [0, 0, 0.115],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.78,
+      limit: { lowerRad: -2.18, upperRad: 2.18, maxVelocityRadS: 4.0, maxAccelerationRadS2: 8.0, maxEffortNm: 12.0, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "joint_6",
+      parentLink: "wrist_link",
+      childLink: "flange_link",
+      originXyz: [0, 0, 0.075],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 0, 1],
+      homeRad: 0.0,
+      limit: { lowerRad: -3.1416, upperRad: 3.1416, maxVelocityRadS: 5.0, maxAccelerationRadS2: 10.0, maxEffortNm: 8.0, maxJerkRadS3: 25.0 },
+    },
+  ],
+};
+
+const KOUROS_S5_CHAIN: KinematicChainSpec = {
+  id: "kouros-s5",
+  label: "HIYELX Robotics · Kouros S5 (5-DOF Desktop Arm)",
+  baseLink: "base_link",
+  archetype: "arm",
+  toolOffsetXyz: [0, 0, 0.088],
+  gripper: { id: "gripper_jaw", minApertureM: 0.0, maxApertureM: 0.06, maxForceN: 15.0 },
+  joints: [
+    {
+      name: "shoulder_pan",
+      parentLink: "base_link",
+      childLink: "shoulder_link",
+      originXyz: [0, 0, 0.062],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 0, 1],
+      homeRad: 0.0,
+      limit: { lowerRad: -2.0944, upperRad: 2.0944, maxVelocityRadS: 3.8, maxAccelerationRadS2: 7.6, maxEffortNm: 1.9, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "shoulder_lift",
+      parentLink: "shoulder_link",
+      childLink: "upper_arm_link",
+      originXyz: [0.028, 0, 0.056],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.42,
+      limit: { lowerRad: -1.5708, upperRad: 1.5708, maxVelocityRadS: 3.5, maxAccelerationRadS2: 7.0, maxEffortNm: 2.2, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "elbow_flex",
+      parentLink: "upper_arm_link",
+      childLink: "lower_arm_link",
+      originXyz: [0, 0, 0.12],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 1.05,
+      limit: { lowerRad: -1.7453, upperRad: 1.7453, maxVelocityRadS: 3.8, maxAccelerationRadS2: 7.6, maxEffortNm: 1.8, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "wrist_flex",
+      parentLink: "lower_arm_link",
+      childLink: "wrist_link",
+      originXyz: [0, 0, 0.114],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.72,
+      limit: { lowerRad: -1.6581, upperRad: 1.6581, maxVelocityRadS: 4.2, maxAccelerationRadS2: 8.4, maxEffortNm: 1.2, maxJerkRadS3: 25.0 },
+    },
+    {
+      name: "wrist_roll",
+      parentLink: "wrist_link",
+      childLink: "wrist_roll_link",
+      originXyz: [0, 0, 0.06],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 0, 1],
+      homeRad: 0.0,
+      limit: { lowerRad: -2.618, upperRad: 2.618, maxVelocityRadS: 4.5, maxAccelerationRadS2: 9.0, maxEffortNm: 1.0, maxJerkRadS3: 25.0 },
+    },
+  ],
+};
+
+const APOLLO_G2_CHAIN: KinematicChainSpec = {
+  id: "apollo-g2",
+  label: "HIYELX Robotics · Apollo G2 (2-Axis Optical Gimbal)",
+  baseLink: "base_link",
+  archetype: "gimbal",
+  toolOffsetXyz: [0.062, 0, 0],
+  gripper: null,
+  joints: [
+    {
+      name: "pan_yaw",
+      parentLink: "base_link",
+      childLink: "pan_yoke_link",
+      originXyz: [0, 0, 0.055],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 0, 1],
+      homeRad: 0.0,
+      limit: { lowerRad: -2.9671, upperRad: 2.9671, maxVelocityRadS: 4.5, maxAccelerationRadS2: 9.0, maxEffortNm: 2.0, maxJerkRadS3: 30.0 },
+    },
+    {
+      name: "tilt_pitch",
+      parentLink: "pan_yoke_link",
+      childLink: "tilt_head_link",
+      originXyz: [0, 0, 0.088],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.12,
+      limit: { lowerRad: -0.7854, upperRad: 1.309, maxVelocityRadS: 4.0, maxAccelerationRadS2: 8.0, maxEffortNm: 1.6, maxJerkRadS3: 30.0 },
+    },
+  ],
+};
+
+const NIKE_R2_CHAIN: KinematicChainSpec = {
+  id: "nike-r2",
+  label: "HIYELX Robotics · Nike R2 (Autonomous Mobile Rover)",
+  baseLink: "chassis_link",
+  archetype: "amr_diff",
+  mobileBase: {
+    wheelRadiusM: 0.055,
+    trackWidthM: 0.284,
+    chassisLengthM: 0.34,
+    chassisWidthM: 0.24,
+    maxLinearSpeedMps: 0.8,
+    maxAngularSpeedRadS: 2.2,
+  },
+  toolOffsetXyz: [0.17, 0, 0.1],
+  gripper: null,
+  joints: [
+    {
+      name: "left_wheel_joint",
+      parentLink: "chassis_link",
+      childLink: "left_wheel_link",
+      originXyz: [0.04, 0.142, 0.055],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.0,
+      limit: { lowerRad: -62.83, upperRad: 62.83, maxVelocityRadS: 14.0, maxAccelerationRadS2: 28.0, maxEffortNm: 3.5, maxJerkRadS3: 40.0 },
+    },
+    {
+      name: "right_wheel_joint",
+      parentLink: "chassis_link",
+      childLink: "right_wheel_link",
+      originXyz: [0.04, -0.142, 0.055],
+      originRpy: [0, 0, 0],
+      axisXyz: [0, 1, 0],
+      homeRad: 0.0,
+      limit: { lowerRad: -62.83, upperRad: 62.83, maxVelocityRadS: 14.0, maxAccelerationRadS2: 28.0, maxEffortNm: 3.5, maxJerkRadS3: 40.0 },
+    },
+  ],
+};
+
 export const PRESET_KINEMATIC_CHAINS: Readonly<Record<string, KinematicChainSpec>> = {
+  "discobolus-a6": DISCOBOLUS_A6_CHAIN,
+  "kouros-s5": KOUROS_S5_CHAIN,
+  "nike-r2": NIKE_R2_CHAIN,
+  "apollo-g2": APOLLO_G2_CHAIN,
+  "6-dof-arm": { ...DISCOBOLUS_A6_CHAIN, id: "6-dof-arm" },
   "4-dof-arm": {
     id: "4-dof-arm",
     label: "HIYELX Robotics · 4-DOF Manipulator Arm",
     baseLink: "base_link",
+    archetype: "arm",
     toolOffsetXyz: [0, 0, 0.068],
     gripper: { id: "end_gripper", minApertureM: 0.0, maxApertureM: 0.06, maxForceN: 25.0 },
     joints: [
@@ -403,104 +684,7 @@ export const PRESET_KINEMATIC_CHAINS: Readonly<Record<string, KinematicChainSpec
       },
     ],
   },
-  "6-dof-arm": {
-    id: "6-dof-arm",
-    label: "HIYELX Robotics · 6-DOF Articulated Arm",
-    baseLink: "base_link",
-    toolOffsetXyz: [0, 0, 0.075],
-    gripper: { id: "tool_gripper", minApertureM: 0.0, maxApertureM: 0.08, maxForceN: 40.0 },
-    joints: [
-      {
-        name: "joint_1",
-        parentLink: "base_link",
-        childLink: "link_1",
-        originXyz: [0, 0, 0.135],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 0, 1],
-        homeRad: 0.0,
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.8, maxJerkRadS3: 25.0 },
-      },
-      {
-        name: "joint_2",
-        parentLink: "link_1",
-        childLink: "link_2",
-        originXyz: [0, 0.052, 0.065],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 1, 0],
-        homeRad: 0.42,
-        limit: { lowerRad: -1.75, upperRad: 1.75, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.8, maxJerkRadS3: 25.0 },
-      },
-      {
-        name: "joint_3",
-        parentLink: "link_2",
-        childLink: "link_3",
-        originXyz: [0, -0.044, 0.275],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 1, 0],
-        homeRad: 1.05,
-        limit: { lowerRad: -2.35, upperRad: 2.35, maxVelocityRadS: 3.1416, maxAccelerationRadS2: 6.2832, maxEffortNm: 1.6, maxJerkRadS3: 25.0 },
-      },
-      {
-        name: "joint_4",
-        parentLink: "link_3",
-        childLink: "link_4",
-        originXyz: [0, 0, 0.145],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 0, 1],
-        homeRad: 0.0,
-        limit: { lowerRad: -2.967, upperRad: 2.967, maxVelocityRadS: 3.4907, maxAccelerationRadS2: 6.9813, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
-      },
-      {
-        name: "joint_5",
-        parentLink: "link_4",
-        childLink: "link_5",
-        originXyz: [0, 0, 0.115],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 1, 0],
-        homeRad: 0.78,
-        limit: { lowerRad: -2.18, upperRad: 2.18, maxVelocityRadS: 3.4907, maxAccelerationRadS2: 6.9813, maxEffortNm: 1.4, maxJerkRadS3: 25.0 },
-      },
-      {
-        name: "joint_6",
-        parentLink: "link_5",
-        childLink: "ee_link",
-        originXyz: [0, 0, 0.065],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 0, 1],
-        homeRad: 0.0,
-        limit: { lowerRad: -3.1416, upperRad: 3.1416, maxVelocityRadS: 4.1888, maxAccelerationRadS2: 8.3776, maxEffortNm: 1.2, maxJerkRadS3: 25.0 },
-      },
-    ],
-  },
-  gimbal: {
-    id: "gimbal",
-    label: "HIYELX Robotics · 2-Axis Stabilized Gimbal",
-    baseLink: "base_link",
-    toolOffsetXyz: [0, 0, 0.055],
-    gripper: null,
-    joints: [
-      {
-        name: "pan_servo",
-        parentLink: "base_link",
-        childLink: "pan_link",
-        originXyz: [0, 0, 0.085],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 0, 1],
-        homeRad: 0.0,
-        limit: { lowerRad: -2.094, upperRad: 2.094, maxVelocityRadS: 5.236, maxAccelerationRadS2: 10.472, maxEffortNm: 1.4, maxJerkRadS3: 30.0 },
-      },
-      {
-        name: "tilt_servo",
-        parentLink: "pan_link",
-        childLink: "camera_link",
-        originXyz: [0, 0, 0.065],
-        originRpy: [0, 0, 0],
-        axisXyz: [0, 1, 0],
-        homeRad: 0.18,
-        limit: { lowerRad: -1.047, upperRad: 1.047, maxVelocityRadS: 5.236, maxAccelerationRadS2: 10.472, maxEffortNm: 1.4, maxJerkRadS3: 30.0 },
-      },
-    ],
-  },
+  gimbal: { ...APOLLO_G2_CHAIN, id: "gimbal" },
 };
 
 function readNum(obj: Readonly<Record<string, unknown>>, key: string, fallback: number): number {
@@ -596,6 +780,140 @@ function classifyLimbGroup(jointName: string): {
   return null;
 }
 
+function buildKinematicGroupsFromDesign(
+  config: RobotConfig,
+  design: RobotDesignKinematicsInput,
+): readonly KinematicGroupChain[] {
+  const entries = Object.entries(design.kinematic_groups).filter(
+    ([, grp]) => grp.role !== "gripper" && grp.joints.length >= 2,
+  );
+  if (entries.length < 2) return [];
+
+  const degToRad = Math.PI / 180;
+  const designJointByName = new Map(design.joints.map((j) => [j.name, j]));
+  const compByJoint = new Map<string, RobotConfig["components"][number]>();
+  for (const c of config.components) {
+    if (c.category !== "actuator") continue;
+    compByJoint.set(c.bind_to?.joint ?? c.id, c);
+  }
+  const gripperComps = config.components.filter(
+    (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
+  );
+  const cleanName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+  const isBimanual = design.archetype === "bimanual" || entries.length >= 2;
+
+  const built: KinematicGroupChain[] = [];
+  for (const [groupId, grp] of entries) {
+    const joints: JointSpec[] = [];
+    for (let idx = 0; idx < grp.joints.length; idx += 1) {
+      const jName = grp.joints[idx]!;
+      const dj = designJointByName.get(jName);
+      const comp = compByJoint.get(jName);
+      if (!dj || !comp) continue;
+      const lowerRad = Number(
+        (comp.settings["min_angle_deg"] !== undefined
+          ? readNum(comp.settings, "min_angle_deg", (dj.lower * 180) / Math.PI) * degToRad
+          : dj.lower
+        ).toFixed(4),
+      );
+      const upperRad = Number(
+        (comp.settings["max_angle_deg"] !== undefined
+          ? readNum(comp.settings, "max_angle_deg", (dj.upper * 180) / Math.PI) * degToRad
+          : dj.upper
+        ).toFixed(4),
+      );
+      const maxVelRad = Number(
+        Math.max(
+          0.5,
+          comp.settings["max_speed_deg_per_s"] !== undefined
+            ? readNum(comp.settings, "max_speed_deg_per_s", (dj.max_velocity * 180) / Math.PI) *
+                degToRad
+            : dj.max_velocity,
+        ).toFixed(4),
+      );
+      const maxEffort = readNum(comp.settings, "max_torque_nm", dj.max_effort);
+      const ySign = groupId.includes("right") ? -1 : 1;
+      const idealHome =
+        idx === 0 ? ySign * -0.22 : idx === 1 ? 0.78 : idx === 2 ? 0.85 : 0.72;
+      const homeRad = Number(
+        Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
+      );
+      joints.push({
+        name: dj.name,
+        parentLink: dj.parent_link,
+        childLink: dj.child_link,
+        originXyz: dj.origin_xyz,
+        originRpy: dj.origin_rpy,
+        axisXyz: dj.axis_xyz,
+        homeRad,
+        limit: {
+          lowerRad,
+          upperRad,
+          maxVelocityRadS: maxVelRad,
+          maxAccelerationRadS2: Number((maxVelRad * 2.0).toFixed(4)),
+          maxEffortNm: maxEffort,
+          maxJerkRadS3: 25.0,
+        },
+      });
+    }
+    if (joints.length < 2) continue;
+
+    const sideToken = groupId.includes("left")
+      ? "left"
+      : groupId.includes("right")
+        ? "right"
+        : groupId;
+    const matchingGripper =
+      gripperComps.find(
+        (g) =>
+          g.id.toLowerCase().includes(sideToken) ||
+          (g.bind_to?.mount?.toLowerCase().includes(sideToken) ?? false),
+      ) ?? null;
+    const gripper: GripperSpec | null = matchingGripper
+      ? {
+          id: matchingGripper.id,
+          minApertureM: readNum(matchingGripper.settings, "min_aperture_m", 0.0),
+          maxApertureM: readNum(
+            matchingGripper.settings,
+            "max_aperture_m",
+            matchingGripper.model.includes("2f85") ? 0.085 : 0.08,
+          ),
+          maxForceN: readNum(
+            matchingGripper.settings,
+            "max_force_n",
+            readNum(matchingGripper.settings, "force_n", 35.0),
+          ),
+        }
+      : null;
+
+    const toolMount =
+      design.mounts.find((m) => m.name === grp.end_effector_link) ??
+      design.mounts.find((m) => m.name.includes(sideToken) && m.name.includes("tool")) ??
+      null;
+    const label =
+      groupId === "arm_left"
+        ? "Left Arm"
+        : groupId === "arm_right"
+          ? "Right Arm"
+          : groupId.replace(/_/g, " ");
+
+    built.push({
+      groupId,
+      label,
+      chain: {
+        id: `active:${config.robot.id}:${groupId}`,
+        label: `HIYELX Robotics · ${cleanName} · ${label} (${joints.length}-DOF)`,
+        baseLink: design.root_link || "torso_link",
+        archetype: isBimanual ? "bimanual" : "arm",
+        toolOffsetXyz: toolMount?.origin_xyz ?? ([0, 0, 0.072] as const),
+        joints,
+        gripper,
+      },
+    });
+  }
+  return built.length >= 2 ? built : [];
+}
+
 /**
  * Detects genuine multi-limb / bimanual manipulator groups from ``robot.yaml``
  * (e.g., ``left_*`` + ``right_*`` arms sharing ``torso_link``).
@@ -605,8 +923,14 @@ function classifyLimbGroup(jointName: string): {
  */
 export function extractKinematicGroupsFromRobotConfig(
   config: RobotConfig | null | undefined,
+  design?: RobotDesignKinematicsInput | null,
 ): readonly KinematicGroupChain[] {
   if (!config) return [];
+
+  if (design) {
+    const fromDesign = buildKinematicGroupsFromDesign(config, design);
+    if (fromDesign.length >= 2) return fromDesign;
+  }
 
   const jointComps = config.components.filter(
     (c) =>
@@ -679,10 +1003,16 @@ export function extractKinematicGroupsFromRobotConfig(
         }
       : null;
 
+    const isLaocoon4Dof =
+      bucket.comps.length === 4 &&
+      /yaw/i.test(bucket.comps[0]?.bind_to?.joint ?? bucket.comps[0]?.id ?? "") &&
+      /pitch/i.test(bucket.comps[1]?.bind_to?.joint ?? bucket.comps[1]?.id ?? "");
     const hasShoulderGimbal =
+      !isLaocoon4Dof &&
       bucket.comps.length >= 3 &&
       /shoulder/i.test(bucket.comps[0]?.id ?? "") &&
       /shoulder/i.test(bucket.comps[1]?.id ?? "");
+    const ySign = bucket.groupId === "arm_right" ? -1 : 1;
 
     const joints: JointSpec[] = bucket.comps.map((comp, idx) => {
       const logicalName = comp.bind_to?.joint ?? comp.id;
@@ -696,10 +1026,24 @@ export function extractKinematicGroupsFromRobotConfig(
         : Math.max(0.5, maxSpeedDeg * degToRad);
       const lowerRad = Number((minDeg * degToRad).toFixed(4));
       const upperRad = Number((maxDeg * degToRad).toFixed(4));
-      const homeRad = Number(Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, 0.0)).toFixed(4));
 
       let originXyz: readonly [number, number, number];
-      if (idx === 0) {
+      let idealHome = 0.0;
+      if (isLaocoon4Dof) {
+        if (idx === 0) {
+          originXyz = [0.02, ySign * 0.12, 0.37];
+          idealHome = ySign * -0.22;
+        } else if (idx === 1) {
+          originXyz = [0.02, ySign * 0.068, 0.0];
+          idealHome = 0.78;
+        } else if (idx === 2) {
+          originXyz = [0, 0, 0.17];
+          idealHome = 0.85;
+        } else {
+          originXyz = [0, 0, 0.155];
+          idealHome = 0.72;
+        }
+      } else if (idx === 0) {
         originXyz = bucket.shoulderOrigin;
       } else if (idx === 1) {
         originXyz = hasShoulderGimbal ? [0, 0, 0.04] : [0, 0, 0.16];
@@ -708,13 +1052,16 @@ export function extractKinematicGroupsFromRobotConfig(
       } else {
         originXyz = [0, 0, 0.12];
       }
+      const homeRad = Number(
+        Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
+      );
 
       return {
         name: logicalName,
         parentLink: idx === 0 ? "torso_link" : `${bucket.groupId}_link_${idx}`,
         childLink:
           idx === bucket.comps.length - 1
-            ? `${bucket.groupId}_forearm_link`
+            ? `${bucket.groupId}_wrist_link`
             : `${bucket.groupId}_link_${idx + 1}`,
         originXyz,
         originRpy: [0, 0, 0] as const,
@@ -735,7 +1082,8 @@ export function extractKinematicGroupsFromRobotConfig(
       id: `active:${config.robot.id}:${bucket.groupId}`,
       label: `HIYELX Robotics · ${cleanName} · ${bucket.label} (${joints.length}-DOF)`,
       baseLink: "torso_link",
-      toolOffsetXyz: [0, 0, 0.14] as const,
+      archetype: "bimanual",
+      toolOffsetXyz: isLaocoon4Dof ? ([0, 0, 0.072] as const) : ([0, 0, 0.14] as const),
       joints,
       gripper,
     };
@@ -758,10 +1106,11 @@ export function extractKinematicGroupsFromRobotConfig(
  */
 export function buildKinematicChainFromRobotConfig(
   config: RobotConfig | null | undefined,
+  design?: RobotDesignKinematicsInput | null,
 ): KinematicChainSpec | null {
   if (!config) return null;
 
-  const multiGroups = extractKinematicGroupsFromRobotConfig(config);
+  const multiGroups = extractKinematicGroupsFromRobotConfig(config, design);
   if (multiGroups.length > 1) {
     return multiGroups[0]!.chain;
   }
@@ -787,15 +1136,207 @@ export function buildKinematicChainFromRobotConfig(
       }
     : null;
 
-  // 1. Integrated multi-DOF industrial arm component (e.g., arm.hiyelx.ur5e, arm.abb.irb120, arm.kuka.kr6, arm.fanuc.lrmate200id)
+  // 0. Exact RobotDesign-driven chain (curated @hiyelx platform OR custom imported .urdf/.zip)
+  if (design && config.components.length > 0) {
+    const degToRad = Math.PI / 180;
+    const actuatedDesignJoints = design.joints.filter(
+      (j) => j.joint_type !== "fixed" && !j.name.toLowerCase().includes("gripper"),
+    );
+    const compByJoint = new Map<string, RobotConfig["components"][number]>();
+    const extraServoComps: RobotConfig["components"][number][] = [];
+    const designJointNames = new Set(design.joints.map((j) => j.name));
+    for (const c of config.components) {
+      if (c.category !== "actuator") continue;
+      if (c.model === "sim.gripper" || c.model.includes("gripper")) continue;
+      const targetJoint = c.bind_to?.joint ?? c.id;
+      if (designJointNames.has(targetJoint)) {
+        compByJoint.set(targetJoint, c);
+      } else if (
+        !isWheelLikeActuator(c.id, c.model) &&
+        (c.model === "sim.servo" ||
+          c.model.startsWith("motor.dynamixel") ||
+          c.model === "sim.bldc" ||
+          c.model === "mock.motor")
+      ) {
+        extraServoComps.push(c);
+      }
+    }
+
+    if (design.archetype === "amr_diff" || design.floating_base) {
+      const refRover = PRESET_KINEMATIC_CHAINS["nike-r2"]!;
+      const wheelJoints = actuatedDesignJoints.filter(
+        (j) => j.joint_type === "continuous" || isWheelLikeActuator(j.name, "sim.bldc"),
+      );
+      const boundWheels = wheelJoints.filter((j) => compByJoint.has(j.name));
+      if (boundWheels.length >= 2) {
+        const firstComp = compByJoint.get(boundWheels[0]!.name)!;
+        const wheelRadiusM = readNum(
+          firstComp.settings,
+          "wheel_radius_m",
+          refRover.mobileBase!.wheelRadiusM,
+        );
+        const maxRpm = readNum(firstComp.settings, "max_rpm", 140);
+        const maxWheelRadS = Math.max(2.0, (maxRpm * 2 * Math.PI) / 60);
+        const maxLinearSpeedMps = Number(Math.min(1.8, maxWheelRadS * wheelRadiusM).toFixed(3));
+        const cleanRoverName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+        return {
+          ...refRover,
+          id: `active:${config.robot.id}`,
+          label: `HIYELX Robotics · ${cleanRoverName} (AMR Diff-Drive)`,
+          baseLink: design.root_link || "chassis_link",
+          archetype: "amr_diff",
+          mobileBase: {
+            ...refRover.mobileBase!,
+            wheelRadiusM,
+            maxLinearSpeedMps,
+          },
+          joints: boundWheels.slice(0, 2).map((dj) => {
+            const comp = compByJoint.get(dj.name)!;
+            return {
+              name: dj.name,
+              parentLink: dj.parent_link,
+              childLink: dj.child_link,
+              originXyz: dj.origin_xyz,
+              originRpy: dj.origin_rpy,
+              axisXyz: dj.axis_xyz,
+              homeRad: 0,
+              limit: {
+                lowerRad: dj.lower,
+                upperRad: dj.upper,
+                maxVelocityRadS: Number(maxWheelRadS.toFixed(3)),
+                maxAccelerationRadS2: Number((maxWheelRadS * 2.0).toFixed(3)),
+                maxEffortNm: readNum(comp.settings, "max_torque_nm", dj.max_effort),
+                maxJerkRadS3: 25.0,
+              },
+            };
+          }),
+          gripper: null,
+        };
+      }
+    } else {
+      const boundJoints = actuatedDesignJoints.filter((j) => compByJoint.has(j.name));
+      if (boundJoints.length >= 2) {
+        const isGimbal = design.archetype === "gimbal";
+        const refHomePreset =
+          design.ref.includes("discobolus-a6")
+            ? PRESET_KINEMATIC_CHAINS["discobolus-a6"]
+            : design.ref.includes("kouros-s5")
+              ? PRESET_KINEMATIC_CHAINS["kouros-s5"]
+              : design.ref.includes("apollo-g2")
+                ? PRESET_KINEMATIC_CHAINS["apollo-g2"]
+                : null;
+        const fallbackHomes = [0.0, 0.42, 1.02, 0.0, 0.78, 0.0];
+        const joints: JointSpec[] = boundJoints.map((dj, idx) => {
+          const comp = compByJoint.get(dj.name)!;
+          const lowerRad = Number(
+            (comp.settings["min_angle_deg"] !== undefined
+              ? readNum(comp.settings, "min_angle_deg", (dj.lower * 180) / Math.PI) * degToRad
+              : dj.lower
+            ).toFixed(4),
+          );
+          const upperRad = Number(
+            (comp.settings["max_angle_deg"] !== undefined
+              ? readNum(comp.settings, "max_angle_deg", (dj.upper * 180) / Math.PI) * degToRad
+              : dj.upper
+            ).toFixed(4),
+          );
+          const maxVelRad = Number(
+            Math.max(
+              0.5,
+              comp.settings["max_speed_deg_per_s"] !== undefined
+                ? readNum(comp.settings, "max_speed_deg_per_s", (dj.max_velocity * 180) / Math.PI) *
+                    degToRad
+                : dj.max_velocity,
+            ).toFixed(4),
+          );
+          const maxEffort = readNum(comp.settings, "max_torque_nm", dj.max_effort);
+          const refHome = isGimbal
+            ? 0
+            : (refHomePreset?.joints[idx]?.homeRad ?? fallbackHomes[idx] ?? 0);
+          const homeRad = Number(
+            Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, refHome)).toFixed(4),
+          );
+          return {
+            name: dj.name,
+            parentLink: dj.parent_link,
+            childLink: dj.child_link,
+            originXyz: dj.origin_xyz,
+            originRpy: dj.origin_rpy,
+            axisXyz: dj.axis_xyz,
+            homeRad,
+            limit: {
+              lowerRad,
+              upperRad,
+              maxVelocityRadS: maxVelRad,
+              maxAccelerationRadS2: Number((maxVelRad * 2.0).toFixed(4)),
+              maxEffortNm: maxEffort,
+              maxJerkRadS3: 25.0,
+            },
+          };
+        });
+
+        // Include any extra actuator components attached by the engineer (e.g. auxiliary 7th wrist joint)
+        for (const extra of extraServoComps) {
+          const prevChild = joints[joints.length - 1]?.childLink ?? design.root_link;
+          const minDeg = readNum(extra.settings, "min_angle_deg", -150);
+          const maxDeg = readNum(extra.settings, "max_angle_deg", 150);
+          const maxVelRad = Number(
+            Math.max(0.5, readNum(extra.settings, "max_speed_deg_per_s", 220) * degToRad).toFixed(4),
+          );
+          joints.push({
+            name: extra.id,
+            parentLink: prevChild,
+            childLink: `${extra.id}_link`,
+            originXyz: [0, 0, 0.065] as const,
+            originRpy: [0, 0, 0] as const,
+            axisXyz: inferAxisFromJointName(extra.id, joints.length),
+            homeRad: 0,
+            limit: {
+              lowerRad: Number((minDeg * degToRad).toFixed(4)),
+              upperRad: Number((maxDeg * degToRad).toFixed(4)),
+              maxVelocityRadS: maxVelRad,
+              maxAccelerationRadS2: Number((maxVelRad * 2.0).toFixed(4)),
+              maxEffortNm: readNum(extra.settings, "max_torque_nm", 3.5),
+              maxJerkRadS3: 25.0,
+            },
+          });
+        }
+
+        const toolMount = isGimbal
+          ? (design.mounts.find((m) => m.name.includes("camera")) ?? design.mounts[0] ?? null)
+          : (design.mounts.find((m) => m.name === "tool0") ?? null);
+        const cleanDesignName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+        return {
+          id: `active:${config.robot.id}`,
+          label: `HIYELX Robotics · ${cleanDesignName} (${joints.length}-DOF Active YAML)`,
+          baseLink: design.root_link || "base_link",
+          archetype: isGimbal ? "gimbal" : "arm",
+          toolOffsetXyz:
+            toolMount?.origin_xyz ?? (isGimbal ? ([0.062, 0, 0] as const) : ([0, 0, 0.07] as const)),
+          joints,
+          gripper: isGimbal ? null : resolvedGripper,
+        };
+      }
+    }
+  }
+
+  // 1. Integrated multi-DOF arm component (`sim.arm` or `arm.*` e.g. arm.hiyelx.ur5e)
   // Always branded strictly as HIYELX Robotics inside Motion Planning & 3D Simulation.
   const armComp = config.components.find(
-    (c) => c.category === "actuator" && c.model.startsWith("arm."),
+    (c) => c.category === "actuator" && (c.model === "sim.arm" || c.model.startsWith("arm.")),
   );
   if (armComp) {
-    const base6Dof = PRESET_KINEMATIC_CHAINS["6-dof-arm"]!;
+    const rawArmModel = String(
+      armComp.settings["arm-model"] ?? armComp.settings["arm_model"] ?? "discobolus-a6",
+    )
+      .trim()
+      .toLowerCase();
+    const basePreset =
+      rawArmModel === "kouros-s5" || rawArmModel === "5-dof"
+        ? PRESET_KINEMATIC_CHAINS["kouros-s5"]!
+        : PRESET_KINEMATIC_CHAINS["discobolus-a6"]!;
     const speedScale = Math.max(0.2, Math.min(3.0, readNum(armComp.settings, "speed", 1.5)));
-    const armJoints: JointSpec[] = base6Dof.joints.map((joint) => ({
+    const armJoints: JointSpec[] = basePreset.joints.map((joint) => ({
       ...joint,
       limit: {
         ...joint.limit,
@@ -805,32 +1346,89 @@ export function buildKinematicChainFromRobotConfig(
         ),
       },
     }));
+    // Frame-aware gripper attachment:
+    // If gripper has an explicit frame attached to "world", it sits at world origin (0,0,0),
+    // NOT attached to arm flange. Once frame.parent === armComp.id, it rides the arm flange!
+    const gripperAttachedToArm =
+      gripperComp !== null &&
+      (!gripperComp.frame || gripperComp.frame.parent.trim() === armComp.id);
     const cleanMachineName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
     return {
       id: `active:${config.robot.id}`,
       label: `HIYELX Robotics · ${cleanMachineName} (${armJoints.length}-DOF Active YAML)`,
       baseLink: "base_link",
-      ...(base6Dof.toolOffsetXyz ? { toolOffsetXyz: base6Dof.toolOffsetXyz } : {}),
+      archetype: "arm",
+      ...(basePreset.toolOffsetXyz ? { toolOffsetXyz: basePreset.toolOffsetXyz } : {}),
       joints: armJoints,
-      gripper: resolvedGripper ?? base6Dof.gripper ?? null,
+      gripper: gripperAttachedToArm ? resolvedGripper : null,
     };
   }
 
-  // 2. Articulated discrete joint actuators (exclude wheeled traction motors so diff-drive bases
-  //    never mutate into a vertical 2-joint stick arm!)
-  const isWheelActuator = (id: string, model: string): boolean => {
-    const lower = id.toLowerCase();
-    return (
-      lower.includes("wheel") ||
-      lower.includes("traction") ||
-      lower.includes("drive_motor") ||
-      (model === "sim.bldc" && (lower.includes("left") || lower.includes("right")))
-    );
-  };
+  // 1b. Differential-drive Autonomous Mobile Rover (AMR) detection — renders as true wheeled rover!
+  const designRefLower = (config.robot.design_ref ?? "").toLowerCase();
+  const wheelComps = config.components.filter(
+    (c) =>
+      c.category === "actuator" &&
+      (isWheelLikeActuator(c.id, c.model) ||
+        (c.bind_to?.joint !== undefined &&
+          c.bind_to?.joint !== null &&
+          isWheelLikeActuator(c.bind_to.joint, c.model))),
+  );
+  const isDiffDriveRover =
+    designRefLower.includes("nike-r2") ||
+    designRefLower.includes("rover-diff") ||
+    wheelComps.length >= 2 ||
+    (wheelComps.length >= 1 &&
+      (config.components.some((c) => /encoder|lidar|range/i.test(c.id) || c.model === "sim.range_sensor") ||
+        /rover|amr|nike/i.test(config.robot.id) ||
+        /rover|amr|nike/i.test(config.robot.name)));
+  if (isDiffDriveRover) {
+    const refRover = PRESET_KINEMATIC_CHAINS["nike-r2"]!;
+    const cleanRoverName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
+    const primaryWheel = wheelComps[0];
+    const wheelRadiusM = primaryWheel
+      ? readNum(primaryWheel.settings, "wheel_radius_m", refRover.mobileBase!.wheelRadiusM)
+      : refRover.mobileBase!.wheelRadiusM;
+    const maxRpm = primaryWheel ? readNum(primaryWheel.settings, "max_rpm", 140) : 140;
+    const maxWheelRadS = Math.max(2.0, (maxRpm * 2 * Math.PI) / 60);
+    const maxLinearSpeedMps = Number(Math.min(1.8, maxWheelRadS * wheelRadiusM).toFixed(3));
+    const wheelJoints: JointSpec[] =
+      wheelComps.length >= 2
+        ? wheelComps.slice(0, 2).map((comp, idx) => {
+            const refJ = refRover.joints[idx] ?? refRover.joints[0]!;
+            const maxTorque = readNum(comp.settings, "max_torque_nm", refJ.limit.maxEffortNm);
+            return {
+              ...refJ,
+              name: comp.bind_to?.joint ?? comp.id,
+              limit: {
+                ...refJ.limit,
+                maxVelocityRadS: Number(maxWheelRadS.toFixed(3)),
+                maxAccelerationRadS2: Number((maxWheelRadS * 2.0).toFixed(3)),
+                maxEffortNm: maxTorque,
+              },
+            };
+          })
+        : [...refRover.joints];
+    return {
+      ...refRover,
+      id: `active:${config.robot.id}`,
+      label: `HIYELX Robotics · ${cleanRoverName} (AMR Diff-Drive)`,
+      archetype: "amr_diff",
+      mobileBase: {
+        ...refRover.mobileBase!,
+        wheelRadiusM,
+        maxLinearSpeedMps,
+      },
+      joints: wheelJoints,
+      gripper: null,
+    };
+  }
+
+  // 2. Articulated discrete joint actuators (exclude wheeled traction motors)
   const jointComps = config.components.filter(
     (c) =>
       c.category === "actuator" &&
-      !isWheelActuator(c.id, c.model) &&
+      !isWheelLikeActuator(c.id, c.model) &&
       (c.model === "sim.servo" ||
         c.model.startsWith("motor.dynamixel") ||
         c.model === "sim.bldc" ||
@@ -839,21 +1437,29 @@ export function buildKinematicChainFromRobotConfig(
   if (jointComps.length < 2) return null;
 
   const isPanTiltGimbal =
-    jointComps.length === 2 &&
-    !resolvedGripper &&
-    (jointComps.some((c) => /pan|tilt|gimbal/i.test(c.id)) ||
-      /gimbal/i.test(config.robot.id) ||
-      /gimbal/i.test(config.robot.name));
+    designRefLower.includes("apollo-g2") ||
+    designRefLower.includes("pan-tilt-gimbal") ||
+    (jointComps.length === 2 &&
+      !resolvedGripper &&
+      (jointComps.some((c) => /pan|tilt|gimbal/i.test(c.id)) ||
+        /gimbal|apollo/i.test(config.robot.id) ||
+        /gimbal|apollo/i.test(config.robot.name)));
 
-  // Match canonical URDF geometry from PRESET_KINEMATIC_CHAINS so 6-DOF, 4-DOF, and 2-Axis Gimbal
-  // machines maintain bit-for-bit Python URDF parity while respecting live YAML joint limits!
+  const isKouros5Dof =
+    designRefLower.includes("kouros-s5") ||
+    designRefLower.includes("so101-arm") ||
+    jointComps.length === 5;
+
+  // Match canonical URDF geometry from PRESET_KINEMATIC_CHAINS for 1:1 Python URDF parity!
   const referencePreset: KinematicChainSpec | null = isPanTiltGimbal
-    ? PRESET_KINEMATIC_CHAINS["gimbal"]!
-    : jointComps.length === 6
-      ? PRESET_KINEMATIC_CHAINS["6-dof-arm"]!
-      : jointComps.length === 4
-        ? PRESET_KINEMATIC_CHAINS["4-dof-arm"]!
-        : null;
+    ? PRESET_KINEMATIC_CHAINS["apollo-g2"]!
+    : isKouros5Dof
+      ? PRESET_KINEMATIC_CHAINS["kouros-s5"]!
+      : jointComps.length === 6
+        ? PRESET_KINEMATIC_CHAINS["discobolus-a6"]!
+        : jointComps.length === 4
+          ? PRESET_KINEMATIC_CHAINS["4-dof-arm"]!
+          : null;
 
   const degToRad = Math.PI / 180;
   const fallbackOrigins: readonly (readonly [number, number, number])[] = [
@@ -883,7 +1489,7 @@ export function buildKinematicChainFromRobotConfig(
       Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
     );
     return {
-      name: comp.id,
+      name: comp.bind_to?.joint ?? comp.id,
       parentLink: refJoint?.parentLink ?? (idx === 0 ? "base_link" : `link_${idx}`),
       childLink:
         refJoint?.childLink ?? (idx === jointComps.length - 1 ? "ee_link" : `link_${idx + 1}`),
@@ -907,17 +1513,50 @@ export function buildKinematicChainFromRobotConfig(
     id: `active:${config.robot.id}`,
     label: `HIYELX Robotics · ${cleanDiscreteName} (${joints.length}-DOF Active YAML)`,
     baseLink: "base_link",
+    archetype: isPanTiltGimbal ? "gimbal" : "arm",
     toolOffsetXyz: referencePreset?.toolOffsetXyz ?? ([0, 0, 0.07] as const),
     joints,
     gripper: isPanTiltGimbal ? null : resolvedGripper,
   };
 }
 
-export function getPresetKinematicChain(templateId: string | null | undefined): KinematicChainSpec {
-  if (templateId && Object.hasOwn(PRESET_KINEMATIC_CHAINS, templateId)) {
-    return PRESET_KINEMATIC_CHAINS[templateId]!;
+const PRESET_ALIAS_MAP: Readonly<Record<string, string>> = {
+  "arm-6dof": "discobolus-a6",
+  "six-dof-arm": "discobolus-a6",
+  "so101-arm": "kouros-s5",
+  "rover-diff": "nike-r2",
+  "diff-drive": "nike-r2",
+  "canonical-mock-rover": "nike-r2",
+  "pan-tilt-gimbal": "apollo-g2",
+};
+
+/**
+ * Strict preset lookup that returns `null` for blank, custom, or unconfigured
+ * machines rather than silently fabricating a phantom 5-DOF robot.
+ */
+export function tryGetPresetKinematicChain(
+  templateId: string | null | undefined,
+): KinematicChainSpec | null {
+  if (!templateId) return null;
+  const normalized = templateId.trim().toLowerCase();
+  if (
+    !normalized ||
+    normalized === "blank" ||
+    normalized === "blank-robot" ||
+    normalized === "custom" ||
+    normalized === "single-sim-motor"
+  ) {
+    return null;
   }
-  return PRESET_KINEMATIC_CHAINS["4-dof-arm"]!;
+  const resolvedKey = PRESET_ALIAS_MAP[normalized] ?? normalized;
+  if (Object.hasOwn(PRESET_KINEMATIC_CHAINS, resolvedKey)) {
+    return PRESET_KINEMATIC_CHAINS[resolvedKey]!;
+  }
+  return null;
+}
+
+export function getPresetKinematicChain(templateId: string | null | undefined): KinematicChainSpec {
+  return tryGetPresetKinematicChain(templateId) ?? PRESET_KINEMATIC_CHAINS["kouros-s5"]!;
 }
 
 export function getDefaultJointPositions(chain: KinematicChainSpec): Record<string, number> {
@@ -1218,17 +1857,82 @@ function pointToSegmentDistance(
   return Math.hypot(p[0] - (a[0] + t * abx), p[1] - (a[1] + t * aby), p[2] - (a[2] + t * abz));
 }
 
+export function pointToObstacleDistanceM(
+  p: readonly [number, number, number],
+  obs: WorkspaceObstacle,
+): number {
+  const shape = obs.shape ?? "sphere";
+  if (shape === "sphere") {
+    return (
+      Math.hypot(p[0] - obs.position[0], p[1] - obs.position[1], p[2] - obs.position[2]) -
+      obs.radiusM
+    );
+  }
+  const dx0 = p[0] - obs.position[0];
+  const dy0 = p[1] - obs.position[1];
+  const dz0 = p[2] - obs.position[2];
+  const yawRad = -((obs.yawDeg ?? 0) * Math.PI) / 180;
+  const c = Math.cos(yawRad);
+  const s = Math.sin(yawRad);
+  const lx = c * dx0 - s * dy0;
+  const ly = s * dx0 + c * dy0;
+  const lz = dz0;
+
+  if (shape === "cylinder") {
+    const r = obs.sizeXyz ? obs.sizeXyz[0] * 0.5 : obs.radiusM;
+    const hz = obs.sizeXyz ? obs.sizeXyz[2] * 0.5 : obs.radiusM;
+    const radial = Math.max(0, Math.hypot(lx, ly) - r);
+    const vertical = Math.max(0, Math.abs(lz) - hz);
+    return Math.hypot(radial, vertical);
+  }
+
+  // cube or box (oriented bounding box)
+  const hx = obs.sizeXyz ? obs.sizeXyz[0] * 0.5 : obs.radiusM;
+  const hy = obs.sizeXyz ? obs.sizeXyz[1] * 0.5 : obs.radiusM;
+  const hz = obs.sizeXyz ? obs.sizeXyz[2] * 0.5 : obs.radiusM;
+  const ox = Math.max(0, Math.abs(lx) - hx);
+  const oy = Math.max(0, Math.abs(ly) - hy);
+  const oz = Math.max(0, Math.abs(lz) - hz);
+  return Math.hypot(ox, oy, oz);
+}
+
+function segmentToObstacleDistanceM(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  obs: WorkspaceObstacle,
+): number {
+  const shape = obs.shape ?? "sphere";
+  if (shape === "sphere") {
+    return pointToSegmentDistance(obs.position, a, b) - obs.radiusM;
+  }
+  let best = Number.POSITIVE_INFINITY;
+  for (let k = 0; k <= 6; k += 1) {
+    const u = k / 6;
+    const pt: readonly [number, number, number] = [
+      a[0] + (b[0] - a[0]) * u,
+      a[1] + (b[1] - a[1]) * u,
+      a[2] + (b[2] - a[2]) * u,
+    ];
+    const d = pointToObstacleDistanceM(pt, obs);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 export function computeObstacleClearanceMm(
   chain: KinematicChainSpec,
   joints: JointPositions,
   obstacles: readonly WorkspaceObstacle[],
 ): number {
   if (obstacles.length === 0) return 500;
+  if (chain.archetype === "amr_diff") {
+    return 500;
+  }
   const pts = computeLinkPositions(chain, joints);
   let minMm = Number.POSITIVE_INFINITY;
   for (const obs of obstacles) {
     for (let i = 0; i < pts.length - 1; i += 1) {
-      const d = pointToSegmentDistance(obs.position, pts[i]!, pts[i + 1]!) - obs.radiusM;
+      const d = segmentToObstacleDistanceM(pts[i]!, pts[i + 1]!, obs);
       minMm = Math.min(minMm, d * 1000);
     }
   }
@@ -2644,10 +3348,15 @@ export function planTaskSequence(
       }
       row.push(val);
     }
-    if (avoidCollision && checkSelfCollision(chain, wp)) {
+    if (avoidCollision && chain.archetype !== "amr_diff" && checkSelfCollision(chain, wp)) {
       return { ok: false, code: "collision", reason: `Waypoint #${w + 1} is in self-collision.` };
     }
-    if (avoidCollision && obstacles.length > 0 && computeObstacleClearanceMm(chain, wp, obstacles) < 5) {
+    if (
+      avoidCollision &&
+      chain.archetype !== "amr_diff" &&
+      obstacles.length > 0 &&
+      computeObstacleClearanceMm(chain, wp, obstacles) < 5
+    ) {
       return {
         ok: false,
         code: "collision",
@@ -2664,6 +3373,7 @@ export function planTaskSequence(
   let maxJerk = 0;
   let maxTorque = 0;
   let heldObjectId: string | null = null;
+  let placedObjectPositions: Record<string, readonly [number, number, number]> = {};
   let totalRrtNodes = 0;
   let totalDetourWps = 0;
   let totalCartesianKnots = 0;
@@ -2684,7 +3394,12 @@ export function planTaskSequence(
     // Resolve intermediate sub-waypoints via Cartesian IK or RRT-Connect obstacle avoidance.
     let subWaypoints: number[][] = [qStart, qEnd];
 
-    if (avoidCollision && autoRrtAvoidance && obstacles.length > 0) {
+    if (
+      avoidCollision &&
+      autoRrtAvoidance &&
+      chain.archetype !== "amr_diff" &&
+      obstacles.length > 0
+    ) {
       const rrt = planCollisionFreeJointPath(chain, qStart, qEnd, obstacles, {
         obstacleMarginMm: 10,
         seed: seed + seg,
@@ -2758,6 +3473,28 @@ export function planTaskSequence(
       const deltas = q0.map((v, k) => q1[k]! - v);
 
       let segDuration = dtS;
+      if (step0.basePose2D || step1.basePose2D) {
+        const bp0 = step0.basePose2D ?? { x: 0, y: 0, theta: 0 };
+        const bp1 = step1.basePose2D ?? bp0;
+        const linearDist = Math.hypot(bp1.x - bp0.x, bp1.y - bp0.y);
+        let dTheta = Math.abs(bp1.theta - bp0.theta);
+        if (dTheta > Math.PI) dTheta = 2 * Math.PI - dTheta;
+        const vLin = Math.max(0.15, (chain.mobileBase?.maxLinearSpeedMps ?? 0.7) * segSpeedScale);
+        const vAng = Math.max(0.4, (chain.mobileBase?.maxAngularSpeedRadS ?? 1.8) * segSpeedScale);
+        segDuration = Math.max(segDuration, linearDist / vLin + dTheta / vAng, 0.35);
+      }
+      if (step0.companionJoints || step1.companionJoints) {
+        for (const gid of Object.keys(step1.companionJoints ?? {})) {
+          const cj0 = step0.companionJoints?.[gid] ?? {};
+          const cj1 = step1.companionJoints?.[gid] ?? {};
+          for (const k of Object.keys(cj1)) {
+            const dqComp = Math.abs((cj1[k] ?? 0) - (cj0[k] ?? cj1[k] ?? 0));
+            if (dqComp > 1e-4) {
+              segDuration = Math.max(segDuration, (1.4 * dqComp) / Math.max(0.5, 2.6 * segSpeedScale));
+            }
+          }
+        }
+      }
       for (let k = 0; k < chain.joints.length; k += 1) {
         const dq = Math.abs(deltas[k]!);
         if (dq <= 1e-9) continue;
@@ -2818,26 +3555,30 @@ export function planTaskSequence(
         let obsClearMm = computeObstacleClearanceMm(chain, sampleMap, obstacles);
         // Check attached gripped payload against workspace obstacles when carrying
         if (attachedPayload && heldObjectId && obstacles.length > 0) {
-          const attX = diag.pose.x;
-          const attY = diag.pose.y;
-          const attZ = diag.pose.z + attachedPayload.offsetZM;
+          const attPt: readonly [number, number, number] = [
+            diag.pose.x,
+            diag.pose.y,
+            diag.pose.z + attachedPayload.offsetZM,
+          ];
           for (const obs of obstacles) {
-            const distM =
-              Math.hypot(attX - obs.position[0], attY - obs.position[1], attZ - obs.position[2]) -
-              obs.radiusM -
-              attachedPayload.radiusM;
+            const distM = pointToObstacleDistanceM(attPt, obs) - attachedPayload.radiusM;
             obsClearMm = Math.min(obsClearMm, distM * 1000);
           }
         }
 
-        if (avoidCollision && diag.clearance.colliding) {
+        if (avoidCollision && chain.archetype !== "amr_diff" && diag.clearance.colliding) {
           return {
             ok: false,
             code: "collision",
             reason: `Self-collision detected along trajectory at t=${(currentTime + tau).toFixed(2)}s (${diag.clearance.minClearanceMm.toFixed(1)} mm).`,
           };
         }
-        if (avoidCollision && obstacles.length > 0 && obsClearMm < 5) {
+        if (
+          avoidCollision &&
+          chain.archetype !== "amr_diff" &&
+          obstacles.length > 0 &&
+          obsClearMm < 5
+        ) {
           return {
             ok: false,
             code: "collision",
@@ -2853,10 +3594,65 @@ export function planTaskSequence(
         const segProgress = (sub + s) / totalSubSegs;
         const aperture =
           step0.gripperApertureM + (step1.gripperApertureM - step0.gripperApertureM) * segProgress;
+
+        // Smoothly interpolate optional mobile basePose2D & bimanual companionJoints
+        let interpBase2D: Pose2D | null = null;
+        if (step0.basePose2D || step1.basePose2D) {
+          const p0 = step0.basePose2D ?? { x: 0, y: 0, theta: 0 };
+          const p1 = step1.basePose2D ?? p0;
+          let dTheta = p1.theta - p0.theta;
+          while (dTheta > Math.PI) dTheta -= 2 * Math.PI;
+          while (dTheta < -Math.PI) dTheta += 2 * Math.PI;
+          interpBase2D = {
+            x: Number((p0.x + (p1.x - p0.x) * segProgress).toFixed(4)),
+            y: Number((p0.y + (p1.y - p0.y) * segProgress).toFixed(4)),
+            theta: Number((p0.theta + dTheta * segProgress).toFixed(4)),
+          };
+        }
+
+        let interpCompanions: Record<string, JointPositions> | null = null;
+        if (step0.companionJoints || step1.companionJoints) {
+          const gIds = new Set<string>([
+            ...Object.keys(step0.companionJoints ?? {}),
+            ...Object.keys(step1.companionJoints ?? {}),
+          ]);
+          interpCompanions = {};
+          for (const gid of gIds) {
+            const j0 = step0.companionJoints?.[gid] ?? step1.companionJoints?.[gid] ?? {};
+            const j1 = step1.companionJoints?.[gid] ?? j0;
+            const blended: Record<string, number> = {};
+            const keys = new Set([...Object.keys(j0), ...Object.keys(j1)]);
+            for (const k of keys) {
+              const a = j0[k] ?? j1[k] ?? 0;
+              const b = j1[k] ?? a;
+              blended[k] = Number((a + (b - a) * segProgress).toFixed(4));
+            }
+            interpCompanions[gid] = blended;
+          }
+        }
+
         if (sub === totalSubSegs - 1 && stepIdx === numSteps) {
           if (step1.action === "grasp" && step1.targetObjectId) {
             heldObjectId = step1.targetObjectId;
+            if (Object.hasOwn(placedObjectPositions, heldObjectId)) {
+              const nextPlaced = { ...placedObjectPositions };
+              delete nextPlaced[heldObjectId];
+              placedObjectPositions = nextPlaced;
+            }
           } else if (step1.action === "release") {
+            const releasedId = heldObjectId ?? step1.targetObjectId ?? null;
+            if (releasedId) {
+              const releasePos: readonly [number, number, number] =
+                step1.targetReleasePosition ?? [
+                  Number(diag.pose.x.toFixed(4)),
+                  Number(diag.pose.y.toFixed(4)),
+                  Number(Math.max(0.02, diag.pose.z - 0.02).toFixed(4)),
+                ];
+              placedObjectPositions = {
+                ...placedObjectPositions,
+                [releasedId]: releasePos,
+              };
+            }
             heldObjectId = null;
           }
         }
@@ -2875,6 +3671,10 @@ export function planTaskSequence(
           stepAction: step1.action,
           gripperApertureM: Number(aperture.toFixed(4)),
           graspedObjectId: heldObjectId,
+          placedObjectPositions:
+            Object.keys(placedObjectPositions).length > 0 ? { ...placedObjectPositions } : null,
+          ...(interpBase2D ? { basePose2D: interpBase2D } : {}),
+          ...(interpCompanions ? { companionJoints: interpCompanions } : {}),
           obstacleClearanceMm: obsClearMm,
         });
       }
@@ -2906,6 +3706,10 @@ export function planTaskSequence(
           stepAction: step1.action,
           gripperApertureM: step1.gripperApertureM,
           graspedObjectId: heldObjectId,
+          placedObjectPositions:
+            Object.keys(placedObjectPositions).length > 0 ? { ...placedObjectPositions } : null,
+          ...(step1.basePose2D ? { basePose2D: step1.basePose2D } : {}),
+          ...(step1.companionJoints ? { companionJoints: step1.companionJoints } : {}),
           obstacleClearanceMm: holdObsMm,
         });
       }
@@ -3742,3 +4546,7 @@ export function generateMotionPythonCode(
     "",
   ].join("\n");
 }
+
+export * from "./routines.ts";
+export * from "./cortex.ts";
+export * from "./frameTree.ts";

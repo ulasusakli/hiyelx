@@ -165,13 +165,7 @@ async def _wait_forever() -> None:
 
 def _installed_asset_root() -> Traversable:
     try:
-        installed = files("hiyelx.studio").joinpath("assets")
-        if installed.is_dir():
-            return installed
-        checkout_studio = Path(__file__).resolve().parents[3] / "studio"
-        if checkout_studio.is_dir():
-            return checkout_studio
-        return installed
+        return files("hiyelx.studio").joinpath("assets")
     except Exception:
         raise StudioAssetError from None
 

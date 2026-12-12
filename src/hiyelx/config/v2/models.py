@@ -240,6 +240,128 @@ class JointCalibration(BaseModel):
         return (min(log_a, log_b), max(log_a, log_b))
 
 
+class FrameTranslationMm(BaseModel):
+    """Right-handed 3D translation relative to the parent frame, in millimeters."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 0.0
+
+    @field_validator("x", "y", "z")
+    @classmethod
+    def _finite_mm(cls, value: float) -> float:
+        if not isfinite(value):
+            msg = "frame translation coordinate must be finite"
+            raise ValueError(msg)
+        return float(value)
+
+
+class FrameOrientationVectorDegrees(BaseModel):
+    """Orientation vector (x, y, z) plus roll theta (th) in degrees."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 1.0
+    th: float = 0.0
+
+    @field_validator("x", "y", "z", "th")
+    @classmethod
+    def _finite_value(cls, value: float) -> float:
+        if not isfinite(value):
+            msg = "frame orientation component must be finite"
+            raise ValueError(msg)
+        return float(value)
+
+    @model_validator(mode="after")
+    def _non_zero_vector(self) -> Self:
+        if self.x == 0.0 and self.y == 0.0 and self.z == 0.0:
+            msg = "orientation vector (x, y, z) must be non-zero"
+            raise ValueError(msg)
+        return self
+
+
+class FrameOrientation(BaseModel):
+    """Tagged orientation representation (default Viam-style ov_degrees)."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    type: Literal["ov_degrees"] = "ov_degrees"
+    value: FrameOrientationVectorDegrees = Field(default_factory=FrameOrientationVectorDegrees)
+
+
+class FrameGeometryMm(BaseModel):
+    """Optional collision volume attached to a component frame, in millimeters."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        populate_by_name=True,
+    )
+
+    type: Literal["box", "sphere", "capsule"] = "box"
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    r: float | None = None
+    length_mm: float | None = Field(default=None, alias="l")
+
+    @model_validator(mode="after")
+    def _validate_dimensions(self) -> Self:
+        if self.type == "box":
+            for dim_name, dim_val in (("x", self.x), ("y", self.y), ("z", self.z)):
+                if dim_val is None or not isfinite(dim_val) or dim_val <= 0.0:
+                    msg = f"box geometry requires positive finite {dim_name!r} in mm"
+                    raise ValueError(msg)
+        elif self.type == "sphere":
+            if self.r is None or not isfinite(self.r) or self.r <= 0.0:
+                msg = "sphere geometry requires positive finite radius 'r' in mm"
+                raise ValueError(msg)
+        elif self.type == "capsule":
+            if self.r is None or not isfinite(self.r) or self.r <= 0.0:
+                msg = "capsule geometry requires positive finite radius 'r' in mm"
+                raise ValueError(msg)
+            if self.length_mm is None or not isfinite(self.length_mm) or self.length_mm <= 0.0:
+                msg = "capsule geometry requires positive finite length 'l' in mm"
+                raise ValueError(msg)
+        return self
+
+
+class ComponentFrame(BaseModel):
+    """Right-handed coordinate frame placing a component relative to world or another component."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+    )
+
+    parent: str = "world"
+    translation: FrameTranslationMm = Field(default_factory=FrameTranslationMm)
+    orientation: FrameOrientation = Field(default_factory=FrameOrientation)
+    geometry: FrameGeometryMm | None = None
+
+    @field_validator("parent")
+    @classmethod
+    def _parent_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            msg = "frame parent must not be blank"
+            raise ValueError(msg)
+        return cleaned
+
+
 class ComponentDefinition(BaseModel):
     """Configuration definition for one robotic component."""
 
@@ -258,6 +380,7 @@ class ComponentDefinition(BaseModel):
     depends_on: ConfiguredComponentDependencies = ()
     bind_to: ComponentBinding | None = None
     calibration: JointCalibration | None = None
+    frame: ComponentFrame | None = None
 
     @field_validator("model")
     @classmethod
@@ -288,12 +411,15 @@ class RobotConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_components(self) -> Self:
         identities: set[ResourceIdentity] = set()
+        id_strings: set[str] = set()
         bound_joints: set[str] = set()
+        frame_parents: dict[str, str] = {}
         for comp in self.components:
             if comp.id in identities:
                 msg = f"duplicate component identity {comp.id!s}"
                 raise ValueError(msg)
             identities.add(comp.id)
+            id_strings.add(str(comp.id))
             if comp.bind_to is not None and comp.bind_to.joint is not None:
                 joint_key = comp.bind_to.joint.strip()
                 if joint_key in bound_joints:
@@ -309,5 +435,28 @@ class RobotConfig(BaseModel):
                 if dep not in identities:
                     msg = f"component {comp.id!s} depends on unknown component {dep!s}"
                     raise ValueError(msg)
+            if comp.frame is not None:
+                parent = comp.frame.parent
+                comp_key = str(comp.id)
+                if parent == comp_key:
+                    msg = f"component {comp_key!r} frame parent cannot reference itself"
+                    raise ValueError(msg)
+                if parent != "world" and parent not in id_strings:
+                    msg = (
+                        f"component {comp_key!r} frame parent {parent!r} "
+                        "must be 'world' or an existing component id"
+                    )
+                    raise ValueError(msg)
+                frame_parents[comp_key] = parent
+
+        for start in frame_parents:
+            visited: set[str] = {start}
+            cursor = frame_parents.get(start)
+            while cursor is not None and cursor != "world":
+                if cursor in visited:
+                    msg = f"frame parent cycle detected involving component {cursor!r}"
+                    raise ValueError(msg)
+                visited.add(cursor)
+                cursor = frame_parents.get(cursor)
 
         return self

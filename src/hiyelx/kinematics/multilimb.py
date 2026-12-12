@@ -162,15 +162,31 @@ def _shape_from_urdf_geometry(
     world_tf = mat4_mul(link_tf, local_tf)
     if geom.kind == "cylinder":
         half_len = 0.5 * geom.length_m
-        p0 = _transform_point(world_tf, (0.0, 0.0, -half_len))
-        p1 = _transform_point(world_tf, (0.0, 0.0, half_len))
+        if geom.length_m > 2.0 * geom.radius_m:
+            # Inscribe capsule strictly inside cylinder length so hemispherical caps
+            # never bulge past the physical flat ends of the link.
+            cap_half = half_len - geom.radius_m
+            p0 = _transform_point(world_tf, (0.0, 0.0, -cap_half))
+            p1 = _transform_point(world_tf, (0.0, 0.0, cap_half))
+            return _LinkCollisionShape(
+                link_name=link_name,
+                branch_name=branch_name,
+                kind="capsule",
+                p0=p0,
+                p1=p1,
+                radius_m=geom.radius_m,
+            )
+        # Flat pedestal / disc cylinder (length <= 2*radius): represent as an exact-height
+        # oriented box so flat top/bottom faces do not bulge vertically by radius.
+        center = (world_tf[0][3], world_tf[1][3], world_tf[2][3])
         return _LinkCollisionShape(
             link_name=link_name,
             branch_name=branch_name,
-            kind="capsule",
-            p0=p0,
-            p1=p1,
-            radius_m=geom.radius_m,
+            kind="box",
+            p0=center,
+            p1=center,
+            half_extents=(geom.radius_m, geom.radius_m, half_len),
+            rot=_mat4_rot3(world_tf),
         )
     if geom.kind == "sphere":
         center = (world_tf[0][3], world_tf[1][3], world_tf[2][3])

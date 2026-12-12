@@ -285,7 +285,7 @@ export function FirstRunOnboardingView({
                 autoFocus
                 value={machineName}
                 onChange={(event) => setMachineName(event.target.value)}
-                placeholder="e.g. Apex Cell 01"
+                placeholder="e.g. Discobolus Cell 01"
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
               />
               <p className="mt-1.5 font-mono text-[11px] text-slate-400">

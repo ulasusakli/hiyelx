@@ -4,12 +4,27 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hiyelx"
-version = "1.0.0"
-description = "Hardware-independent robotics runtime"
+version = "1.2.5"
+description = "Local-first robotics development environment, deterministic HAL runtime, and Physical-AI safety stack"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
+keywords = ["robotics", "hal", "mujoco", "kinematics", "motion-planning", "physical-ai", "lerobot"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Software Development :: Embedded Systems",
+  "Typing :: Typed",
+]
 dependencies = [
   "dynamixel-sdk>=4.1,<5",
   "grpcio>=1.75,<2",
@@ -17,6 +32,13 @@ dependencies = [
   "protobuf>=6,<7",
   "PyYAML>=6,<7",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ulasusakli/hiyelx"
+Repository = "https://github.com/ulasusakli/hiyelx"
+Documentation = "https://github.com/ulasusakli/hiyelx/blob/main/docs/README.md"
+Issues = "https://github.com/ulasusakli/hiyelx/issues"
+Changelog = "https://github.com/ulasusakli/hiyelx/blob/main/CHANGELOG.md"
 
 [project.scripts]
 hiyelx = "hiyelx.cli:main"
@@ -43,18 +65,14 @@ dev = [
   "ruff",
 ]
 
+[tool.hatch.build]
+exclude = ["**/.DS_Store"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/hiyelx"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "examples/configs/sim-motor.yaml" = "hiyelx/examples/configs/sim-motor.yaml"
-"studio/index.html" = "hiyelx/studio/assets/index.html"
-"studio/studio.css" = "hiyelx/studio/assets/studio.css"
-"studio/fixtures.js" = "hiyelx/studio/assets/fixtures.js"
-"studio/app.js" = "hiyelx/studio/assets/app.js"
-"studio/host-client.js" = "hiyelx/studio/assets/host-client.js"
-"studio/live.html" = "hiyelx/studio/assets/live.html"
-"studio/live-app.js" = "hiyelx/studio/assets/live-app.js"
 
 [tool.ruff]
 target-version = "py312"

@@ -124,36 +124,60 @@ describe("HIYELX 3D Simulation Dynamic World (Conveyors & Accelerated Workpieces
     expect(graspedState.workpieces[0]!.worldPos[0]).toBeCloseTo(0.12, 4);
     expect(graspedState.workpieces[0]!.worldPos[1]).toBeCloseTo(0.08, 4);
 
-    // When placed, rests on dropZone
-    const placedState = evaluateDynamicWorld(2.0, scene, {
+    // When placed with explicit multi-object target positions, each object rests at its own zone
+    const placedMulti = evaluateDynamicWorld(2.0, scene, {
       placedPartIds: new Set(["free-1"]),
+      placedObjectPositions: { "free-1": [-0.22, 0.16, 0.04] },
     });
-    expect(placedState.workpieces[0]!.placed).toBe(true);
-    expect(placedState.workpieces[0]!.worldPos[1]).toBeCloseTo(scene.dropZone[1], 4);
+    expect(placedMulti.workpieces[0]!.placed).toBe(true);
+    expect(placedMulti.workpieces[0]!.worldPos[0]).toBeCloseTo(-0.22, 4);
+    expect(placedMulti.workpieces[0]!.worldPos[1]).toBeCloseTo(0.16, 4);
   });
 
-  it("provides unique-ID Environment Templates, Assisted Recipes, and fail-closed YAML round-trip", () => {
-    expect(HIYELX_ENVIRONMENT_TEMPLATES.length).toBeGreaterThanOrEqual(5);
+  it("provides 5 robot-matched @hiyelx Verified v2 Environment Templates, semantic zones, multi-shape obstacles, and fail-closed YAML round-trip", () => {
+    expect(HIYELX_ENVIRONMENT_TEMPLATES).toHaveLength(5);
     const ids = new Set(HIYELX_ENVIRONMENT_TEMPLATES.map((t) => t.id));
     expect(ids.size).toBe(HIYELX_ENVIRONMENT_TEMPLATES.length);
+    for (const tpl of HIYELX_ENVIRONMENT_TEMPLATES) {
+      expect(tpl.visibility).toBe("community");
+      expect(tpl.publisher).toBe("hiyelx");
+      expect(tpl.verified).toBe(true);
+    }
     expect(ENVIRONMENT_ASSISTED_RECIPES.length).toBeGreaterThanOrEqual(3);
 
-    const dualTpl = findEnvironmentTemplate("env-tpl-dual-palletize");
-    expect(dualTpl).not.toBeNull();
-    const built = dualTpl!.buildScene(0.6);
-    expect(built.conveyors).toHaveLength(2);
-    expect(built.workpieces).toHaveLength(4);
+    // Industrial Sort template (Discobolus A6 / Kouros S5) has colored workpieces + semantic zones + prism obstacle
+    const sortTpl = findEnvironmentTemplate("env-tpl-industrial-sort");
+    expect(sortTpl).not.toBeNull();
+    const builtSort = sortTpl!.buildScene(0.6);
+    expect(builtSort.zones?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(builtSort.workpieces.length).toBeGreaterThanOrEqual(3);
+    expect(builtSort.obstacles.length).toBeGreaterThanOrEqual(1);
 
-    const yamlText = serializeEnvironmentYaml(built);
+    // Legacy template alias resolves transparently
+    const legacyObs = findEnvironmentTemplate("env-tpl-obstacle-course");
+    expect(legacyObs).not.toBeNull();
+
+    // AMR Arena template (Nike R2) has multi-shape obstacles (box + cylinder) and keep-out/waypoint zones
+    const amrTpl = findEnvironmentTemplate("env-tpl-amr-arena");
+    expect(amrTpl).not.toBeNull();
+    const amrScene = amrTpl!.buildScene(1.2);
+    expect(amrScene.obstacles.some((o) => o.shape === "box")).toBe(true);
+    expect(amrScene.obstacles.some((o) => o.shape === "cylinder")).toBe(true);
+    expect(amrScene.zones?.some((z) => z.kind === "keep_out")).toBe(true);
+    expect(amrScene.zones?.some((z) => z.kind === "waypoint")).toBe(true);
+
+    const yamlText = serializeEnvironmentYaml(builtSort);
     expect(yamlText).toContain("kind: hiyelx.working_environment");
-    expect(yamlText).toContain("conv-infeed");
+    expect(yamlText).toContain('schema_version: "2"');
+    expect(yamlText).toContain("zones:");
 
     const parsed = parseEnvironmentYaml(yamlText);
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
-      expect(parsed.scene.conveyors).toHaveLength(2);
-      expect(parsed.scene.workpieces).toHaveLength(4);
-      expect(parsed.scene.dropZone[0]).toBeCloseTo(built.dropZone[0], 3);
+      expect(parsed.scene.zones?.length).toBe(builtSort.zones?.length);
+      expect(parsed.scene.obstacles).toHaveLength(builtSort.obstacles.length);
+      expect(parsed.scene.workpieces).toHaveLength(builtSort.workpieces.length);
+      expect(parsed.scene.dropZone[0]).toBeCloseTo(builtSort.dropZone[0], 3);
     }
 
     const badYaml = parseEnvironmentYaml("- not-a-mapping");

@@ -1,4 +1,14 @@
-"""Built-in reference Robot Design packages (starting with canonical SO-101 arm)."""
+"""Curated @hiyelx Verified Robot Design packages (Community publisher: ``@hiyelx``).
+
+Ancient Greek Sculpture Robotics Lineup — zero-axis-shift URDF + manifest parity across
+Python ``MultiLimbKinematics``, 500 Hz ``HIYELX Forge`` (MuJoCo), and Studio 3D WebGL:
+
+1. ``community/hiyelx/nike-r2@1.0.0``        — HIYELX Nike R2 (2-Wheel Diff-Drive AMR · Track 1)
+2. ``community/hiyelx/kouros-s5@1.0.0``      — HIYELX Kouros S5 (5-DOF Desktop Arm + Jaw · Track 2)
+3. ``community/hiyelx/laocoon-b8@1.0.0``     — HIYELX Laocoon B8 (2x4-DOF Bimanual · Track 3)
+4. ``community/hiyelx/discobolus-a6@1.0.0``  — HIYELX Discobolus A6 (6-DOF Industrial Arm · Pro)
+5. ``community/hiyelx/apollo-g2@1.0.0``      — HIYELX Apollo G2 (2-Axis Optical Pan-Tilt Gimbal)
+"""
 
 from __future__ import annotations
 
@@ -12,29 +22,152 @@ from hiyelx.design.models import (
 )
 from hiyelx.design.package import LoadedRobotDesign, dump_manifest_yaml, load_robot_design
 
-SO101_URDF_XML = """<?xml version="1.0"?>
-<robot name="so101_arm">
+APOLLO_G2_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_apollo_g2">
   <link name="base_link">
-    <inertial><mass value="0.65"/><origin xyz="0 0 0.03"/></inertial>
+    <inertial><mass value="1.20"/><origin xyz="0 0 0.026"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.026"/>
+      <geometry><cylinder radius="0.065" length="0.052"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.026"/>
+      <geometry><cylinder radius="0.065" length="0.052"/></geometry>
+    </collision>
+  </link>
+
+  <link name="pan_yoke_link">
+    <inertial><mass value="0.32"/><origin xyz="0 0 0.043"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.043"/>
+      <geometry><box size="0.052 0.088 0.086"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.043"/>
+      <geometry><box size="0.052 0.088 0.086"/></geometry>
+    </collision>
+  </link>
+  <joint name="pan_yaw" type="revolute">
+    <parent link="base_link"/>
+    <child link="pan_yoke_link"/>
+    <origin xyz="0 0 0.055" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.9671" upper="2.9671" velocity="4.5" effort="2.0"/>
+  </joint>
+
+  <link name="tilt_head_link">
+    <inertial><mass value="0.26"/><origin xyz="0.014 0 0"/></inertial>
+    <visual>
+      <origin xyz="0.014 0 0"/>
+      <geometry><box size="0.074 0.064 0.048"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0.014 0 0"/>
+      <geometry><box size="0.074 0.064 0.048"/></geometry>
+    </collision>
+  </link>
+  <joint name="tilt_pitch" type="revolute">
+    <parent link="pan_yoke_link"/>
+    <child link="tilt_head_link"/>
+    <origin xyz="0 0 0.088" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-0.7854" upper="1.3090" velocity="4.0" effort="1.6"/>
+  </joint>
+
+  <link name="optical_tip"/>
+  <joint name="head_to_optical_tip" type="fixed">
+    <parent link="tilt_head_link"/>
+    <child link="optical_tip"/>
+    <origin xyz="0.062 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>
+"""
+
+NIKE_R2_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_nike_r2">
+  <link name="chassis_link">
+    <inertial><mass value="3.60"/><origin xyz="0 0 0.085"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.085"/>
+      <geometry><box size="0.34 0.24 0.08"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.085"/>
+      <geometry><box size="0.34 0.24 0.08"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="-0.13 0 0.028"/>
+      <geometry><sphere radius="0.028"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="-0.13 0 0.028"/>
+      <geometry><sphere radius="0.028"/></geometry>
+    </collision>
+  </link>
+
+  <link name="left_wheel_link">
+    <inertial><mass value="0.38"/><origin xyz="0 0 0"/></inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="chassis_link"/>
+    <child link="left_wheel_link"/>
+    <origin xyz="0.04 0.142 0.055" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="14.0" effort="3.5"/>
+  </joint>
+
+  <link name="right_wheel_link">
+    <inertial><mass value="0.38"/><origin xyz="0 0 0"/></inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="chassis_link"/>
+    <child link="right_wheel_link"/>
+    <origin xyz="0.04 -0.142 0.055" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="14.0" effort="3.5"/>
+  </joint>
+</robot>
+"""
+
+KOUROS_S5_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_kouros_s5">
+  <link name="base_link">
+    <inertial><mass value="0.72"/><origin xyz="0 0 0.03"/></inertial>
     <visual>
       <origin xyz="0 0 0.03"/>
-      <geometry><cylinder radius="0.055" length="0.06"/></geometry>
+      <geometry><cylinder radius="0.056" length="0.06"/></geometry>
     </visual>
     <collision>
       <origin xyz="0 0 0.03"/>
-      <geometry><cylinder radius="0.055" length="0.06"/></geometry>
+      <geometry><cylinder radius="0.056" length="0.06"/></geometry>
     </collision>
   </link>
 
   <link name="shoulder_link">
-    <inertial><mass value="0.22"/><origin xyz="0 0 0.035"/></inertial>
+    <inertial><mass value="0.22"/><origin xyz="0 0 0.033"/></inertial>
     <visual>
-      <origin xyz="0 0 0.035"/>
-      <geometry><box size="0.05 0.045 0.07"/></geometry>
+      <origin xyz="0 0 0.033"/>
+      <geometry><box size="0.050 0.048 0.066"/></geometry>
     </visual>
     <collision>
-      <origin xyz="0 0 0.035"/>
-      <geometry><box size="0.05 0.045 0.07"/></geometry>
+      <origin xyz="0 0 0.033"/>
+      <geometry><box size="0.050 0.048 0.066"/></geometry>
     </collision>
   </link>
   <joint name="shoulder_pan" type="revolute">
@@ -46,39 +179,39 @@ SO101_URDF_XML = """<?xml version="1.0"?>
   </joint>
 
   <link name="upper_arm_link">
-    <inertial><mass value="0.24"/><origin xyz="0 0 0.065"/></inertial>
+    <inertial><mass value="0.24"/><origin xyz="0 0 0.060"/></inertial>
     <visual>
-      <origin xyz="0 0 0.065"/>
-      <geometry><box size="0.036 0.034 0.13"/></geometry>
+      <origin xyz="0 0 0.060"/>
+      <geometry><cylinder radius="0.022" length="0.120"/></geometry>
     </visual>
     <collision>
-      <origin xyz="0 0 0.065"/>
-      <geometry><box size="0.036 0.034 0.13"/></geometry>
+      <origin xyz="0 0 0.060"/>
+      <geometry><cylinder radius="0.022" length="0.120"/></geometry>
     </collision>
   </link>
   <joint name="shoulder_lift" type="revolute">
     <parent link="shoulder_link"/>
     <child link="upper_arm_link"/>
-    <origin xyz="0.030 0 0.055" rpy="0 0 0"/>
+    <origin xyz="0.028 0 0.056" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
     <limit lower="-1.5708" upper="1.5708" velocity="3.5" effort="2.2"/>
   </joint>
 
   <link name="lower_arm_link">
-    <inertial><mass value="0.18"/><origin xyz="0 0 0.060"/></inertial>
+    <inertial><mass value="0.18"/><origin xyz="0 0 0.057"/></inertial>
     <visual>
-      <origin xyz="0 0 0.060"/>
-      <geometry><box size="0.032 0.030 0.12"/></geometry>
+      <origin xyz="0 0 0.057"/>
+      <geometry><cylinder radius="0.019" length="0.114"/></geometry>
     </visual>
     <collision>
-      <origin xyz="0 0 0.060"/>
-      <geometry><box size="0.032 0.030 0.12"/></geometry>
+      <origin xyz="0 0 0.057"/>
+      <geometry><cylinder radius="0.019" length="0.114"/></geometry>
     </collision>
   </link>
   <joint name="elbow_flex" type="revolute">
     <parent link="upper_arm_link"/>
     <child link="lower_arm_link"/>
-    <origin xyz="0 0 0.116" rpy="0 0 0"/>
+    <origin xyz="0 0 0.120" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
     <limit lower="-1.7453" upper="1.7453" velocity="3.8" effort="1.8"/>
   </joint>
@@ -87,84 +220,551 @@ SO101_URDF_XML = """<?xml version="1.0"?>
     <inertial><mass value="0.12"/><origin xyz="0 0 0.030"/></inertial>
     <visual>
       <origin xyz="0 0 0.030"/>
-      <geometry><box size="0.028 0.028 0.06"/></geometry>
+      <geometry><cylinder radius="0.016" length="0.060"/></geometry>
     </visual>
     <collision>
       <origin xyz="0 0 0.030"/>
-      <geometry><box size="0.028 0.028 0.06"/></geometry>
+      <geometry><cylinder radius="0.016" length="0.060"/></geometry>
     </collision>
   </link>
   <joint name="wrist_flex" type="revolute">
     <parent link="lower_arm_link"/>
     <child link="wrist_link"/>
-    <origin xyz="0 0 0.112" rpy="0 0 0"/>
+    <origin xyz="0 0 0.114" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
     <limit lower="-1.6581" upper="1.6581" velocity="4.2" effort="1.2"/>
   </joint>
 
   <link name="wrist_roll_link">
-    <inertial><mass value="0.09"/><origin xyz="0 0 0.025"/></inertial>
+    <inertial><mass value="0.09"/><origin xyz="0 0 0.023"/></inertial>
     <visual>
-      <origin xyz="0 0 0.025"/>
-      <geometry><cylinder radius="0.022" length="0.045"/></geometry>
+      <origin xyz="0 0 0.023"/>
+      <geometry><cylinder radius="0.016" length="0.046"/></geometry>
     </visual>
     <collision>
-      <origin xyz="0 0 0.025"/>
-      <geometry><cylinder radius="0.022" length="0.045"/></geometry>
+      <origin xyz="0 0 0.023"/>
+      <geometry><cylinder radius="0.016" length="0.046"/></geometry>
     </collision>
   </link>
   <joint name="wrist_roll" type="revolute">
     <parent link="wrist_link"/>
     <child link="wrist_roll_link"/>
-    <origin xyz="0 0 0.061" rpy="0 0 0"/>
+    <origin xyz="0 0 0.060" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
-    <limit lower="-2.7925" upper="2.7925" velocity="4.5" effort="1.0"/>
+    <limit lower="-2.6180" upper="2.6180" velocity="4.5" effort="1.0"/>
   </joint>
 
   <link name="jaw_link">
-    <inertial><mass value="0.05"/><origin xyz="0.015 0 0.025"/></inertial>
+    <inertial><mass value="0.06"/><origin xyz="0.012 0 0.022"/></inertial>
     <visual>
-      <origin xyz="0.015 0 0.025"/>
-      <geometry><box size="0.012 0.022 0.055"/></geometry>
+      <origin xyz="0.012 0 0.022"/>
+      <geometry><box size="0.024 0.014 0.044"/></geometry>
     </visual>
     <collision>
-      <origin xyz="0.015 0 0.025"/>
-      <geometry><box size="0.012 0.022 0.055"/></geometry>
+      <origin xyz="0.012 0 0.022"/>
+      <geometry><box size="0.024 0.014 0.044"/></geometry>
     </collision>
   </link>
   <joint name="gripper_jaw" type="revolute">
     <parent link="wrist_roll_link"/>
     <child link="jaw_link"/>
-    <origin xyz="0.020 0 0.045" rpy="0 0 0"/>
+    <origin xyz="0.015 0 0.044" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
-    <limit lower="-0.15" upper="1.25" velocity="5.0" effort="0.9"/>
+    <limit lower="0.0" upper="1.05" velocity="4.0" effort="0.9"/>
   </joint>
 
   <link name="tool0"/>
-  <joint name="flange_to_tool0" type="fixed">
+  <joint name="wrist_to_tool0" type="fixed">
     <parent link="wrist_roll_link"/>
     <child link="tool0"/>
-    <origin xyz="0 0 0.095" rpy="0 0 0"/>
+    <origin xyz="0 0 0.088" rpy="0 0 0"/>
   </joint>
 </robot>
 """
 
+LAOCOON_B8_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_laocoon_b8">
+  <link name="torso_link">
+    <inertial><mass value="5.40"/><origin xyz="0 0 0.22"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.015"/>
+      <geometry><box size="0.22 0.28 0.03"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.015"/>
+      <geometry><box size="0.22 0.28 0.03"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0 0 0.225"/>
+      <geometry><box size="0.14 0.24 0.39"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.225"/>
+      <geometry><box size="0.14 0.24 0.39"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.02 0 0.455"/>
+      <geometry><box size="0.10 0.14 0.07"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0.02 0 0.455"/>
+      <geometry><box size="0.10 0.14 0.07"/></geometry>
+    </collision>
+  </link>
 
-def write_so101_reference_design(
+  <!-- LEFT ARM (4-DOF: shoulder_yaw/pitch, elbow_pitch, wrist_pitch + left_tool0) -->
+  <link name="left_shoulder_hub">
+    <inertial><mass value="0.22"/><origin xyz="0.01 0.034 0"/></inertial>
+    <visual>
+      <origin xyz="0 0.034 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.026" length="0.068"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0.034 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.026" length="0.068"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_shoulder_yaw" type="revolute">
+    <parent link="torso_link"/>
+    <child link="left_shoulder_hub"/>
+    <origin xyz="0.02 0.12 0.37" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.5708" upper="1.5708" velocity="3.2" effort="6.0"/>
+  </joint>
+
+  <link name="left_upper_arm_link">
+    <inertial><mass value="0.34"/><origin xyz="0 0 0.085"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.085"/>
+      <geometry><cylinder radius="0.022" length="0.170"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.085"/>
+      <geometry><cylinder radius="0.022" length="0.170"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_shoulder_pitch" type="revolute">
+    <parent link="left_shoulder_hub"/>
+    <child link="left_upper_arm_link"/>
+    <origin xyz="0.02 0.068 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="2.0944" velocity="3.2" effort="6.0"/>
+  </joint>
+
+  <link name="left_forearm_link">
+    <inertial><mass value="0.24"/><origin xyz="0 0 0.0775"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0775"/>
+      <geometry><cylinder radius="0.020" length="0.155"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0775"/>
+      <geometry><cylinder radius="0.020" length="0.155"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_elbow_pitch" type="revolute">
+    <parent link="left_upper_arm_link"/>
+    <child link="left_forearm_link"/>
+    <origin xyz="0 0 0.170" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.92" upper="1.92" velocity="3.6" effort="4.2"/>
+  </joint>
+
+  <link name="left_wrist_link">
+    <inertial><mass value="0.14"/><origin xyz="0 0 0.024"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.024"/>
+      <geometry><cylinder radius="0.017" length="0.048"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.024"/>
+      <geometry><cylinder radius="0.017" length="0.048"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_wrist_pitch" type="revolute">
+    <parent link="left_forearm_link"/>
+    <child link="left_wrist_link"/>
+    <origin xyz="0 0 0.155" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.7453" upper="1.7453" velocity="4.2" effort="2.6"/>
+  </joint>
+
+  <link name="left_tool0"/>
+  <joint name="left_wrist_to_tool0" type="fixed">
+    <parent link="left_wrist_link"/>
+    <child link="left_tool0"/>
+    <origin xyz="0 0 0.072" rpy="0 0 0"/>
+  </joint>
+
+  <!-- RIGHT ARM (Mirrored 4-DOF: shoulder_yaw/pitch, elbow_pitch, wrist_pitch + right_tool0) -->
+  <link name="right_shoulder_hub">
+    <inertial><mass value="0.22"/><origin xyz="0.01 -0.034 0"/></inertial>
+    <visual>
+      <origin xyz="0 -0.034 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.026" length="0.068"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 -0.034 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.026" length="0.068"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_shoulder_yaw" type="revolute">
+    <parent link="torso_link"/>
+    <child link="right_shoulder_hub"/>
+    <origin xyz="0.02 -0.12 0.37" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.5708" upper="1.5708" velocity="3.2" effort="6.0"/>
+  </joint>
+
+  <link name="right_upper_arm_link">
+    <inertial><mass value="0.34"/><origin xyz="0 0 0.085"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.085"/>
+      <geometry><cylinder radius="0.022" length="0.170"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.085"/>
+      <geometry><cylinder radius="0.022" length="0.170"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_shoulder_pitch" type="revolute">
+    <parent link="right_shoulder_hub"/>
+    <child link="right_upper_arm_link"/>
+    <origin xyz="0.02 -0.068 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.5708" upper="2.0944" velocity="3.2" effort="6.0"/>
+  </joint>
+
+  <link name="right_forearm_link">
+    <inertial><mass value="0.24"/><origin xyz="0 0 0.0775"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0775"/>
+      <geometry><cylinder radius="0.020" length="0.155"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0775"/>
+      <geometry><cylinder radius="0.020" length="0.155"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_elbow_pitch" type="revolute">
+    <parent link="right_upper_arm_link"/>
+    <child link="right_forearm_link"/>
+    <origin xyz="0 0 0.170" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.92" upper="1.92" velocity="3.6" effort="4.2"/>
+  </joint>
+
+  <link name="right_wrist_link">
+    <inertial><mass value="0.14"/><origin xyz="0 0 0.024"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.024"/>
+      <geometry><cylinder radius="0.017" length="0.048"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.024"/>
+      <geometry><cylinder radius="0.017" length="0.048"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_wrist_pitch" type="revolute">
+    <parent link="right_forearm_link"/>
+    <child link="right_wrist_link"/>
+    <origin xyz="0 0 0.155" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.7453" upper="1.7453" velocity="4.2" effort="2.6"/>
+  </joint>
+
+  <link name="right_tool0"/>
+  <joint name="right_wrist_to_tool0" type="fixed">
+    <parent link="right_wrist_link"/>
+    <child link="right_tool0"/>
+    <origin xyz="0 0 0.072" rpy="0 0 0"/>
+  </joint>
+</robot>
+"""
+
+DISCOBOLUS_A6_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_discobolus_a6">
+  <link name="base_link">
+    <inertial><mass value="5.50"/><origin xyz="0 0 0.06"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.06"/>
+      <geometry><cylinder radius="0.085" length="0.12"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.06"/>
+      <geometry><cylinder radius="0.085" length="0.12"/></geometry>
+    </collision>
+  </link>
+
+  <link name="shoulder_link">
+    <inertial><mass value="1.80"/><origin xyz="0 0 0.0325"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0325"/>
+      <geometry><cylinder radius="0.055" length="0.065"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0325"/>
+      <geometry><cylinder radius="0.055" length="0.065"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint_1" type="revolute">
+    <parent link="base_link"/>
+    <child link="shoulder_link"/>
+    <origin xyz="0 0 0.125" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.9671" upper="2.9671" velocity="3.14" effort="45.0"/>
+  </joint>
+
+  <link name="upper_arm_link">
+    <inertial><mass value="2.40"/><origin xyz="0 0 0.13"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.13"/>
+      <geometry><cylinder radius="0.042" length="0.26"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.13"/>
+      <geometry><cylinder radius="0.042" length="0.26"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint_2" type="revolute">
+    <parent link="shoulder_link"/>
+    <child link="upper_arm_link"/>
+    <origin xyz="0 0.044 0.06" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.92" upper="1.92" velocity="2.8" effort="42.0"/>
+  </joint>
+
+  <link name="elbow_link">
+    <inertial><mass value="1.40"/><origin xyz="0 0 0.0725"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0725"/>
+      <geometry><cylinder radius="0.035" length="0.145"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0725"/>
+      <geometry><cylinder radius="0.035" length="0.145"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint_3" type="revolute">
+    <parent link="upper_arm_link"/>
+    <child link="elbow_link"/>
+    <origin xyz="0 -0.038 0.26" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.35" upper="2.35" velocity="3.14" effort="28.0"/>
+  </joint>
+
+  <link name="forearm_link">
+    <inertial><mass value="1.00"/><origin xyz="0 0 0.0575"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0575"/>
+      <geometry><cylinder radius="0.030" length="0.115"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0575"/>
+      <geometry><cylinder radius="0.030" length="0.115"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint_4" type="revolute">
+    <parent link="elbow_link"/>
+    <child link="forearm_link"/>
+    <origin xyz="0 0 0.145" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="3.8" effort="16.0"/>
+  </joint>
+
+  <link name="wrist_link">
+    <inertial><mass value="0.65"/><origin xyz="0 0 0.0375"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0375"/>
+      <geometry><cylinder radius="0.026" length="0.075"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0375"/>
+      <geometry><cylinder radius="0.026" length="0.075"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint_5" type="revolute">
+    <parent link="forearm_link"/>
+    <child link="wrist_link"/>
+    <origin xyz="0 0 0.115" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.18" upper="2.18" velocity="4.0" effort="12.0"/>
+  </joint>
+
+  <link name="flange_link">
+    <inertial><mass value="0.30"/><origin xyz="0 0 0.015"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.015"/>
+      <geometry><cylinder radius="0.030" length="0.030"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.015"/>
+      <geometry><cylinder radius="0.030" length="0.030"/></geometry>
+    </collision>
+  </link>
+  <joint name="joint_6" type="revolute">
+    <parent link="wrist_link"/>
+    <child link="flange_link"/>
+    <origin xyz="0 0 0.075" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="5.0" effort="8.0"/>
+  </joint>
+</robot>
+"""
+
+# Backward-compatible XML constant aliases
+PAN_TILT_GIMBAL_URDF_XML = APOLLO_G2_URDF_XML
+ROVER_DIFF_URDF_XML = NIKE_R2_URDF_XML
+SO101_URDF_XML = KOUROS_S5_URDF_XML
+BIMANUAL_STARTER_URDF_XML = LAOCOON_B8_URDF_XML
+ARM_6DOF_PRO_URDF_XML = DISCOBOLUS_A6_URDF_XML
+
+
+def write_apollo_g2_design(
     dest_dir: str | Path,
     *,
-    visibility: AssetVisibility = "local",
+    visibility: AssetVisibility = "community",
     owner_workspace_id: str | None = None,
     author: str = "hiyelx",
+    design_id: str = "apollo-g2",
 ) -> LoadedRobotDesign:
-    """Write the canonical SO-101 5-DOF Arm + Jaw Gripper design package to ``dest_dir``."""
+    """Write HIYELX Apollo G2 (2-Axis Optical Pan-Tilt Gimbal) Robot Design to ``dest_dir``."""
     out = Path(dest_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    (out / "model.urdf").write_text(SO101_URDF_XML, encoding="utf-8")
+    (out / "model.urdf").write_text(APOLLO_G2_URDF_XML, encoding="utf-8")
 
     manifest = RobotDesignManifest(
-        id="so101-arm",
-        name="SO-101 Desktop Manipulator (5-DOF + Gripper)",
+        id=design_id,
+        name="HIYELX Apollo G2 · 2-Axis Optical Gimbal",
+        version="1.0.0",
+        archetype="gimbal",
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        license="Apache-2.0",
+        description=(
+            "Balanced 2-DOF optical pan-tilt platform (pan_yaw + tilt_pitch) with forward +X "
+            "RGB-D camera_mount and head imu_mount for visual tracking and stabilization labs."
+        ),
+        tags=("apollo", "gimbal", "optics", "2-axis", "verified"),
+        urdf="model.urdf",
+        floating_base=False,
+        kinematic_groups={
+            "gimbal": KinematicGroupSpec(
+                joints=("pan_yaw", "tilt_pitch"),
+                end_effector_link="optical_tip",
+                role="gimbal",
+            ),
+        },
+        mounts=(
+            MountFrameSpec(
+                name="camera_mount",
+                parent_link="tilt_head_link",
+                origin_xyz=(0.062, 0.0, 0.0),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("vision", "spatial"),
+            ),
+            MountFrameSpec(
+                name="imu_mount",
+                parent_link="tilt_head_link",
+                origin_xyz=(0.0, 0.0, 0.032),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("spatial", "feedback"),
+            ),
+        ),
+        default_bindings={
+            "pan_yaw": "sim.servo",
+            "tilt_pitch": "sim.servo",
+        },
+    )
+    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
+    return load_robot_design(out)
+
+
+def write_nike_r2_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+    design_id: str = "nike-r2",
+) -> LoadedRobotDesign:
+    """Write HIYELX Nike R2 (2-Wheel Differential-Drive AMR Rover) design to ``dest_dir``."""
+    out = Path(dest_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.urdf").write_text(NIKE_R2_URDF_XML, encoding="utf-8")
+
+    manifest = RobotDesignManifest(
+        id=design_id,
+        name="HIYELX Nike R2 · Autonomous Mobile Rover",
+        version="1.0.0",
+        archetype="amr_diff",
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        license="Apache-2.0",
+        description=(
+            "Academy Track 1: Differential-drive autonomous mobile rover with dual BLDC traction, "
+            "quadrature encoders, 360-deg LiDAR turret, front RGB-D camera, and chassis IMU."
+        ),
+        tags=("nike", "track-1", "amr", "mobile", "verified"),
+        urdf="model.urdf",
+        floating_base=True,
+        kinematic_groups={
+            "drive": KinematicGroupSpec(
+                joints=("left_wheel_joint", "right_wheel_joint"),
+                end_effector_link="chassis_link",
+                role="mobile_base",
+            ),
+        },
+        mounts=(
+            MountFrameSpec(
+                name="lidar_mount",
+                parent_link="chassis_link",
+                origin_xyz=(0.05, 0.0, 0.145),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("spatial",),
+            ),
+            MountFrameSpec(
+                name="front_camera_mount",
+                parent_link="chassis_link",
+                origin_xyz=(0.17, 0.0, 0.10),
+                origin_rpy=(0.0, 0.1, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="imu_mount",
+                parent_link="chassis_link",
+                origin_xyz=(0.0, 0.0, 0.125),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("spatial", "feedback"),
+            ),
+        ),
+        default_bindings={
+            "left_wheel_joint": "sim.bldc",
+            "right_wheel_joint": "sim.bldc",
+        },
+    )
+    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
+    return load_robot_design(out)
+
+
+def write_kouros_s5_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+    design_id: str = "kouros-s5",
+) -> LoadedRobotDesign:
+    """Write HIYELX Kouros S5 (5-DOF Desktop Arm + Jaw Gripper, SO-101 compatible)."""
+    out = Path(dest_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.urdf").write_text(KOUROS_S5_URDF_XML, encoding="utf-8")
+
+    manifest = RobotDesignManifest(
+        id=design_id,
+        name="HIYELX Kouros S5 · 5-DOF Desktop Arm",
         version="1.0.0",
         archetype="arm",
         visibility=visibility,
@@ -172,9 +772,10 @@ def write_so101_reference_design(
         author=author,
         license="Apache-2.0",
         description=(
-            "Canonical LeRobot-compatible 5-DOF desktop arm + single-jaw gripper "
-            "ready for HIYELX Forge simulation and STS3215/MG996R bench calibration."
+            "Academy Track 2: LeRobot & SO-101 compatible 5-DOF desktop manipulator with parallel "
+            "jaw gripper and wrist camera for FK/IK, Guided Calibration, PolicyShield, and Cortex."
         ),
+        tags=("kouros", "track-2", "desktop", "physical-ai", "lerobot", "verified"),
         urdf="model.urdf",
         floating_base=False,
         kinematic_groups={
@@ -199,14 +800,14 @@ def write_so101_reference_design(
             MountFrameSpec(
                 name="wrist_camera_mount",
                 parent_link="wrist_roll_link",
-                origin_xyz=(0.032, 0.0, 0.025),
+                origin_xyz=(0.030, 0.0, 0.024),
                 origin_rpy=(0.0, 0.35, 0.0),
                 accepted_categories=("vision",),
             ),
             MountFrameSpec(
                 name="tool0",
                 parent_link="wrist_roll_link",
-                origin_xyz=(0.0, 0.0, 0.095),
+                origin_xyz=(0.0, 0.0, 0.088),
                 origin_rpy=(0.0, 0.0, 0.0),
                 accepted_categories=("actuator", "feedback", "vision"),
             ),
@@ -224,97 +825,212 @@ def write_so101_reference_design(
     return load_robot_design(out)
 
 
-BIMANUAL_STARTER_URDF_XML = """<?xml version="1.0"?>
-<robot name="hiyelx_bimanual_starter">
-  <link name="torso_link">
-    <inertial><mass value="4.2"/><origin xyz="0 0 0.22"/></inertial>
-    <visual>
-      <origin xyz="0 0 0.22"/>
-      <geometry><box size="0.16 0.26 0.44"/></geometry>
-    </visual>
-    <collision>
-      <origin xyz="0 0 0.22"/>
-      <geometry><box size="0.16 0.26 0.44"/></geometry>
-    </collision>
-  </link>
+def write_laocoon_b8_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+    design_id: str = "laocoon-b8",
+) -> LoadedRobotDesign:
+    """Write HIYELX Laocoon B8 (2x4-DOF Dual-Arm Bimanual Platform + Dual Grippers)."""
+    out = Path(dest_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.urdf").write_text(LAOCOON_B8_URDF_XML, encoding="utf-8")
 
-  <link name="left_upper_link">
-    <inertial><mass value="0.32"/><origin xyz="0 0 0.08"/></inertial>
-    <visual>
-      <origin xyz="0 0 0.08"/>
-      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
-    </visual>
-    <collision>
-      <origin xyz="0 0 0.08"/>
-      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
-    </collision>
-  </link>
-  <joint name="left_shoulder_pitch" type="revolute">
-    <parent link="torso_link"/>
-    <child link="left_upper_link"/>
-    <origin xyz="0.0 0.16 0.38" rpy="0 0 0"/>
-    <axis xyz="0 1 0"/>
-    <limit lower="-1.65" upper="1.65" velocity="3.2" effort="4.5"/>
-  </joint>
+    manifest = RobotDesignManifest(
+        id=design_id,
+        name="HIYELX Laocoon B8 · Dual-Arm Bimanual (2x4-DOF)",
+        version="1.0.0",
+        archetype="bimanual",
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        license="Apache-2.0",
+        description=(
+            "Academy Track 3: Symmetric flush-shoulder 2x4-DOF dual-arm bimanual platform "
+            "(shoulder_yaw, shoulder_pitch, elbow_pitch, wrist_pitch) with dual grippers, head "
+            "RGB-D visor, bimanual handover, and cross-arm collision checking."
+        ),
+        tags=("laocoon", "track-3", "bimanual", "multi-limb", "verified"),
+        urdf="model.urdf",
+        floating_base=False,
+        kinematic_groups={
+            "arm_left": KinematicGroupSpec(
+                joints=(
+                    "left_shoulder_yaw",
+                    "left_shoulder_pitch",
+                    "left_elbow_pitch",
+                    "left_wrist_pitch",
+                ),
+                end_effector_link="left_tool0",
+                role="manipulator",
+            ),
+            "arm_right": KinematicGroupSpec(
+                joints=(
+                    "right_shoulder_yaw",
+                    "right_shoulder_pitch",
+                    "right_elbow_pitch",
+                    "right_wrist_pitch",
+                ),
+                end_effector_link="right_tool0",
+                role="manipulator",
+            ),
+        },
+        mounts=(
+            MountFrameSpec(
+                name="head_camera_mount",
+                parent_link="torso_link",
+                origin_xyz=(0.075, 0.0, 0.46),
+                origin_rpy=(0.0, 0.35, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="left_tool0",
+                parent_link="left_wrist_link",
+                origin_xyz=(0.0, 0.0, 0.072),
+                accepted_categories=("actuator", "feedback"),
+            ),
+            MountFrameSpec(
+                name="right_tool0",
+                parent_link="right_wrist_link",
+                origin_xyz=(0.0, 0.0, 0.072),
+                accepted_categories=("actuator", "feedback"),
+            ),
+        ),
+        default_bindings={
+            "left_shoulder_yaw": "sim.servo",
+            "left_shoulder_pitch": "sim.servo",
+            "left_elbow_pitch": "sim.servo",
+            "left_wrist_pitch": "sim.servo",
+            "right_shoulder_yaw": "sim.servo",
+            "right_shoulder_pitch": "sim.servo",
+            "right_elbow_pitch": "sim.servo",
+            "right_wrist_pitch": "sim.servo",
+        },
+    )
+    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
+    return load_robot_design(out)
 
-  <link name="left_forearm_link">
-    <inertial><mass value="0.20"/><origin xyz="0 0 0.07"/></inertial>
-    <visual>
-      <origin xyz="0 0 0.07"/>
-      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
-    </visual>
-    <collision>
-      <origin xyz="0 0 0.07"/>
-      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
-    </collision>
-  </link>
-  <joint name="left_elbow_flex" type="revolute">
-    <parent link="left_upper_link"/>
-    <child link="left_forearm_link"/>
-    <origin xyz="0 0 0.16" rpy="0 0 0"/>
-    <axis xyz="0 1 0"/>
-    <limit lower="-1.75" upper="1.75" velocity="3.6" effort="3.0"/>
-  </joint>
 
-  <link name="right_upper_link">
-    <inertial><mass value="0.32"/><origin xyz="0 0 0.08"/></inertial>
-    <visual>
-      <origin xyz="0 0 0.08"/>
-      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
-    </visual>
-    <collision>
-      <origin xyz="0 0 0.08"/>
-      <geometry><cylinder radius="0.026" length="0.16"/></geometry>
-    </collision>
-  </link>
-  <joint name="right_shoulder_pitch" type="revolute">
-    <parent link="torso_link"/>
-    <child link="right_upper_link"/>
-    <origin xyz="0.0 -0.16 0.38" rpy="0 0 0"/>
-    <axis xyz="0 1 0"/>
-    <limit lower="-1.65" upper="1.65" velocity="3.2" effort="4.5"/>
-  </joint>
+def write_discobolus_a6_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+    design_id: str = "discobolus-a6",
+) -> LoadedRobotDesign:
+    """Write HIYELX Discobolus A6 (6-DOF Spherical-Wrist Industrial Arm)."""
+    out = Path(dest_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.urdf").write_text(DISCOBOLUS_A6_URDF_XML, encoding="utf-8")
 
-  <link name="right_forearm_link">
-    <inertial><mass value="0.20"/><origin xyz="0 0 0.07"/></inertial>
-    <visual>
-      <origin xyz="0 0 0.07"/>
-      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
-    </visual>
-    <collision>
-      <origin xyz="0 0 0.07"/>
-      <geometry><cylinder radius="0.022" length="0.14"/></geometry>
-    </collision>
-  </link>
-  <joint name="right_elbow_flex" type="revolute">
-    <parent link="right_upper_link"/>
-    <child link="right_forearm_link"/>
-    <origin xyz="0 0 0.16" rpy="0 0 0"/>
-    <axis xyz="0 1 0"/>
-    <limit lower="-1.75" upper="1.75" velocity="3.6" effort="3.0"/>
-  </joint>
-</robot>
-"""
+    manifest = RobotDesignManifest(
+        id=design_id,
+        name="HIYELX Discobolus A6 · 6-DOF Industrial Arm",
+        version="1.0.0",
+        archetype="arm",
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        license="Apache-2.0",
+        description=(
+            "Professional 6-DOF spherical-wrist industrial manipulator (Z-Y-Y-Z-Y-Z) with ISO "
+            "tool0 flange, wrist camera mount, and 6-axis F/T mount for SE(3) TOPP-RA and Forge CI."
+        ),
+        tags=("discobolus", "professional", "6-dof", "industrial", "se3", "verified"),
+        urdf="model.urdf",
+        floating_base=False,
+        kinematic_groups={
+            "arm": KinematicGroupSpec(
+                joints=("joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"),
+                end_effector_link="flange_link",
+                role="manipulator",
+            ),
+        },
+        mounts=(
+            MountFrameSpec(
+                name="tool0",
+                parent_link="flange_link",
+                origin_xyz=(0.0, 0.0, 0.065),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("actuator", "feedback"),
+            ),
+            MountFrameSpec(
+                name="wrist_camera_mount",
+                parent_link="wrist_link",
+                origin_xyz=(0.042, 0.0, 0.045),
+                origin_rpy=(0.0, 0.25, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="wrist_ft_mount",
+                parent_link="flange_link",
+                origin_xyz=(0.0, 0.0, 0.030),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("feedback", "spatial"),
+            ),
+        ),
+        default_bindings={
+            "joint_1": "sim.servo",
+            "joint_2": "sim.servo",
+            "joint_3": "sim.servo",
+            "joint_4": "sim.servo",
+            "joint_5": "sim.servo",
+            "joint_6": "sim.servo",
+        },
+    )
+    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
+    return load_robot_design(out)
+
+
+# Backward-compatible factory wrappers
+def write_pan_tilt_gimbal_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+) -> LoadedRobotDesign:
+    return write_apollo_g2_design(
+        dest_dir,
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+    )
+
+
+def write_rover_diff_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+) -> LoadedRobotDesign:
+    return write_nike_r2_design(
+        dest_dir,
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+    )
+
+
+def write_so101_reference_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "local",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+) -> LoadedRobotDesign:
+    """Backward-compatible SO-101 initializer writing the Kouros S5 5-DOF URDF."""
+    return write_kouros_s5_design(
+        dest_dir,
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        design_id="so101-arm",
+    )
 
 
 def write_bimanual_starter_design(
@@ -324,65 +1040,48 @@ def write_bimanual_starter_design(
     owner_workspace_id: str | None = None,
     author: str = "hiyelx",
 ) -> LoadedRobotDesign:
-    """Write a branching Dual-Arm Bimanual reference Robot Design package to ``dest_dir``."""
-    out = Path(dest_dir).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "model.urdf").write_text(BIMANUAL_STARTER_URDF_XML, encoding="utf-8")
-
-    manifest = RobotDesignManifest(
-        id="hiyelx-bimanual-starter",
-        name="HIYELX Dual-Arm Bimanual Starter (4-DOF)",
-        version="1.0.0",
-        archetype="bimanual",
+    return write_laocoon_b8_design(
+        dest_dir,
         visibility=visibility,
         owner_workspace_id=owner_workspace_id,
         author=author,
-        license="Apache-2.0",
-        description=(
-            "Branching dual-arm URDF starter validating multi-chain kinematics, "
-            "head vision mount, and bimanual HIYELX Forge physics."
-        ),
-        urdf="model.urdf",
-        floating_base=False,
-        kinematic_groups={
-            "arm_left": KinematicGroupSpec(
-                joints=("left_shoulder_pitch", "left_elbow_flex"),
-                end_effector_link="left_forearm_link",
-                role="manipulator",
-            ),
-            "arm_right": KinematicGroupSpec(
-                joints=("right_shoulder_pitch", "right_elbow_flex"),
-                end_effector_link="right_forearm_link",
-                role="manipulator",
-            ),
-        },
-        mounts=(
-            MountFrameSpec(
-                name="head_camera_mount",
-                parent_link="torso_link",
-                origin_xyz=(0.085, 0.0, 0.44),
-                origin_rpy=(0.0, 0.25, 0.0),
-                accepted_categories=("vision",),
-            ),
-            MountFrameSpec(
-                name="left_tool0",
-                parent_link="left_forearm_link",
-                origin_xyz=(0.0, 0.0, 0.14),
-                accepted_categories=("actuator", "feedback"),
-            ),
-            MountFrameSpec(
-                name="right_tool0",
-                parent_link="right_forearm_link",
-                origin_xyz=(0.0, 0.0, 0.14),
-                accepted_categories=("actuator", "feedback"),
-            ),
-        ),
-        default_bindings={
-            "left_shoulder_pitch": "sim.servo",
-            "left_elbow_flex": "sim.servo",
-            "right_shoulder_pitch": "sim.servo",
-            "right_elbow_flex": "sim.servo",
-        },
     )
-    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
-    return load_robot_design(out)
+
+
+def write_arm_6dof_pro_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+) -> LoadedRobotDesign:
+    return write_discobolus_a6_design(
+        dest_dir,
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+    )
+
+
+def seed_verified_hiyelx_designs(
+    library_root: str | Path,
+    *,
+    overwrite: bool = False,
+) -> tuple[LoadedRobotDesign, ...]:
+    """Seed all 5 curated ``@hiyelx`` Ancient Greek Sculpture designs under ``library_root``."""
+    root = Path(library_root).resolve() / "designs" / "community" / "hiyelx"
+    specs = (
+        ("discobolus-a6", write_discobolus_a6_design),
+        ("kouros-s5", write_kouros_s5_design),
+        ("laocoon-b8", write_laocoon_b8_design),
+        ("nike-r2", write_nike_r2_design),
+        ("apollo-g2", write_apollo_g2_design),
+    )
+    seeded: list[LoadedRobotDesign] = []
+    for design_id, writer in specs:
+        target = root / design_id / "1.0.0"
+        if overwrite or not (target / "design.yaml").is_file():
+            seeded.append(writer(target, visibility="community", author="hiyelx"))
+        else:
+            seeded.append(load_robot_design(target))
+    return tuple(seeded)

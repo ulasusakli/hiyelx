@@ -1,0 +1,100 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
+import { useStudioUiStore } from "../../features/shell/uiStore.ts";
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  useStudioUiStore.setState({
+    activeView: "projects",
+    activeProfile: "sim",
+    selectedNodeId: null,
+    activeEdgeKind: "dependency",
+    commandPaletteOpen: false,
+  });
+});
+
+describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance", () => {
+  it("shows honest empty states in Motion and Simulate for a brand-new blank machine, enforces design-first HAL governance, binds mount ports into robot.yaml, and unlocks live Motion after assigning a design", () => {
+    render(<StudioApp />);
+
+    // 1. Create a brand-new blank machine via the 3-field New Machine modal
+    fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
+    fireEvent.change(screen.getByLabelText("Machine Name"), {
+      target: { value: "Bespoke Optical Rig #09" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Create Machine/ }));
+    expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
+
+    // 2. Switch to Motion -> MUST NOT show phantom 5-DOF Kouros S5 or 3D Preview!
+    const primaryNav = screen.getByRole("navigation", { name: "Primary studio sections" });
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
+
+    const motionEmpty = screen.getByLabelText("Unconfigured machine motion empty state");
+    expect(motionEmpty).toBeInTheDocument();
+    expect(motionEmpty).toHaveTextContent("Bespoke Optical Rig #09");
+    expect(screen.queryByText(/HIYELX Kouros S5/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("3D Kinematic Preview")).not.toBeInTheDocument();
+
+    // 3. Switch to Simulate -> MUST NOT show phantom robot either!
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Simulate" }));
+    const simEmpty = screen.getByLabelText("Unconfigured machine simulation empty state");
+    expect(simEmpty).toBeInTheDocument();
+    expect(simEmpty).toHaveTextContent("Bespoke Optical Rig #09");
+
+    // 4. Click 1-click CTA from Simulate empty state -> jumps straight to Builder & opens HIYELX Registry on Robot Designs tab
+    fireEvent.click(
+      within(simEmpty).getByRole("button", { name: /Assign Robot Design \/ Import URDF/i }),
+    );
+    const registryDialog = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
+    expect(registryDialog).toBeInTheDocument();
+    expect(
+      within(registryDialog).getByRole("tab", { name: /Robot Designs/i }),
+    ).toHaveAttribute("aria-selected", "true");
+
+    // 5. Apply HIYELX Apollo G2 (2-Axis Gimbal) directly from Robot Designs tab
+    fireEvent.click(within(registryDialog).getByRole("button", { name: /HIYELX Apollo G2/i }));
+    fireEvent.click(within(registryDialog).getByRole("button", { name: /Apply Robot Design/i }));
+
+    // 6. Now open Registry again -> add a Vision camera bound cleanly to mount:camera_mount!
+    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/i }));
+    const registryAfterDesign = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
+    fireEvent.click(within(registryAfterDesign).getByRole("tab", { name: /HAL Components/i }));
+
+    // Filter to vision category so camera component is selected
+    const catFilter = within(registryAfterDesign).getByRole("group", {
+      name: "Filter components by category",
+    });
+    fireEvent.click(within(catFilter).getByRole("button", { name: "vision" }));
+
+    const bindingSelect = within(registryAfterDesign).getByLabelText(
+      "Component mount or joint binding",
+    ) as HTMLSelectElement;
+    expect(bindingSelect.value).toBe("mount:camera_mount");
+
+    fireEvent.click(
+      within(registryAfterDesign).getByRole("button", { name: /Add Component to Machine/i }),
+    );
+
+    // 7. Flowchart & Code (robot.yaml) reflect the exact mount:camera_mount binding
+    expect(screen.getAllByText("mount:camera_mount").length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole("tab", { name: "Code" }));
+    const yamlEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
+    expect(yamlEditor.value).toContain("design_ref: community/hiyelx/apollo-g2@1.0.0");
+    expect(yamlEditor.value).toContain("mount: camera_mount");
+
+    // 8. Switch to Motion -> unconfigured empty state is GONE and 2-DOF Apollo G2 is active!
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
+    expect(
+      screen.queryByLabelText("Unconfigured machine motion empty state"),
+    ).not.toBeInTheDocument();
+    const activeMachineBadge = screen.getByLabelText("Active robot machine");
+    expect(activeMachineBadge).toHaveTextContent("Bespoke Optical Rig #09");
+    expect(activeMachineBadge).toHaveTextContent("2-Axis");
+  });
+});

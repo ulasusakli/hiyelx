@@ -52,7 +52,7 @@ export function NewMachineModal({
     wsLocations.find((l) => l.id === defaultLocationId)?.id ??
     wsLocations[0]?.id ??
     "";
-  const derivedSlug = slugifyName(machineName || "apex-cell-05");
+  const derivedSlug = slugifyName(machineName || "discobolus-cell-02");
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -169,9 +169,9 @@ export function NewMachineModal({
           </div>
 
           <p className="rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-500">
-            Every machine starts clean. Inside <strong>Machine Configuration</strong> you can
-            configure Connection settings, assemble Components/Folders/Triggers/Jobs in{" "}
-            <strong>Builder</strong>, or author directly in <strong>Code</strong>.
+            Every machine starts clean. Add <strong>Resources &amp; Frames</strong> in Builder,
+            verify in <strong>3D Motion</strong> and <strong>HIYELX Pulse / Forge</strong>, and
+            drive locally via <span className="font-mono text-slate-700">hiyelx.Machine</span>.
           </p>
 
           <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">

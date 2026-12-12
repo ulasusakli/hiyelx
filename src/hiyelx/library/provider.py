@@ -155,6 +155,15 @@ class LocalFsLibraryProvider:
                 / manifest.id
                 / manifest.version
             )
+        if manifest.visibility == "community":
+            return (
+                self._root
+                / "designs"
+                / "community"
+                / manifest.publisher_slug
+                / manifest.id
+                / manifest.version
+            )
         return self._root / "designs" / manifest.visibility / manifest.id / manifest.version
 
     def _iter_design_dirs(self) -> list[Path]:
@@ -218,13 +227,34 @@ class LocalFsLibraryProvider:
         context: LibraryAccessContext,
     ) -> LoadedRobotDesign | None:
         cleaned = ref.strip()
+        legacy_id_map = {
+            "arm-6dof": "discobolus-a6",
+            "so101-arm": "kouros-s5",
+            "bimanual-starter": "laocoon-b8",
+            "rover-diff": "nike-r2",
+            "pan-tilt-gimbal": "apollo-g2",
+        }
+        candidate_refs = {cleaned}
+        for old_id, new_id in legacy_id_map.items():
+            if f"/{old_id}@" in cleaned:
+                candidate_refs.add(cleaned.replace(f"/{old_id}@", f"/{new_id}@"))
+            elif cleaned.startswith(f"{old_id}@"):
+                candidate_refs.add(f"{new_id}{cleaned[len(old_id):]}")
+
         for ddir in self._iter_design_dirs():
             try:
                 loaded = load_robot_design(ddir)
             except DesignPackageError:
                 continue
             m = loaded.manifest
-            if m.qualified_ref == cleaned or f"{m.id}@{m.version}" == cleaned:
+            legacy_community_ref = (
+                f"community/{m.id}@{m.version}" if m.visibility == "community" else None
+            )
+            if (
+                m.qualified_ref in candidate_refs
+                or f"{m.id}@{m.version}" in candidate_refs
+                or (legacy_community_ref is not None and legacy_community_ref in candidate_refs)
+            ):
                 if not context.can_view(
                     visibility=m.visibility,
                     owner_workspace_id=m.owner_workspace_id,
@@ -291,6 +321,7 @@ class LocalFsLibraryProvider:
             raise LibraryError(f"design {ref!r} not found in library")
         m = source.manifest
         ws_id = target_workspace_id or context.workspace_id
+        fork_author = ws_id if target_visibility == "workspace" and ws_id else "local"
         forked_manifest = RobotDesignManifest.model_validate(
             {
                 **m.model_dump(mode="python"),
@@ -298,6 +329,7 @@ class LocalFsLibraryProvider:
                 "visibility": target_visibility,
                 "owner_workspace_id": ws_id if target_visibility == "workspace" else None,
                 "allowed_locations": (),
+                "author": fork_author,
                 "forked_from": m.qualified_ref,
             }
         )

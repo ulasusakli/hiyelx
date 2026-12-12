@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import degrees, isfinite
+from math import ceil, degrees, floor, isfinite, pi
 
 import yaml
 
@@ -57,8 +57,9 @@ def _actuator_settings_for_joint(
     max_vel_rad_s: float,
     max_effort_nm: float,
 ) -> dict[str, object]:
-    lower_deg = round(degrees(lower_rad), 2)
-    upper_deg = round(degrees(upper_rad), 2)
+    # Round outward to 0.01 deg so exact URDF radian endpoints remain inside the servo limits.
+    lower_deg = floor(degrees(lower_rad) * 100.0) / 100.0
+    upper_deg = ceil(degrees(upper_rad) * 100.0) / 100.0
     if lower_deg >= upper_deg:
         lower_deg, upper_deg = -180.0, 180.0
     max_speed_deg_s = round(max(10.0, degrees(max_vel_rad_s)), 2)
@@ -69,6 +70,11 @@ def _actuator_settings_for_joint(
             "min_aperture_m": 0.0,
             "max_aperture_m": 0.08,
             "max_force_n": round(max(10.0, max_trq * 12.0), 2),
+        }
+    if model == "sim.bldc":
+        return {
+            "max_rpm": round(max(30.0, max_vel_rad_s * 60.0 / (2.0 * pi)), 1),
+            "max_torque_nm": max_trq,
         }
     if model == "sim.servo":
         return {

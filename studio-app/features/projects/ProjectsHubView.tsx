@@ -27,7 +27,6 @@ import { STARTER_TEMPLATES, type StarterTemplate } from "@hiyelx/project-engine"
 import {
   type LocationNode,
   type MachineFleetRecord,
-  type RolloutTag,
   type StudioDeployMode,
   type Workspace,
 } from "@hiyelx/workspace-engine";
@@ -62,8 +61,48 @@ function getMachineRuntimeStatus(
   return { active: false, label: "Standby", tone: "standby" };
 }
 
-function RobotSilhouette({ template }: { readonly template: string | null | undefined }) {
-  if (template === "diff-drive" || template === "canonical-mock-rover") {
+function RobotSilhouette({
+  template,
+  designRef,
+  componentCount,
+}: {
+  readonly template: string | null | undefined;
+  readonly designRef?: string | null | undefined;
+  readonly componentCount?: number | undefined;
+}) {
+  const refLower = (designRef ?? "").toLowerCase();
+  const isUnconfiguredBlank =
+    !designRef &&
+    (componentCount ?? 0) === 0 &&
+    (!template || template === "blank" || template === "blank-robot" || template === "custom");
+
+  if (isUnconfiguredBlank) {
+    return (
+      <svg width="124" height="62" viewBox="0 0 176 92" fill="none" aria-hidden="true">
+        <ellipse cx="88" cy="74" rx="44" ry="7.5" fill="#cbd5e1" fillOpacity="0.35" />
+        <rect
+          x="52"
+          y="26"
+          width="72"
+          height="38"
+          rx="10"
+          fill="#ffffff"
+          stroke="#94a3b8"
+          strokeWidth="1.6"
+          strokeDasharray="5 4"
+        />
+        <line x1="88" y1="37" x2="88" y2="53" stroke="#64748b" strokeWidth="1.8" strokeLinecap="round" />
+        <line x1="80" y1="45" x2="96" y2="45" stroke="#64748b" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  if (
+    refLower.includes("nike-r2") ||
+    refLower.includes("rover") ||
+    template === "nike-r2" ||
+    template === "diff-drive" ||
+    template === "canonical-mock-rover"
+  ) {
     return (
       <svg width="124" height="62" viewBox="0 0 176 92" fill="none" aria-hidden="true">
         <ellipse cx="88" cy="72" rx="54" ry="8.5" fill="#cbd5e1" fillOpacity="0.45" />
@@ -78,7 +117,12 @@ function RobotSilhouette({ template }: { readonly template: string | null | unde
       </svg>
     );
   }
-  if (template === "gimbal") {
+  if (
+    refLower.includes("apollo-g2") ||
+    refLower.includes("gimbal") ||
+    template === "apollo-g2" ||
+    template === "gimbal"
+  ) {
     return (
       <svg width="124" height="62" viewBox="0 0 176 92" fill="none" aria-hidden="true">
         <ellipse cx="88" cy="74" rx="38" ry="7.5" fill="#cbd5e1" fillOpacity="0.45" />
@@ -86,6 +130,28 @@ function RobotSilhouette({ template }: { readonly template: string | null | unde
         <path d="M 64 31 A 24 24 0 0 0 112 31" stroke="#475569" strokeWidth="2.8" fill="none" />
         <rect x="74" y="23" width="28" height="19" rx="5" fill="#ffffff" stroke="#2563eb" strokeWidth="1.6" />
         <circle cx="88" cy="32.5" r="4.8" fill="#1e293b" />
+      </svg>
+    );
+  }
+  if (
+    refLower.includes("laocoon-b8") ||
+    refLower.includes("bimanual") ||
+    template === "laocoon-b8"
+  ) {
+    return (
+      <svg width="124" height="62" viewBox="0 0 176 92" fill="none" aria-hidden="true">
+        <ellipse cx="88" cy="75" rx="56" ry="8" fill="#cbd5e1" fillOpacity="0.45" />
+        <rect x="72" y="42" width="32" height="30" rx="6" fill="#ffffff" stroke="#334155" strokeWidth="1.8" />
+        <line x1="72" y1="48" x2="46" y2="28" stroke="#1e293b" strokeWidth="4.4" strokeLinecap="round" />
+        <line x1="46" y1="28" x2="32" y2="44" stroke="#64748b" strokeWidth="3.6" strokeLinecap="round" />
+        <line x1="104" y1="48" x2="130" y2="28" stroke="#1e293b" strokeWidth="4.4" strokeLinecap="round" />
+        <line x1="130" y1="28" x2="144" y2="44" stroke="#64748b" strokeWidth="3.6" strokeLinecap="round" />
+        <circle cx="72" cy="48" r="4" fill="#ffffff" stroke="#2563eb" strokeWidth="1.6" />
+        <circle cx="104" cy="48" r="4" fill="#ffffff" stroke="#2563eb" strokeWidth="1.6" />
+        <circle cx="46" cy="28" r="3.6" fill="#ffffff" stroke="#2563eb" strokeWidth="1.6" />
+        <circle cx="130" cy="28" r="3.6" fill="#ffffff" stroke="#2563eb" strokeWidth="1.6" />
+        <circle cx="32" cy="44" r="2.8" fill="#2563eb" />
+        <circle cx="144" cy="44" r="2.8" fill="#2563eb" />
       </svg>
     );
   }
@@ -102,11 +168,28 @@ function RobotSilhouette({ template }: { readonly template: string | null | unde
   );
 }
 
-function rolloutTone(tag: RolloutTag): string {
-  if (tag === "stable") return "border-emerald-200 bg-emerald-50 text-emerald-700";
-  if (tag === "staging") return "border-amber-200 bg-amber-50 text-amber-700";
-  return "border-sky-200 bg-sky-50 text-sky-700";
-}
+const PRESEED_WORKFLOW_STEPS = [
+  {
+    step: "1",
+    label: "Configure",
+    detail: "Resources & Frame Tree",
+  },
+  {
+    step: "2",
+    label: "Motion",
+    detail: "Live 3D Scene & IK",
+  },
+  {
+    step: "3",
+    label: "Simulate",
+    detail: "HIYELX Pulse & Forge",
+  },
+  {
+    step: "4",
+    label: "Connect",
+    detail: "hiyelx.Machine SDK",
+  },
+] as const;
 
 export function ProjectsHubView({
   projects,
@@ -510,7 +593,7 @@ export function ProjectsHubView({
               </h1>
               <p className="mt-1 text-xs text-slate-500">
                 {activeLocation?.description ||
-                  "Click any machine card to open its Connection, Builder, Code, Motion, and 3D Simulation workspace."}
+                  "Select a machine to configure resources & frames, verify motion in 3D, simulate locally, or connect via hiyelx.Machine."}
               </p>
             </div>
 
@@ -542,6 +625,29 @@ export function ProjectsHubView({
                 New Machine
               </button>
             </div>
+          </div>
+
+          {/* Crisp Pre-Seed Local-First Workflow Strip */}
+          <div
+            aria-label="HIYELX Pre-Seed workflow"
+            className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-200/80 bg-white p-2.5 shadow-2xs sm:grid-cols-4"
+          >
+            {PRESEED_WORKFLOW_STEPS.map((item) => (
+              <div
+                key={item.step}
+                className="flex items-center gap-2.5 rounded-xl bg-slate-50/80 px-3 py-2"
+              >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-900 font-mono text-[10px] font-bold text-white">
+                  {item.step}
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-[11.5px] font-semibold text-slate-900">
+                    {item.label}
+                  </p>
+                  <p className="truncate font-mono text-[10px] text-slate-500">{item.detail}</p>
+                </div>
+              </div>
+            ))}
           </div>
 
           {/* All / Active / Standby Status Bar + Category Filter + Search */}
@@ -711,11 +817,11 @@ export function ProjectsHubView({
                             <Activity className="h-2.5 w-2.5" aria-hidden="true" />
                             {runtimeStatus.label}
                           </span>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${rolloutTone(machine.rolloutTag)}`}
-                          >
-                            {machine.rolloutTag}
-                          </span>
+                          {summary && (
+                            <span className="rounded-full border border-slate-200 bg-white/90 px-2 py-0.5 font-mono text-[9.5px] font-medium text-slate-600">
+                              {summary.engineLabel}
+                            </span>
+                          )}
                           <span className="font-mono text-[10px] text-slate-400">
                             {machine.slug}
                           </span>
@@ -762,15 +868,25 @@ export function ProjectsHubView({
                         )}
 
                         <p className="mt-1 font-mono text-[10.5px] text-slate-400">
-                          {summary ? `${summary.componentCount} components · ` : ""}
-                          1 Main{subCount > 0 ? ` · ${subCount} Sub` : ""}
+                          {summary
+                            ? summary.componentCount > 0
+                              ? `${summary.templateLabel} · ${summary.componentCount} resources${
+                                  summary.frameCount > 0 ? ` · ${summary.frameCount} frames` : ""
+                                }`
+                              : "Blank machine · ready to configure"
+                            : "Local machine"}
+                          {subCount > 0 ? ` · ${subCount} Sub` : ""}
                           {remoteCount > 0 ? ` · ${remoteCount} Remote` : ""}
                           {configDoc ? ` · ${formatRelativeTime(configDoc.updatedAt)}` : ""}
                         </p>
                       </div>
 
                       <div className="shrink-0">
-                        <RobotSilhouette template={configDoc?.manifest.project.template} />
+                        <RobotSilhouette
+                          template={configDoc?.manifest.project.template}
+                          designRef={summary?.designRef}
+                          componentCount={summary?.componentCount}
+                        />
                       </div>
                     </div>
 
@@ -872,16 +988,16 @@ export function ProjectsHubView({
             </div>
           )}
 
-          {/* Subtle Quick Local Demos Bar (Bottom history.sqlite3 strip removed) */}
+          {/* Compact Local Sandbox Starters (Subordinate to primary Fleet & New Machine flow) */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 px-1 pt-3 text-[11px] text-slate-400">
-            <span>Quick local demos:</span>
+            <span className="font-mono text-[10.5px]">Local sandbox starters:</span>
             <div className="flex flex-wrap items-center gap-1.5">
               {STARTER_TEMPLATES.map((template) => (
                 <button
                   key={template}
                   type="button"
                   onClick={() => onCreateFromStarter(template)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
+                  className="rounded-lg border border-slate-200/90 bg-white px-2.5 py-1 font-mono text-[10.5px] text-slate-600 transition hover:border-slate-300 hover:text-slate-900"
                 >
                   + {template}
                 </button>

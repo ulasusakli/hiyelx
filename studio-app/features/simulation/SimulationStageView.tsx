@@ -35,6 +35,7 @@ import type {
   ForgeSyntheticDatasetSummary,
   ForgeVerificationReport,
   LibraryDesignDetail,
+  LiveMachineState,
   PolicyShieldEvaluation,
   PolicyShieldScenario,
   StudioApiClient,
@@ -44,12 +45,20 @@ import {
   analyzePose,
   buildKinematicChainFromRobotConfig,
   computeLinkPositions,
+  extractKinematicGroupsFromRobotConfig,
   getChainMaxReachM,
   getDefaultJointPositions,
-  getPresetKinematicChain,
+  pointToObstacleDistanceM,
+  resolveChainArchetype,
+  resolveMachineFrameTree,
   solveIk,
+  tryGetPresetKinematicChain,
   type JointPositions,
+  type KinematicChainSpec,
+  type KinematicGroupChain,
+  type Pose2D,
 } from "@hiyelx/kinematics-engine";
+import { resolveRobotDesignForConfig } from "../configuration/designCatalogStore.ts";
 import {
   TelemetryRingBuffer,
   classifyFault,
@@ -61,16 +70,20 @@ import {
 } from "./ForgePhysicsPanel.tsx";
 import {
   WebGLRobotStage,
+  type CompanionLimbStageInput,
   type LinkVisualMeshOverride,
   type StageCameraPreset,
   type StageContactVector,
   type StageMountFrameSpec,
 } from "./WebGLRobotStage.tsx";
+import { WorldFrameTreeOverlay } from "./WorldFrameTreeOverlay.tsx";
 import { detectCadMeshFormat } from "./meshLoader.ts";
 import type { ForgeKernelStatus } from "../configuration/simulationEngines.ts";
 import {
   createDefaultSharedScene,
   evaluateDynamicWorld,
+  getSceneZones,
+  toWorkspaceObstacles,
   type DynamicWorkpiece,
   type RealToSimHandoff,
   type SharedMotionHandoff,
@@ -132,30 +145,16 @@ function buildSparkPath(values: readonly number[], width: number, height: number
     .join(" ");
 }
 
-export function SimulationStageView({
-  projectTemplate,
-  robotConfig = null,
-  robotYaml = "",
-  configRevision = 0,
-  physicsEngine,
-  apiClient = null,
-  forgeKernelStatus = null,
-  onChangePhysicsEngine,
-  onEmitFaultLog,
-  sharedScene: externalScene,
-  onChangeSharedScene,
-  motionHandoff = null,
-  realToSimHandoff = null,
-  onDismissRealToSim,
-  onOpenMotion,
-  onOpenBuilderEnvironment,
-}: {
+export interface SimulationStageViewProps {
   readonly projectTemplate: string | null | undefined;
+  readonly machineName?: string;
   readonly robotConfig?: RobotConfig | null;
   readonly robotYaml?: string;
+  readonly customDesigns?: readonly LibraryDesignDetail[];
   readonly configRevision?: number;
   readonly physicsEngine: PhysicsEngine;
   readonly apiClient?: StudioApiClient | null;
+  readonly liveExternalState?: LiveMachineState | null;
   readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly onChangePhysicsEngine: (engine: PhysicsEngine) => void;
   readonly onEmitFaultLog: (record: StructuredLogRecord) => void;
@@ -166,18 +165,150 @@ export function SimulationStageView({
   readonly onDismissRealToSim?: () => void;
   readonly onOpenMotion?: () => void;
   readonly onOpenBuilderEnvironment?: () => void;
-}) {
-  const chain = useMemo(
-    () =>
-      buildKinematicChainFromRobotConfig(robotConfig) ?? getPresetKinematicChain(projectTemplate),
-    [projectTemplate, robotConfig],
+  readonly onOpenBuilderDesigns?: () => void;
+  readonly onOpenBuilderComponents?: () => void;
+  readonly onEditComponentFrame?: (componentId: string) => void;
+}
+
+export function SimulationStageView(props: SimulationStageViewProps) {
+  const {
+    projectTemplate,
+    machineName,
+    robotConfig = null,
+    customDesigns = [],
+    motionHandoff = null,
+    onOpenBuilderDesigns,
+    onOpenBuilderComponents,
+  } = props;
+
+  const resolvedDesign = useMemo(
+    () => resolveRobotDesignForConfig(robotConfig, customDesigns),
+    [robotConfig, customDesigns],
   );
+  const kinematicGroups = useMemo(
+    () => extractKinematicGroupsFromRobotConfig(robotConfig, resolvedDesign),
+    [robotConfig, resolvedDesign],
+  );
+  const resolvedChain = useMemo(() => {
+    if (kinematicGroups.length > 0) {
+      const matched = motionHandoff?.chainId
+        ? kinematicGroups.find((g) => g.chain.id === motionHandoff.chainId)
+        : undefined;
+      return (matched ?? kinematicGroups[0]!).chain;
+    }
+    const fromYaml = buildKinematicChainFromRobotConfig(robotConfig, resolvedDesign);
+    if (fromYaml) return fromYaml;
+    if (!robotConfig) return tryGetPresetKinematicChain(projectTemplate);
+    return null;
+  }, [kinematicGroups, motionHandoff?.chainId, projectTemplate, robotConfig, resolvedDesign]);
+
+  if (!resolvedChain) {
+    const displayName = machineName || robotConfig?.robot.name || "Current Machine";
+    const componentCount = robotConfig?.components.length ?? 0;
+    return (
+      <section
+        aria-label="Live 3D Simulation and Verification Stage"
+        className="flex min-h-[600px] flex-1 items-center justify-center bg-[#eef3f9] p-8 text-slate-900"
+      >
+        <div
+          aria-label="Unconfigured machine simulation empty state"
+          className="w-full max-w-lg rounded-3xl border border-slate-200/90 bg-white p-8 text-center shadow-[0_12px_36px_rgba(15,23,42,0.06)]"
+        >
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-950 text-emerald-400">
+            <Box className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <h2 className="mt-4 text-base font-semibold tracking-tight text-slate-950">
+            No Simulation Twin Bound for {displayName}
+          </h2>
+          <p className="mt-2 text-xs leading-relaxed text-slate-600">
+            Assign a verified HIYELX Robot Platform or import a URDF design in Builder so HIYELX
+            Pulse &amp; Forge can compile this machine&apos;s exact kinematic and physical model.
+          </p>
+          <div className="mt-4 inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-[10.5px] text-slate-600">
+            <span>{componentCount} component(s)</span>
+            <span>·</span>
+            <span>{robotConfig?.robot.design_ref ?? "No design_ref bound"}</span>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+            {onOpenBuilderComponents && (
+              <button
+                type="button"
+                onClick={onOpenBuilderComponents}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-950 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-600"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Arm / Components
+              </button>
+            )}
+            {onOpenBuilderDesigns && (
+              <button
+                type="button"
+                onClick={onOpenBuilderDesigns}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700"
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                Assign Robot Design / Import URDF
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <SimulationStageWorkspace
+      {...props}
+      kinematicGroups={kinematicGroups}
+      chain={resolvedChain}
+    />
+  );
+}
+
+function SimulationStageWorkspace({
+  robotConfig = null,
+  robotYaml = "",
+  configRevision = 0,
+  physicsEngine,
+  apiClient = null,
+  liveExternalState = null,
+  forgeKernelStatus = null,
+  onChangePhysicsEngine,
+  onEmitFaultLog,
+  sharedScene: externalScene,
+  onChangeSharedScene,
+  motionHandoff = null,
+  realToSimHandoff = null,
+  onDismissRealToSim,
+  onOpenMotion,
+  onOpenBuilderEnvironment,
+  onEditComponentFrame,
+  kinematicGroups,
+  chain,
+}: SimulationStageViewProps & {
+  readonly kinematicGroups: readonly KinematicGroupChain[];
+  readonly chain: KinematicChainSpec;
+}) {
+  const companionGroups = useMemo(
+    () => kinematicGroups.filter((g) => g.chain.id !== chain.id),
+    [kinematicGroups, chain.id],
+  );
+  const archetype = useMemo(() => resolveChainArchetype(chain), [chain]);
   const maxReachM = useMemo(() => getChainMaxReachM(chain), [chain]);
 
   const [fallbackScene, setFallbackScene] = useState<SharedSimulationScene>(() =>
     createDefaultSharedScene(maxReachM),
   );
   const scene = externalScene ?? fallbackScene;
+  const sceneZones = useMemo(() => getSceneZones(scene), [scene]);
+  const staticFrameObstacles = useMemo(
+    () => resolveMachineFrameTree(robotConfig).plannerObstacles,
+    [robotConfig],
+  );
+  const workspaceObstacles = useMemo(
+    () => [...toWorkspaceObstacles(scene), ...staticFrameObstacles],
+    [scene, staticFrameObstacles],
+  );
   const updateScene = (updater: (prev: SharedSimulationScene) => SharedSimulationScene) => {
     const next = updater(scene);
     if (onChangeSharedScene) {
@@ -190,22 +321,38 @@ export function SimulationStageView({
   const [joints, setJoints] = useState<Record<string, number>>(() =>
     getDefaultJointPositions(chain),
   );
+  const [companionJointsMap, setCompanionJointsMap] = useState<
+    Readonly<Record<string, JointPositions>>
+  >({});
+  const [activeBasePose2D, setActiveBasePose2D] = useState<Pose2D | null>(() =>
+    archetype === "amr_diff" ? { x: 0, y: 0, theta: 0 } : null,
+  );
   const [gripperApertureM, setGripperApertureM] = useState<number>(
     () => chain.gripper?.maxApertureM ?? 0.06,
   );
   const [graspedPartId, setGraspedPartId] = useState<string | null>(null);
   const [placedPartIds, setPlacedPartIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [placedPositions, setPlacedPositions] = useState<
+    Readonly<Record<string, readonly [number, number, number]>>
+  >({});
   const [simTimeS, setSimTimeS] = useState<number>(0);
   const [stepCount, setStepCount] = useState<number>(0);
   const [running, setRunning] = useState<boolean>(false);
   const [safeStopped, setSafeStopped] = useState<boolean>(false);
+  const lastAppliedExternalCmdRevRef = useRef<number>(0);
   const [lastFaultReason, setLastFaultReason] = useState<string | null>(null);
   const [activeFault, setActiveFault] = useState<SimulationFaultKind | null>(null);
   const [readOnlyLocked, setReadOnlyLocked] = useState<boolean>(true);
   const [streamHz, setStreamHz] = useState<15 | 20 | 30>(20);
   const [speedMult, setSpeedMult] = useState<(typeof SPEED_OPTIONS)[number]>(1.0);
   const [scenarioId, setScenarioId] = useState<ScenarioId>(() =>
-    motionHandoff ? "motion_handoff" : chain.gripper ? "conveyor_pick" : "obstacle_scan",
+    motionHandoff
+      ? "motion_handoff"
+      : archetype === "amr_diff" || archetype === "gimbal"
+        ? "obstacle_scan"
+        : chain.gripper && scene.conveyors.length > 0
+          ? "conveyor_pick"
+          : "pick_and_place",
   );
   const [showContactForces, setShowContactForces] = useState<boolean>(true);
   const [physicsTuning, setPhysicsTuning] = useState<ForgePhysicsTuning>({
@@ -377,11 +524,13 @@ export function SimulationStageView({
         action: "init",
         session_id: forgeSessionIdRef.current,
         robot_yaml: robotYaml,
-        obstacles: scene.obstacles.map((obs) => ({
+        obstacles: workspaceObstacles.map((obs) => ({
           id: obs.id,
-          label: obs.label,
-          position_xyz: [obs.x, obs.y, obs.z] as const,
-          size_xyz: [obs.sizeM, obs.sizeM, obs.sizeM] as const,
+          label: obs.name,
+          position_xyz: obs.position,
+          size_xyz:
+            obs.sizeXyz ??
+            ([obs.radiusM * 2, obs.radiusM * 2, obs.radiusM * 2] as const),
         })),
         conveyors: scene.conveyors.map((conv) => ({
           id: conv.id,
@@ -396,7 +545,7 @@ export function SimulationStageView({
         dynamic_bodies: scene.workpieces.map((wp) => ({
           id: wp.id,
           label: wp.name,
-          shape: wp.shape,
+          shape: wp.shape === "cube" ? "box" : wp.shape,
           position_xyz: [wp.position[0], wp.position[1], wp.position[2]] as const,
           size_xyz: [wp.sizeM, wp.sizeM, wp.sizeM] as const,
           mass_kg: wp.massKg,
@@ -423,8 +572,8 @@ export function SimulationStageView({
     forgeReady,
     robotYaml,
     scene.conveyors,
-    scene.obstacles,
     scene.workpieces,
+    workspaceObstacles,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ]);
 
@@ -603,6 +752,9 @@ export function SimulationStageView({
   async function handleGenerateSyntheticEpisodes() {
     setGeneratingEpisodes(true);
     const frames = buildVerificationFrames();
+    const taskInstruction =
+      motionHandoff?.taskInstruction?.trim() ||
+      `Execute ${motionHandoff?.planId ?? chain.id} under physical domain randomization.`;
     if (forgeReady && apiClient) {
       try {
         const res = await apiClient.sendForgeCommand({
@@ -615,7 +767,7 @@ export function SimulationStageView({
           mass_scale_pct: 15,
           friction_scale_pct: 20,
           damping_scale_pct: 15,
-          task_instruction: `Execute ${motionHandoff?.planId ?? chain.id} under physical domain randomization.`,
+          task_instruction: taskInstruction,
         });
         if (res.synthetic_dataset) {
           setSyntheticDataset(res.synthetic_dataset);
@@ -642,7 +794,7 @@ export function SimulationStageView({
     setSyntheticDataset({
       schema: "hiyelx.synthetic_dataset.v2",
       robot_id: robotConfig?.robot.id ?? chain.id,
-      task_instruction: `Execute ${motionHandoff?.planId ?? chain.id} under physical domain randomization.`,
+      task_instruction: taskInstruction,
       total_episodes: episodes.length,
       success_count: episodes.length,
       edge_case_count: 0,
@@ -734,11 +886,16 @@ export function SimulationStageView({
           scenario: activeScenario,
           robot_yaml: robotYaml || undefined,
           current_positions: currentPositions,
-          obstacles: scene.obstacles.map((o) => ({
-            name: o.label,
-            shape: "box" as const,
-            position: [o.x, o.y, o.z] as const,
-            size_xyz_m: [o.sizeM, o.sizeM, o.sizeM] as const,
+          obstacles: workspaceObstacles.map((o) => ({
+            name: o.name,
+            shape: o.shape === "sphere" ? ("sphere" as const) : ("box" as const),
+            position: o.position,
+            ...(o.shape === "sphere"
+              ? { radius_m: o.radiusM }
+              : {
+                  size_xyz_m:
+                    o.sizeXyz ?? ([o.radiusM * 2, o.radiusM * 2, o.radiusM * 2] as const),
+                }),
           })),
         });
         setPolicyAudit(res.evaluation);
@@ -930,6 +1087,12 @@ export function SimulationStageView({
     setStepCount(0);
     setGraspedPartId(null);
     setPlacedPartIds(new Set());
+    setPlacedPositions({});
+    setCompanionJointsMap({});
+    const firstPt = motionHandoff.trajectory.points[0];
+    setActiveBasePose2D(
+      firstPt?.basePose2D ?? (archetype === "amr_diff" ? { x: 0, y: 0, theta: 0 } : null),
+    );
     setSafeStopped(false);
     setActiveFault(null);
     setLastFaultReason(null);
@@ -970,12 +1133,21 @@ export function SimulationStageView({
 
   useEffect(() => {
     setJoints(getDefaultJointPositions(chain));
+    setCompanionJointsMap({});
+    setActiveBasePose2D(archetype === "amr_diff" ? { x: 0, y: 0, theta: 0 } : null);
     setGripperApertureM(chain.gripper?.maxApertureM ?? 0.06);
     if (!motionHandoff) {
-      setScenarioId(chain.gripper ? "conveyor_pick" : "obstacle_scan");
+      setScenarioId(
+        archetype === "amr_diff" || archetype === "gimbal"
+          ? "obstacle_scan"
+          : chain.gripper && scene.conveyors.length > 0
+            ? "conveyor_pick"
+            : "pick_and_place",
+      );
     }
     setGraspedPartId(null);
     setPlacedPartIds(new Set());
+    setPlacedPositions({});
     setSimTimeS(0);
     setStepCount(0);
     setRunning(false);
@@ -989,7 +1161,56 @@ export function SimulationStageView({
     setSamples([]);
     setTrailPoints([]);
     setDroppedCount(0);
-  }, [chain, configRevision]);
+    lastAppliedExternalCmdRevRef.current = 0;
+  }, [archetype, chain, configRevision]);
+
+  // Live Python SDK Loopback Sync: runs AFTER chain reset so switching into Simulate preserves live SDK pose & safe_stop.
+  useEffect(() => {
+    if (!liveExternalState) return;
+    if (liveExternalState.command_revision <= lastAppliedExternalCmdRevRef.current) return;
+    lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
+
+    const extRad = liveExternalState.joint_positions_rad;
+    const extNames = liveExternalState.joint_names;
+    setJoints((prev) => {
+      const next: Record<string, number> = { ...prev };
+      let changed = false;
+      chain.joints.forEach((joint, idx) => {
+        const exact = extRad[joint.name];
+        const byIndexName = extNames[idx];
+        const fallback = byIndexName !== undefined ? extRad[byIndexName] : undefined;
+        const incoming = exact !== undefined ? exact : fallback;
+        if (incoming !== undefined && Number.isFinite(incoming)) {
+          next[joint.name] = Math.max(
+            joint.limit.lowerRad,
+            Math.min(joint.limit.upperRad, incoming),
+          );
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+
+    const gripperValues = Object.values(liveExternalState.gripper_apertures_m);
+    if (gripperValues.length > 0 && chain.gripper) {
+      const targetAp = gripperValues[0]!;
+      if (Number.isFinite(targetAp)) {
+        setGripperApertureM(
+          Math.max(chain.gripper.minApertureM, Math.min(chain.gripper.maxApertureM, targetAp)),
+        );
+      }
+    }
+
+    if (liveExternalState.safe_stopped) {
+      setRunning(false);
+      setSafeStopped(true);
+      setLastFaultReason("External Python SDK triggered safe_stop()");
+    } else if (safeStopped) {
+      setSafeStopped(false);
+      setLastFaultReason(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveExternalState, chain]);
 
   function advancePhysicsStep() {
     if (safeStopped) return;
@@ -999,14 +1220,18 @@ export function SimulationStageView({
     const maxGrip = chain.gripper?.maxApertureM ?? 0.06;
 
     let nextJoints: Record<string, number> = { ...joints };
+    let nextCompanionJoints: Readonly<Record<string, JointPositions>> = companionJointsMap;
+    let nextBasePose: Pose2D | null = activeBasePose2D;
     let nextAperture = gripperApertureM;
     let nextGrasped = graspedPartId;
     let nextPlaced = placedPartIds;
+    let nextPlacedPositions: Readonly<Record<string, readonly [number, number, number]>> =
+      placedPositions;
 
     const currentLinks = computeLinkPositions(chain, joints);
     const currentEe = currentLinks[currentLinks.length - 1] ?? ([0, 0, 0.25] as const);
 
-    // MODE 1: Executing Exact 50 Hz Trajectory Handed Off from Motion Planning
+    // MODE 1: Executing Exact 50 Hz Trajectory Handed Off from Motion Planning / HIYELX Cortex
     if (scenarioId === "motion_handoff" && motionHandoff && motionHandoff.trajectory.points.length > 0) {
       const pts = motionHandoff.trajectory.points;
       const dur = Math.max(0.02, motionHandoff.trajectory.durationS);
@@ -1017,14 +1242,24 @@ export function SimulationStageView({
       for (let k = 0; k < motionHandoff.trajectory.jointNames.length; k += 1) {
         nextJoints[motionHandoff.trajectory.jointNames[k]!] = pt.positions[k] ?? 0;
       }
+      if (pt.companionJoints) {
+        nextCompanionJoints = pt.companionJoints;
+      }
+      if (pt.basePose2D) {
+        nextBasePose = pt.basePose2D;
+      }
       nextAperture = pt.gripperApertureM ?? maxGrip;
       nextGrasped = pt.graspedObjectId ?? null;
-      if (pt.stepAction === "release" && scene.workpieces[0]) {
+      if (pt.placedObjectPositions) {
+        nextPlacedPositions = pt.placedObjectPositions;
+        nextPlaced = new Set(Object.keys(pt.placedObjectPositions));
+      } else if (pt.stepAction === "release" && scene.workpieces[0]) {
         const updated = new Set(placedPartIds);
         updated.add(pt.graspedObjectId ?? scene.workpieces[0].id);
         nextPlaced = updated;
-      } else if (frameIdx < 3 && placedPartIds.size > 0) {
+      } else if (frameIdx < 3 && (placedPartIds.size > 0 || Object.keys(placedPositions).length > 0)) {
         nextPlaced = new Set();
+        nextPlacedPositions = {};
       }
     }
     // MODE 2: Real-Time Dynamic Conveyor Intercept & Pick (tracks moving & accelerating parts!)
@@ -1131,28 +1366,46 @@ export function SimulationStageView({
     }
     // MODE 3: Verification Sweeps (Pick & Place / Limit Sweep / Obstacle Scan / Fault Stress)
     else {
-      const speedGain =
-        scenarioId === "limit_sweep"
-          ? 1.8
-          : scenarioId === "fault_stress"
-            ? 1.4
-            : scenarioId === "obstacle_scan"
-              ? 0.85
-              : 1.0;
-      const ampGain =
-        scenarioId === "limit_sweep"
-          ? 0.36
-          : scenarioId === "fault_stress"
-            ? 0.3
-            : scenarioId === "obstacle_scan"
-              ? 0.2
-              : 0.24;
-      nextJoints = {};
-      for (let i = 0; i < chain.joints.length; i += 1) {
-        const spec = chain.joints[i]!;
-        const mid = 0.5 * (spec.limit.lowerRad + spec.limit.upperRad);
-        const amp = ampGain * (spec.limit.upperRad - spec.limit.lowerRad);
-        nextJoints[spec.name] = mid + amp * Math.sin(nextTime * speedGain * (1.1 + i * 0.25));
+      if (archetype === "amr_diff") {
+        // Smooth figure-8 patrol loop for Nike R2 autonomous mobile rover when no handoff is loaded
+        const radius = 0.55;
+        const omega = scenarioId === "limit_sweep" ? 0.65 : 0.35;
+        const theta = nextTime * omega;
+        const x = radius * Math.sin(theta);
+        const y = radius * 0.6 * Math.sin(theta * 2);
+        const dx = radius * omega * Math.cos(theta);
+        const dy = radius * 0.6 * 2 * omega * Math.cos(theta * 2);
+        const yawRad = Math.atan2(dy, dx);
+        nextBasePose = { x, y, theta: yawRad };
+        const wheelSpin = nextTime * omega * 6.5;
+        nextJoints = {};
+        for (const spec of chain.joints) {
+          nextJoints[spec.name] = wheelSpin;
+        }
+      } else {
+        const speedGain =
+          scenarioId === "limit_sweep"
+            ? 1.8
+            : scenarioId === "fault_stress"
+              ? 1.4
+              : scenarioId === "obstacle_scan"
+                ? 0.85
+                : 1.0;
+        const ampGain =
+          scenarioId === "limit_sweep"
+            ? 0.36
+            : scenarioId === "fault_stress"
+              ? 0.3
+              : scenarioId === "obstacle_scan"
+                ? 0.2
+                : 0.24;
+        nextJoints = {};
+        for (let i = 0; i < chain.joints.length; i += 1) {
+          const spec = chain.joints[i]!;
+          const mid = 0.5 * (spec.limit.lowerRad + spec.limit.upperRad);
+          const amp = ampGain * (spec.limit.upperRad - spec.limit.lowerRad);
+          nextJoints[spec.name] = mid + amp * Math.sin(nextTime * speedGain * (1.1 + i * 0.25));
+        }
       }
     }
 
@@ -1163,7 +1416,10 @@ export function SimulationStageView({
     const leadTorque = Number((0.24 * Math.cos(nextTime * 1.4) + 0.08 * leadVel).toFixed(3));
 
     const nextLinks = computeLinkPositions(chain, nextJoints);
-    const ee = nextLinks[nextLinks.length - 1] ?? ([0, 0, 0] as const);
+    const ee: readonly [number, number, number] =
+      archetype === "amr_diff" && nextBasePose
+        ? [nextBasePose.x, nextBasePose.y, 0.14]
+        : (nextLinks[nextLinks.length - 1] ?? ([0, 0, 0] as const));
     trailRef.current = [...trailRef.current.slice(-56), ee];
 
     seqRef.current += 1;
@@ -1176,9 +1432,12 @@ export function SimulationStageView({
     });
 
     setJoints(nextJoints);
+    setCompanionJointsMap(nextCompanionJoints);
+    setActiveBasePose2D(nextBasePose);
     setGripperApertureM(nextAperture);
     setGraspedPartId(nextGrasped);
     setPlacedPartIds(nextPlaced);
+    setPlacedPositions(nextPlacedPositions);
     setSimTimeS(nextTime);
     setStepCount(nextStep);
     setSamples(ringRef.current.toArray());
@@ -1263,7 +1522,10 @@ export function SimulationStageView({
     setStepCount(0);
     setGraspedPartId(null);
     setPlacedPartIds(new Set());
+    setPlacedPositions({});
     setJoints(getDefaultJointPositions(chain));
+    setCompanionJointsMap({});
+    setActiveBasePose2D(archetype === "amr_diff" ? { x: 0, y: 0, theta: 0 } : null);
     setGripperApertureM(chain.gripper?.maxApertureM ?? 0.06);
     conveyorPickPhaseRef.current = { phase: "seek", targetId: null, phaseTimerS: 0 };
     ringRef.current.clear();
@@ -1364,14 +1626,26 @@ export function SimulationStageView({
   const rawLinks = useMemo(() => computeLinkPositions(chain, activeJoints), [chain, activeJoints]);
   const eeWorld = rawLinks[rawLinks.length - 1] ?? ([0, 0, 0.25] as const);
 
+  const companionLimbs: readonly CompanionLimbStageInput[] = useMemo(
+    () =>
+      companionGroups.map((g) => ({
+        groupId: g.groupId,
+        chain: g.chain,
+        joints: companionJointsMap[g.groupId] ?? getDefaultJointPositions(g.chain),
+        gripperApertureM,
+      })),
+    [companionGroups, companionJointsMap, gripperApertureM],
+  );
+
   const liveWorld = useMemo(
     () =>
       evaluateDynamicWorld(simTimeS, scene, {
         graspedPartId,
         eeWorld,
         placedPartIds,
+        placedObjectPositions: placedPositions,
       }),
-    [simTimeS, scene, graspedPartId, eeWorld, placedPartIds],
+    [simTimeS, scene, graspedPartId, eeWorld, placedPartIds, placedPositions],
   );
 
   // Full 6-DOF pose sync (position + quaternion + velocity + contact glow) from HIYELX Forge!
@@ -1435,21 +1709,22 @@ export function SimulationStageView({
   }, [chain.joints, forgeState, joints, samples]);
 
   const nearestObstacle = useMemo(() => {
-    if (scene.obstacles.length === 0) return null;
-    let bestObs = scene.obstacles[0]!;
+    if (workspaceObstacles.length === 0) return null;
+    const probePoint: readonly [number, number, number] =
+      archetype === "amr_diff" && activeBasePose2D
+        ? [activeBasePose2D.x, activeBasePose2D.y, 0.14]
+        : eeWorld;
+    let bestObs = workspaceObstacles[0]!;
     let bestM = Number.POSITIVE_INFINITY;
-    for (const obs of scene.obstacles) {
-      const dx = Math.max(0, Math.abs(eeWorld[0] - obs.x) - obs.sizeM * 0.5);
-      const dy = Math.max(0, Math.abs(eeWorld[1] - obs.y) - obs.sizeM * 0.5);
-      const dz = Math.max(0, Math.abs(eeWorld[2] - obs.z) - obs.sizeM * 0.5);
-      const dist = Math.hypot(dx, dy, dz);
+    for (const obs of workspaceObstacles) {
+      const dist = pointToObstacleDistanceM(probePoint, obs);
       if (dist < bestM) {
         bestM = dist;
         bestObs = obs;
       }
     }
-    return { obstacle: bestObs, clearanceMm: bestM * 1000 };
-  }, [eeWorld, scene.obstacles]);
+    return { obstacle: bestObs, clearanceMm: Math.max(0, bestM * 1000) };
+  }, [activeBasePose2D, archetype, eeWorld, workspaceObstacles]);
 
   const clearanceMm = nearestObstacle?.clearanceMm ?? diag.clearance.minClearanceMm;
   const clearanceSafe = clearanceMm >= 25;
@@ -1461,6 +1736,14 @@ export function SimulationStageView({
   const imuConnected = activeFault !== "sensor_disconnect";
   const scrubPct = Math.min(100, (simTimeS / 8) * 100);
 
+  const [hiddenFrameIds, setHiddenFrameIds] = useState<ReadonlySet<string>>(new Set());
+  const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+
+  const liveFrameTree = useMemo(
+    () => resolveMachineFrameTree(robotConfig, chain, activeJoints),
+    [robotConfig, chain, activeJoints],
+  );
+
   return (
     <section
       aria-label="Live 3D Simulation and Verification Stage"
@@ -1471,6 +1754,8 @@ export function SimulationStageView({
         <WebGLRobotStage
           ariaLabel="Live 3D Simulation Robot Viewport"
           chain={chain}
+          companionLimbs={companionLimbs}
+          basePose2D={activeBasePose2D}
           maxReachM={maxReachM}
           activeJoints={activeJoints}
           gripperApertureM={gripperApertureM}
@@ -1482,9 +1767,13 @@ export function SimulationStageView({
           showTrail={showTrail}
           showObstacles={showObstacles}
           showFrames={showFrames}
+          frameTree={liveFrameTree}
+          hiddenFrameIds={hiddenFrameIds}
+          selectedFrameId={selectedFrameId}
           conveyors={liveWorld.conveyors}
           workpieces={renderedWorkpieces}
           obstacles={scene.obstacles}
+          zones={sceneZones}
           dropZone={scene.dropZone}
           planned={scenarioId === "motion_handoff" ? motionHandoff?.trajectory ?? null : null}
           steps={scenarioId === "motion_handoff" ? motionHandoff?.steps ?? [] : []}
@@ -1532,7 +1821,42 @@ export function SimulationStageView({
               {motionHandoff.signature ? ` · sig:${motionHandoff.signature.slice(0, 8)}` : ""}
             </span>
           )}
+
+          {liveExternalState &&
+            liveExternalState.last_source === "python_sdk" &&
+            liveExternalState.command_revision > 0 && (
+              <span
+                role="status"
+                aria-label="Live Python SDK status"
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/95 px-3 py-1 font-mono text-[10.5px] font-semibold text-blue-700 shadow-xs backdrop-blur-xl"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+                Python SDK Live
+                {liveExternalState.last_command ? ` · ${liveExternalState.last_command}` : ""}
+              </span>
+            )}
         </div>
+
+        {/* Floating World Frame Tree Overlay (World -> Arm -> Gripper / Sensors) */}
+        {liveFrameTree.worldTree.length > 0 && (
+          <div className="pointer-events-none absolute top-16 left-4 z-10">
+            <WorldFrameTreeOverlay
+              branches={liveFrameTree.worldTree}
+              hiddenIds={hiddenFrameIds}
+              selectedId={selectedFrameId}
+              onToggleVisibility={(id) =>
+                setHiddenFrameIds((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(id)) next.delete(id);
+                  else next.add(id);
+                  return next;
+                })
+              }
+              onSelectFrame={setSelectedFrameId}
+              {...(onEditComponentFrame ? { onEditFrame: onEditComponentFrame } : {})}
+            />
+          </div>
+        )}
 
         {/* Floating Top-Right Safety Status, Read-Only Lock, Safe Stop & Inspector Toggle */}
         <div
@@ -1860,6 +2184,14 @@ export function SimulationStageView({
                             {motionHandoff.planId ?? motionHandoff.chainId} ·{" "}
                             {motionHandoff.trajectory.points.length} pts
                           </div>
+                          {motionHandoff.taskInstruction && (
+                            <div
+                              title={motionHandoff.taskInstruction}
+                              className="mt-1 truncate rounded-md bg-white/80 px-1.5 py-0.5 text-[9.5px] font-medium text-indigo-900"
+                            >
+                              Cortex: “{motionHandoff.taskInstruction}”
+                            </div>
+                          )}
                         </div>
                         <button
                           type="button"
@@ -2053,23 +2385,29 @@ export function SimulationStageView({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
-                      <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5 text-center">
-                        <span className="block text-[9px] text-slate-400">Conveyors</span>
+                    <div className="grid grid-cols-4 gap-1.5 font-mono text-[10px]">
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-1.5 py-1.5 text-center">
+                        <span className="block text-[9px] text-slate-400">Zones</span>
                         <span className="font-semibold text-slate-900">
-                          {scene.conveyors.length}
+                          {sceneZones.length}
                         </span>
                       </div>
-                      <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5 text-center">
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-1.5 py-1.5 text-center">
                         <span className="block text-[9px] text-slate-400">Objects</span>
                         <span className="font-semibold text-slate-900">
                           {scene.workpieces.length}
                         </span>
                       </div>
-                      <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1.5 text-center">
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-1.5 py-1.5 text-center">
                         <span className="block text-[9px] text-slate-400">Obstacles</span>
                         <span className="font-semibold text-slate-900">
                           {scene.obstacles.length}
+                        </span>
+                      </div>
+                      <div className="rounded-lg border border-slate-200/80 bg-white px-1.5 py-1.5 text-center">
+                        <span className="block text-[9px] text-slate-400">Conveyors</span>
+                        <span className="font-semibold text-slate-900">
+                          {scene.conveyors.length}
                         </span>
                       </div>
                     </div>

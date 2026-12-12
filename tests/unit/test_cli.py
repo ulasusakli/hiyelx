@@ -50,7 +50,7 @@ from hiyelx.studio.launcher import (
     StudioLauncherLifecycleError,
 )
 
-STUDIO_SOURCE_ASSETS = Path(__file__).parents[2] / "studio"
+STUDIO_SOURCE_ASSETS = Path(__file__).parents[2] / "src" / "hiyelx" / "studio" / "assets"
 _REAL_TEMPORARY_DIRECTORY = tempfile.TemporaryDirectory
 
 

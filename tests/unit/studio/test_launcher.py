@@ -24,7 +24,7 @@ from hiyelx.studio.launcher import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE_ASSETS = ROOT / "studio"
+SOURCE_ASSETS = ROOT / "src" / "hiyelx" / "studio" / "assets"
 WHEEL_ASSET_PREFIX = "hiyelx/studio/assets/"
 CAPABILITY = "x" * 43
 _REAL_TEMPORARY_DIRECTORY = tempfile.TemporaryDirectory

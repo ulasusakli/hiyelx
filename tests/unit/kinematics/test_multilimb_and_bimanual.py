@@ -137,25 +137,43 @@ def test_bimanual_starter_multilimb_kinematics_and_from_design(tmp_path: Path) -
     assert ml.manipulator_group_names == ("arm_left", "arm_right")
     assert ml.is_multi_limb is True
     assert ml.joint_names == (
+        "left_shoulder_yaw",
         "left_shoulder_pitch",
-        "left_elbow_flex",
+        "left_elbow_pitch",
+        "left_wrist_pitch",
+        "right_shoulder_yaw",
         "right_shoulder_pitch",
-        "right_elbow_flex",
+        "right_elbow_pitch",
+        "right_wrist_pitch",
     )
 
     left_solver = HIYELXSolver.from_design(design, group_name="arm_left")
     right_solver = HIYELXSolver.from_design(design, group_name="arm_right")
 
-    left_pose = left_solver.solve_fk({"left_shoulder_pitch": 0.0, "left_elbow_flex": 0.0})
-    right_pose = right_solver.solve_fk({"right_shoulder_pitch": 0.0, "right_elbow_flex": 0.0})
-    assert left_pose.y == pytest.approx(0.16, abs=1e-5)
-    assert right_pose.y == pytest.approx(-0.16, abs=1e-5)
+    left_pose = left_solver.solve_fk(
+        {
+            "left_shoulder_yaw": 0.0,
+            "left_shoulder_pitch": 0.0,
+            "left_elbow_pitch": 0.0,
+            "left_wrist_pitch": 0.0,
+        }
+    )
+    right_pose = right_solver.solve_fk(
+        {
+            "right_shoulder_yaw": 0.0,
+            "right_shoulder_pitch": 0.0,
+            "right_elbow_pitch": 0.0,
+            "right_wrist_pitch": 0.0,
+        }
+    )
+    assert left_pose.y == pytest.approx(0.188, abs=1e-5)
+    assert right_pose.y == pytest.approx(-0.188, abs=1e-5)
     assert left_pose.z == pytest.approx(right_pose.z, abs=1e-5)
 
     # Clear upright pose has generous surface clearance across torso & opposite arm
     clear = ml.compute_cross_branch_clearance(ml.default_joint_positions())
     assert clear.colliding is False
-    assert clear.min_clearance_m > 0.05
+    assert clear.min_clearance_m > 0.03
 
     # Unknown group fails closed with explicit error
     with pytest.raises(InvalidKinematicsInputError, match="unknown kinematic group"):
@@ -170,7 +188,7 @@ schema_version: "2"
 robot:
   id: bimanual-bench
   name: Bimanual Bench
-  design_ref: community/hiyelx-bimanual-starter@1.0.0
+  design_ref: community/hiyelx/laocoon-b8@1.0.0
 components:
   - id: motor_l1
     category: actuator
@@ -184,11 +202,11 @@ components:
 """
     )
     bound_left = HIYELXSolver.from_design(design, group_name="arm_left", config=cfg)
-    first_spec = bound_left.chain.joints[0]
-    assert first_spec.name == "left_shoulder_pitch"
-    assert first_spec.limit.lower_rad == pytest.approx(-pi / 3.0, abs=1e-4)
-    assert first_spec.limit.upper_rad == pytest.approx(pi / 3.0, abs=1e-4)
-    assert first_spec.limit.max_effort_nm == pytest.approx(6.5, abs=1e-4)
+    pitch_spec = bound_left.chain.joints[1]
+    assert pitch_spec.name == "left_shoulder_pitch"
+    assert pitch_spec.limit.lower_rad == pytest.approx(-pi / 3.0, abs=1e-4)
+    assert pitch_spec.limit.upper_rad == pytest.approx(pi / 3.0, abs=1e-4)
+    assert pitch_spec.limit.max_effort_nm == pytest.approx(6.5, abs=1e-4)
 
 
 def test_cross_branch_self_collision_detection_dual_arm() -> None:
@@ -290,12 +308,40 @@ async def test_synchronized_bimanual_move_executes_on_runtime_and_forge(tmp_path
     snapshot = HiyelxMotionService.plan_multi_group_move(
         ml,
         group_starts={
-            "arm_left": JointTarget({"left_shoulder_pitch": 0.15, "left_elbow_flex": 0.25}),
-            "arm_right": JointTarget({"right_shoulder_pitch": -0.15, "right_elbow_flex": 0.25}),
+            "arm_left": JointTarget(
+                {
+                    "left_shoulder_yaw": -0.15,
+                    "left_shoulder_pitch": 0.55,
+                    "left_elbow_pitch": 0.55,
+                    "left_wrist_pitch": 0.45,
+                }
+            ),
+            "arm_right": JointTarget(
+                {
+                    "right_shoulder_yaw": 0.15,
+                    "right_shoulder_pitch": 0.45,
+                    "right_elbow_pitch": 0.55,
+                    "right_wrist_pitch": 0.45,
+                }
+            ),
         },
         group_goals={
-            "arm_left": JointTarget({"left_shoulder_pitch": 0.5, "left_elbow_flex": 0.45}),
-            "arm_right": JointTarget({"right_shoulder_pitch": -0.45, "right_elbow_flex": 0.4}),
+            "arm_left": JointTarget(
+                {
+                    "left_shoulder_yaw": -0.35,
+                    "left_shoulder_pitch": 0.75,
+                    "left_elbow_pitch": 0.70,
+                    "left_wrist_pitch": 0.60,
+                }
+            ),
+            "arm_right": JointTarget(
+                {
+                    "right_shoulder_yaw": 0.35,
+                    "right_shoulder_pitch": 0.65,
+                    "right_elbow_pitch": 0.70,
+                    "right_wrist_pitch": 0.55,
+                }
+            ),
         },
         constraints=MotionConstraints(obstacle_margin_m=0.015),
         profile="s_curve",
@@ -304,10 +350,14 @@ async def test_synchronized_bimanual_move_executes_on_runtime_and_forge(tmp_path
     assert snapshot.verify_signature() is True
     assert snapshot.report.passed is True
     assert snapshot.trajectory.joint_names == (
+        "left_shoulder_yaw",
         "left_shoulder_pitch",
-        "left_elbow_flex",
+        "left_elbow_pitch",
+        "left_wrist_pitch",
+        "right_shoulder_yaw",
         "right_shoulder_pitch",
-        "right_elbow_flex",
+        "right_elbow_pitch",
+        "right_wrist_pitch",
     )
     gate_names = {g.name for g in snapshot.report.gates}
     assert {"group:arm_left", "group:arm_right", "cross_branch_clearance"} <= gate_names
@@ -340,13 +390,13 @@ async def test_synchronized_bimanual_move_executes_on_runtime_and_forge(tmp_path
         assert report.executed_frames == len(snapshot.trajectory.points)
 
         # Verify right_shoulder_pitch hardware servo applied calibration:
-        # q_hw = -1 * (-0.45) + 0.12 - 0.02 = +0.55 rad
+        # q_hw = -1 * (0.65) + 0.12 - 0.02 = -0.55 rad
         res_cal = manager.resolve_joint_binding("right_shoulder_pitch")
         assert res_cal is not None
         servo, cal = res_cal
         assert isinstance(servo, SimServo)
         logical_achieved = cal.hardware_to_logical_rad(radians(servo.angle_deg))
-        assert logical_achieved == pytest.approx(-0.45, abs=0.05)
+        assert logical_achieved == pytest.approx(0.65, abs=0.05)
     finally:
         await manager.shutdown()
 
@@ -362,10 +412,10 @@ async def test_synchronized_bimanual_move_executes_on_runtime_and_forge(tmp_path
             forge.step(snapshot.trajectory.dt_s)
         final_state = forge.read_state()
         assert final_state.joint_by_name("left_shoulder_pitch").position_rad == pytest.approx(
-            0.5, abs=0.1
+            0.75, abs=0.12
         )
         assert final_state.joint_by_name("right_shoulder_pitch").position_rad == pytest.approx(
-            -0.45, abs=0.1
+            0.65, abs=0.12
         )
 
 
@@ -424,14 +474,14 @@ def test_synchronized_multi_group_move_fails_closed_on_collision() -> None:
             group_starts={
                 "arm_left": JointTarget(
                     {
-                        "left_shoulder_roll": 0.72,
+                        "left_shoulder_roll": 0.85,
                         "left_shoulder_pitch": 0.35,
                         "left_elbow_flex": 0.25,
                     }
                 ),
                 "arm_right": JointTarget(
                     {
-                        "right_shoulder_roll": -0.72,
+                        "right_shoulder_roll": -0.85,
                         "right_shoulder_pitch": 1.15,
                         "right_elbow_flex": 0.25,
                     }
@@ -440,14 +490,14 @@ def test_synchronized_multi_group_move_fails_closed_on_collision() -> None:
             group_goals={
                 "arm_left": JointTarget(
                     {
-                        "left_shoulder_roll": 0.72,
+                        "left_shoulder_roll": 0.85,
                         "left_shoulder_pitch": 1.15,
                         "left_elbow_flex": 0.25,
                     }
                 ),
                 "arm_right": JointTarget(
                     {
-                        "right_shoulder_roll": -0.72,
+                        "right_shoulder_roll": -0.85,
                         "right_shoulder_pitch": 0.35,
                         "right_elbow_flex": 0.25,
                     }

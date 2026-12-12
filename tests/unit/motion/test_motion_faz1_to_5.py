@@ -316,7 +316,7 @@ async def test_faz5_studio_host_serves_verified_motion_plans_read_only(tmp_path:
         with urllib.request.urlopen(req, timeout=3.0) as resp:
             return dict(json.loads(resp.read().decode("utf-8")))
 
-    asset_root = Path(__file__).parents[3] / "studio"
+    asset_root = Path(__file__).parents[3] / "src" / "hiyelx" / "studio" / "assets"
     host = StudioHost(asset_root, motion_plan_dir=plan_dir)
     await host.start()
     try:

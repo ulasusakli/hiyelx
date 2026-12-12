@@ -18,7 +18,17 @@ from hiyelx.motion.contracts import (
     WorldState,
 )
 from hiyelx.motion.executor import RuntimeMotionExecutor
-from hiyelx.motion.frames import FrameTree, FrameTreeError
+from hiyelx.motion.frames import (
+    FrameTree,
+    FrameTreeError,
+    ResolvedFrameTarget,
+    extract_attached_frame_geometries,
+    extract_frame_obstacles,
+    list_controllable_target_frames,
+    orientation_vector_degrees_to_mat3,
+    orientation_vector_degrees_to_rpy,
+    resolve_target_frame_chain,
+)
 from hiyelx.motion.navigation import (
     MapPlanSnapshot,
     MapTrajectoryPoint,
@@ -71,6 +81,13 @@ __all__ = [
     "FrameTransform",
     "FrameTree",
     "FrameTreeError",
+    "ResolvedFrameTarget",
+    "extract_attached_frame_geometries",
+    "extract_frame_obstacles",
+    "list_controllable_target_frames",
+    "orientation_vector_degrees_to_mat3",
+    "orientation_vector_degrees_to_rpy",
+    "resolve_target_frame_chain",
     "GateStatus",
     "GeometricPlanResult",
     "HIYELXMotionPlanner",

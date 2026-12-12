@@ -30,7 +30,7 @@ from hiyelx.studio.application import get_preview, list_sessions
 from hiyelx.studio.host import CAPABILITY_HEADER, StudioHost
 from hiyelx.studio.launcher import STUDIO_ASSET_NAMES
 
-_REPO_STUDIO_ROOT = Path(__file__).resolve().parents[2] / "studio"
+_REPO_STUDIO_ROOT = Path(__file__).resolve().parents[2] / "src" / "hiyelx" / "studio" / "assets"
 
 
 @pytest.mark.asyncio

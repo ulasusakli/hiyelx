@@ -1,0 +1,509 @@
+"""Bounded local-first loopback control bridge between StudioHost and the HIYELX Python SDK."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from threading import RLock
+from typing import Final, cast
+
+from hiyelx.config.v2 import RobotConfig, load_robot_config_from_str
+from hiyelx.kinematics.solver import HIYELXSolver
+from hiyelx.kinematics.types import Pose
+from hiyelx.motion.collision import CollisionChecker
+from hiyelx.motion.contracts import WorldState
+from hiyelx.motion.frames import (
+    FrameTreeError,
+    extract_attached_frame_geometries,
+    extract_frame_obstacles,
+    list_controllable_target_frames,
+    resolve_target_frame_chain,
+)
+from hiyelx.motion.studio_bridge import chain_from_preset, chain_from_robot_config
+
+_MAX_ROBOT_YAML_CHARS: Final[int] = 49_152
+
+_IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_MAX_RESOURCES: Final[int] = 64
+_MAX_JOINTS: Final[int] = 32
+_MAX_GRIPPERS: Final[int] = 16
+_MAX_JOINT_ANGLE_DEG: Final[float] = 720.0
+_MAX_JOINT_ANGLE_RAD: Final[float] = math.radians(_MAX_JOINT_ANGLE_DEG)
+_MAX_GRIPPER_APERTURE_M: Final[float] = 0.5
+_DEFAULT_OPEN_APERTURE_M: Final[float] = 0.08
+_DEFAULT_JOINT_NAMES: Final[tuple[str, ...]] = (
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow_flex",
+    "wrist_roll",
+    "wrist_pitch",
+    "wrist_yaw",
+)
+
+
+class MachineBridgeError(Exception):
+    """Sanitized, non-sensitive error mapped to StudioHost HTTP error codes."""
+
+    def __init__(self, code: str = "invalid_request") -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _as_mapping(raw: object) -> Mapping[object, object] | None:
+    if isinstance(raw, Mapping):
+        return cast(Mapping[object, object], raw)
+    return None
+
+
+def _as_sequence(raw: object) -> Sequence[object] | None:
+    if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+        return cast(Sequence[object], raw)
+    return None
+
+
+def _require_identifier(raw: object) -> str:
+    if not isinstance(raw, str) or _IDENTIFIER_PATTERN.fullmatch(raw) is None:
+        raise MachineBridgeError("invalid_request")
+    return raw
+
+
+def _require_optional_short_text(raw: object, *, max_len: int = 128) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise MachineBridgeError("invalid_request")
+    cleaned = raw.strip()
+    if not cleaned or len(cleaned) > max_len:
+        raise MachineBridgeError("invalid_request")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise MachineBridgeError("invalid_request")
+    return cleaned
+
+
+def _require_finite_number(raw: object) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise MachineBridgeError("invalid_request")
+    value = float(raw)
+    if not math.isfinite(value):
+        raise MachineBridgeError("invalid_request")
+    return value
+
+
+def _validate_angle_rad(value_rad: float) -> float:
+    if not math.isfinite(value_rad) or abs(value_rad) > _MAX_JOINT_ANGLE_RAD:
+        raise MachineBridgeError("invalid_request")
+    return round(value_rad, 6)
+
+
+def _validate_aperture_m(value_m: float) -> float:
+    if not math.isfinite(value_m) or value_m < 0.0 or value_m > _MAX_GRIPPER_APERTURE_M:
+        raise MachineBridgeError("invalid_request")
+    return round(value_m, 6)
+
+
+class LiveMachineControlStore:
+    """Thread-safe in-memory machine state shared between Studio UI and local Python SDK."""
+
+    def __init__(self) -> None:
+        self._lock = RLock()
+        self._machine_id: str = "local-machine"
+        self._machine_name: str = "HIYELX Local Machine"
+        self._revision: int = 0
+        self._command_revision: int = 0
+        self._resources: list[dict[str, str]] = []
+        self._joint_names: list[str] = list(_DEFAULT_JOINT_NAMES)
+        self._joint_positions_rad: dict[str, float] = {
+            name: 0.0 for name in _DEFAULT_JOINT_NAMES
+        }
+        self._gripper_apertures_m: dict[str, float] = {}
+        self._safe_stopped: bool = False
+        self._last_command: str | None = None
+        self._last_source: str = "studio"
+        self._updated_at_utc: str = _utc_now_iso()
+        self._robot_config: RobotConfig | None = None
+
+    def snapshot(self, *, schema_version: str = "1") -> dict[str, object]:
+        """Return a JSON-serializable snapshot of live machine state."""
+        with self._lock:
+            joint_positions_rad = {
+                name: self._joint_positions_rad.get(name, 0.0)
+                for name in self._joint_names
+            }
+            for extra_name, extra_val in self._joint_positions_rad.items():
+                if extra_name not in joint_positions_rad:
+                    joint_positions_rad[extra_name] = extra_val
+            joint_positions_deg = {
+                name: round(math.degrees(val), 4)
+                for name, val in joint_positions_rad.items()
+            }
+            target_frames = (
+                list(list_controllable_target_frames(self._robot_config))
+                if self._robot_config is not None
+                else ["tool0"]
+            )
+            return {
+                "command_revision": self._command_revision,
+                "gripper_apertures_m": dict(self._gripper_apertures_m),
+                "joint_names": list(self._joint_names),
+                "joint_positions_deg": joint_positions_deg,
+                "joint_positions_rad": joint_positions_rad,
+                "last_command": self._last_command,
+                "last_source": self._last_source,
+                "machine_id": self._machine_id,
+                "machine_name": self._machine_name,
+                "resources": [dict(item) for item in self._resources],
+                "revision": self._revision,
+                "safe_stopped": self._safe_stopped,
+                "schema_version": schema_version,
+                "target_frames": target_frames,
+                "updated_at_utc": self._updated_at_utc,
+            }
+
+    def handle_command(
+        self,
+        payload: Mapping[str, object],
+        *,
+        schema_version: str = "1",
+    ) -> dict[str, object]:
+        """Validate and execute one loopback machine bridge command."""
+        raw_action = payload.get("action")
+        if not isinstance(raw_action, str):
+            raise MachineBridgeError("invalid_request")
+        action = raw_action.strip().lower()
+        if action == "sync_config":
+            self._handle_sync_config(payload)
+        elif action == "move_joints":
+            self._handle_move_joints(payload)
+        elif action == "move_to_frame":
+            self._handle_move_to_frame(payload)
+        elif action == "zero":
+            self._handle_zero(payload)
+        elif action == "set_gripper":
+            self._handle_set_gripper(payload)
+        elif action == "safe_stop":
+            self._handle_safe_stop(payload)
+        elif action == "clear_safe_stop":
+            self._handle_clear_safe_stop()
+        else:
+            raise MachineBridgeError("invalid_request")
+        return self.snapshot(schema_version=schema_version)
+
+    def _handle_sync_config(self, payload: Mapping[str, object]) -> None:
+        machine_id = _require_identifier(payload.get("machine_id"))
+        machine_name = _require_optional_short_text(payload.get("machine_name")) or machine_id
+
+        raw_resources = _as_sequence(payload.get("resources", []))
+        if raw_resources is None or len(raw_resources) > _MAX_RESOURCES:
+            raise MachineBridgeError("invalid_request")
+        parsed_resources: list[dict[str, str]] = []
+        seen_ids: set[str] = set()
+        for item_raw in raw_resources:
+            item = _as_mapping(item_raw)
+            if item is None:
+                raise MachineBridgeError("invalid_request")
+            res_id = _require_identifier(item.get("id"))
+            if res_id in seen_ids:
+                raise MachineBridgeError("invalid_request")
+            seen_ids.add(res_id)
+            model = _require_optional_short_text(item.get("model"), max_len=96)
+            if model is None:
+                raise MachineBridgeError("invalid_request")
+            category = _require_optional_short_text(item.get("category"), max_len=48) or "actuator"
+            parent = _require_optional_short_text(item.get("parent"), max_len=64) or "world"
+            parsed_resources.append(
+                {
+                    "category": category,
+                    "id": res_id,
+                    "model": model,
+                    "parent": parent,
+                }
+            )
+
+        raw_joint_names = payload.get("joint_names")
+        parsed_joint_names: list[str] | None = None
+        if raw_joint_names is not None:
+            joint_seq = _as_sequence(raw_joint_names)
+            if joint_seq is None or len(joint_seq) > _MAX_JOINTS:
+                raise MachineBridgeError("invalid_request")
+            parsed_joint_names = []
+            seen_joints: set[str] = set()
+            for entry in joint_seq:
+                j_name = _require_identifier(entry)
+                if j_name in seen_joints:
+                    raise MachineBridgeError("invalid_request")
+                seen_joints.add(j_name)
+                parsed_joint_names.append(j_name)
+
+        raw_initial_joints = payload.get("joint_positions_rad")
+        parsed_initial_joints: dict[str, float] | None = None
+        if raw_initial_joints is not None:
+            joint_map = _as_mapping(raw_initial_joints)
+            if joint_map is None or len(joint_map) > _MAX_JOINTS:
+                raise MachineBridgeError("invalid_request")
+            parsed_initial_joints = {}
+            for j_key, j_val in joint_map.items():
+                j_name = _require_identifier(j_key)
+                parsed_initial_joints[j_name] = _validate_angle_rad(_require_finite_number(j_val))
+
+        raw_grippers = payload.get("gripper_apertures_m")
+        parsed_grippers: dict[str, float] | None = None
+        if raw_grippers is not None:
+            gripper_map = _as_mapping(raw_grippers)
+            if gripper_map is None or len(gripper_map) > _MAX_GRIPPERS:
+                raise MachineBridgeError("invalid_request")
+            parsed_grippers = {}
+            for g_key, g_val in gripper_map.items():
+                g_name = _require_identifier(g_key)
+                parsed_grippers[g_name] = _validate_aperture_m(_require_finite_number(g_val))
+
+        raw_robot_yaml = payload.get("robot_yaml")
+        parsed_robot_config: RobotConfig | None = None
+        if raw_robot_yaml is not None:
+            if not isinstance(raw_robot_yaml, str) or len(raw_robot_yaml) > _MAX_ROBOT_YAML_CHARS:
+                raise MachineBridgeError("invalid_request")
+            if raw_robot_yaml.strip():
+                try:
+                    parsed_robot_config = load_robot_config_from_str(raw_robot_yaml)
+                except Exception as exc:
+                    raise MachineBridgeError("invalid_request") from exc
+
+        with self._lock:
+            switched_machine = machine_id != self._machine_id
+            self._machine_id = machine_id
+            self._machine_name = machine_name
+            self._resources = parsed_resources
+            if parsed_robot_config is not None:
+                self._robot_config = parsed_robot_config
+            elif switched_machine:
+                self._robot_config = None
+            if parsed_joint_names is not None:
+                self._joint_names = parsed_joint_names
+                next_joints: dict[str, float] = {}
+                for name in parsed_joint_names:
+                    if not switched_machine and name in self._joint_positions_rad:
+                        next_joints[name] = self._joint_positions_rad[name]
+                    elif parsed_initial_joints is not None and name in parsed_initial_joints:
+                        next_joints[name] = parsed_initial_joints[name]
+                    else:
+                        next_joints[name] = 0.0
+                self._joint_positions_rad = next_joints
+            elif switched_machine and parsed_initial_joints is not None:
+                self._joint_positions_rad = dict(parsed_initial_joints)
+
+            if parsed_grippers is not None:
+                if switched_machine:
+                    self._gripper_apertures_m = dict(parsed_grippers)
+                else:
+                    for g_name, g_val in parsed_grippers.items():
+                        self._gripper_apertures_m.setdefault(g_name, g_val)
+            else:
+                for res in parsed_resources:
+                    if "gripper" in res["model"] or "gripper" in res["id"]:
+                        self._gripper_apertures_m.setdefault(res["id"], _DEFAULT_OPEN_APERTURE_M)
+
+            self._revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_move_joints(self, payload: Mapping[str, object]) -> None:
+        raw_component = payload.get("component")
+        component = _require_identifier(raw_component) if raw_component is not None else None
+        raw_units = payload.get("units", "deg")
+        if raw_units not in {"deg", "rad"}:
+            raise MachineBridgeError("invalid_request")
+        is_degrees = raw_units == "deg"
+        raw_values = payload.get("values")
+        label = _require_optional_short_text(payload.get("label"), max_len=64)
+
+        seq_values = _as_sequence(raw_values)
+        map_values = _as_mapping(raw_values)
+
+        with self._lock:
+            updates: dict[str, float] = {}
+            if seq_values is not None:
+                if len(seq_values) == 0 or len(seq_values) > _MAX_JOINTS:
+                    raise MachineBridgeError("invalid_request")
+                if len(self._joint_names) == 0:
+                    self._joint_names = [f"joint_{i + 1}" for i in range(len(seq_values))]
+                if len(seq_values) > len(self._joint_names):
+                    raise MachineBridgeError("invalid_request")
+                for idx, entry in enumerate(seq_values):
+                    num = _require_finite_number(entry)
+                    rad_val = math.radians(num) if is_degrees else num
+                    updates[self._joint_names[idx]] = _validate_angle_rad(rad_val)
+            elif map_values is not None:
+                if len(map_values) == 0 or len(map_values) > _MAX_JOINTS:
+                    raise MachineBridgeError("invalid_request")
+                for raw_key, entry in map_values.items():
+                    j_name = _require_identifier(raw_key)
+                    num = _require_finite_number(entry)
+                    rad_val = math.radians(num) if is_degrees else num
+                    updates[j_name] = _validate_angle_rad(rad_val)
+                    if j_name not in self._joint_names:
+                        if len(self._joint_names) >= _MAX_JOINTS:
+                            raise MachineBridgeError("invalid_request")
+                        self._joint_names.append(j_name)
+            else:
+                raise MachineBridgeError("invalid_request")
+
+            for j_name, rad_val in updates.items():
+                self._joint_positions_rad[j_name] = rad_val
+            self._safe_stopped = False
+            self._last_command = (
+                label
+                if label is not None
+                else (f"{component}.move_joints" if component else "move_joints")
+            )
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_move_to_frame(self, payload: Mapping[str, object]) -> None:
+        tx = _require_finite_number(payload.get("x"))
+        ty = _require_finite_number(payload.get("y"))
+        tz = _require_finite_number(payload.get("z"))
+        if abs(tx) > 5.0 or abs(ty) > 5.0 or abs(tz) > 5.0:
+            raise MachineBridgeError("invalid_request")
+
+        raw_roll = payload.get("roll")
+        raw_pitch = payload.get("pitch")
+        raw_yaw = payload.get("yaw")
+        has_orient = any(val is not None for val in (raw_roll, raw_pitch, raw_yaw))
+        roll = _require_finite_number(raw_roll) if raw_roll is not None else 0.0
+        pitch = _require_finite_number(raw_pitch) if raw_pitch is not None else 0.0
+        yaw = _require_finite_number(raw_yaw) if raw_yaw is not None else 0.0
+
+        raw_frame = payload.get("frame")
+        frame_name = _require_identifier(raw_frame) if raw_frame is not None else None
+        label = _require_optional_short_text(payload.get("label"), max_len=64)
+
+        with self._lock:
+            config = self._robot_config
+            if config is not None:
+                base_chain = chain_from_robot_config(config)
+                try:
+                    resolved = resolve_target_frame_chain(config, base_chain, frame_name)
+                except FrameTreeError as exc:
+                    raise MachineBridgeError("invalid_request") from exc
+                effective_chain = resolved.chain
+                resolved_frame_name = resolved.target_frame
+                frame_obstacles = extract_frame_obstacles(config)
+                attached_geoms = extract_attached_frame_geometries(
+                    config,
+                    target_frame=resolved_frame_name,
+                )
+            else:
+                if frame_name is not None and frame_name not in {"tool0", "ee_link"}:
+                    raise MachineBridgeError("invalid_request")
+                effective_chain = chain_from_preset("6-dof-arm", self._machine_id)
+                resolved_frame_name = "tool0"
+                frame_obstacles = ()
+                attached_geoms = ()
+
+            seed_joints = {
+                j.name: self._joint_positions_rad.get(j.name, 0.0)
+                for j in effective_chain.joints
+            }
+            solver = HIYELXSolver(effective_chain)
+            target_pose = Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw)
+            ik_result = solver.solve_ik(
+                target_pose,
+                initial_joints=seed_joints,
+                position_tolerance_m=0.006,
+                orientation_weight=0.35 if has_orient else 0.0,
+                multi_seed=True,
+                avoid_collision=True,
+            )
+            if not ik_result.converged:
+                raise MachineBridgeError("invalid_request")
+
+            solved_map = ik_result.joint_target.as_dict()
+            if frame_obstacles or attached_geoms:
+                checker = CollisionChecker(solver)
+                world = WorldState(obstacles=frame_obstacles, attached_geometries=attached_geoms)
+                q_vec = [solved_map[j.name] for j in effective_chain.joints]
+                violation = checker.check_state(q_vec, world)
+                if violation is not None:
+                    raise MachineBridgeError("invalid_request")
+
+            self._joint_names = [j.name for j in effective_chain.joints]
+            for j_name, rad_val in solved_map.items():
+                self._joint_positions_rad[j_name] = _validate_angle_rad(rad_val)
+            self._safe_stopped = False
+            self._last_command = label if label is not None else f"move_to:{resolved_frame_name}"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_zero(self, payload: Mapping[str, object]) -> None:
+        raw_component = payload.get("component")
+        component = _require_identifier(raw_component) if raw_component is not None else None
+        with self._lock:
+            for name in self._joint_names:
+                self._joint_positions_rad[name] = 0.0
+            for name in tuple(self._joint_positions_rad):
+                self._joint_positions_rad[name] = 0.0
+            self._safe_stopped = False
+            self._last_command = f"{component}.zero" if component else "zero"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_set_gripper(self, payload: Mapping[str, object]) -> None:
+        raw_component = payload.get("component", "gripper-1")
+        component = _require_identifier(raw_component)
+        raw_mode = payload.get("mode", "aperture")
+        if raw_mode not in {"open", "close", "aperture"}:
+            raise MachineBridgeError("invalid_request")
+
+        if raw_mode == "open":
+            raw_ap = payload.get("aperture_m", _DEFAULT_OPEN_APERTURE_M)
+            aperture_m = _validate_aperture_m(_require_finite_number(raw_ap))
+        elif raw_mode == "close":
+            raw_ap = payload.get("aperture_m", 0.0)
+            aperture_m = _validate_aperture_m(_require_finite_number(raw_ap))
+        else:
+            if "aperture_m" not in payload:
+                raise MachineBridgeError("invalid_request")
+            aperture_m = _validate_aperture_m(_require_finite_number(payload["aperture_m"]))
+
+        with self._lock:
+            if (
+                component not in self._gripper_apertures_m
+                and len(self._gripper_apertures_m) >= _MAX_GRIPPERS
+            ):
+                raise MachineBridgeError("invalid_request")
+            self._gripper_apertures_m[component] = aperture_m
+            self._safe_stopped = False
+            self._last_command = f"{component}.{raw_mode}"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_safe_stop(self, payload: Mapping[str, object]) -> None:
+        reason = _require_optional_short_text(payload.get("reason"), max_len=64)
+        with self._lock:
+            self._safe_stopped = True
+            self._last_command = f"safe_stop:{reason}" if reason else "safe_stop"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_clear_safe_stop(self) -> None:
+        with self._lock:
+            self._safe_stopped = False
+            self._last_command = "clear_safe_stop"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()

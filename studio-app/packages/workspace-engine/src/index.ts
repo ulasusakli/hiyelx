@@ -91,7 +91,14 @@ export interface PartJobBlock {
   readonly requirePreflightPass: boolean;
 }
 
-export type ComponentSourceTier = "hiyelx_official" | "simulation" | "community";
+export type CatalogVisibility = "community" | "workspace" | "local";
+export type CurriculumTrack =
+  | "professional"
+  | "edu_l1"
+  | "edu_l2"
+  | "edu_l3"
+  | "gimbal"
+  | "custom";
 
 export interface ComponentParameterDoc {
   readonly key: string;
@@ -116,15 +123,19 @@ export interface ComponentDocumentation {
 export interface ComponentCatalogProfile {
   readonly model: string;
   readonly name: string;
+  readonly partNumber?: string;
   readonly category: "actuator" | "spatial" | "feedback" | "vision" | "service";
-  readonly sourceTier: ComponentSourceTier;
+  readonly visibility: CatalogVisibility;
   readonly publisher: string;
+  readonly verified: boolean;
   readonly publishedAt: string;
   readonly version: string;
   readonly license: string;
   readonly summary: string;
   readonly contents: readonly string[];
   readonly capabilities: readonly string[];
+  readonly specs?: Readonly<Record<string, string>>;
+  readonly internalStub?: boolean;
   readonly defaultSettings: Readonly<Record<string, unknown>>;
   readonly documentation?: ComponentDocumentation;
 }
@@ -139,6 +150,7 @@ export interface RobotTemplateComponent {
   readonly category: "actuator" | "spatial" | "feedback" | "vision" | "service";
   readonly model: string;
   readonly dependsOn: readonly string[];
+  readonly bindTo?: { readonly joint: string } | { readonly mount: string };
   readonly settings: Readonly<Record<string, unknown>>;
 }
 
@@ -146,11 +158,14 @@ export interface RobotTemplateSpec {
   readonly id: string;
   readonly name: string;
   readonly category: "manipulator" | "mobile" | "vision" | "lab";
-  readonly sourceTier: ComponentSourceTier;
+  readonly curriculumTrack?: CurriculumTrack;
+  readonly visibility: CatalogVisibility;
   readonly publisher: string;
+  readonly verified: boolean;
   readonly publishedAt: string;
   readonly version: string;
   readonly license: string;
+  readonly designRef: string | null;
   readonly summary: string;
   readonly readme: string;
   /** Strictly HIYELX Robotics branded twin label rendered in Motion & 3D Simulation. */
@@ -418,7 +433,7 @@ export interface WorkspacePlatformState {
 }
 
 const LEGACY_STORAGE_KEY_V2 = "hiyelx.studio.workspace.v2";
-const STORAGE_KEY = "hiyelx.studio.workspace.v3";
+const STORAGE_KEY = "hiyelx.studio.workspace.v4";
 
 export function resolveStudioRuntimeEnv(): StudioRuntimeEnv {
   const envRecord = (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
@@ -959,10 +974,10 @@ export function buildCanonicalFragmentsForWorkspace(
   const now = new Date().toISOString();
   return [
     {
-      id: `${workspaceId}-frag-apex-6dof`,
+      id: `${workspaceId}-frag-discobolus-a6`,
       workspaceId,
-      name: "Apex 6-DOF Arm Core",
-      ref: `${workspaceSlug}/apex-6dof-arm`,
+      name: "Discobolus A6 Arm Core",
+      ref: `${workspaceSlug}/discobolus-a6-arm`,
       category: "manipulator",
       description:
         "Standard 6-axis industrial manipulator actuators + safety gripper + 50 Hz TOPP-RA motion profile.",
@@ -1245,13 +1260,13 @@ export function createDefaultWorkspacePlatformState(
   );
 
   const machines: Record<string, MachineFleetRecord> = {
-    "machine-apex-cell-04": {
-      id: "machine-apex-cell-04",
-      name: "Apex 6-DOF Assembly Cell #04",
-      slug: "apex-cell-04",
+    "machine-discobolus-a6": {
+      id: "machine-discobolus-a6",
+      name: "HIYELX Discobolus A6 · Cell #01",
+      slug: "discobolus-a6-01",
       archetype: "manipulator",
-      projectId: "assembly-arm-6dof",
-      projectIds: ["assembly-arm-6dof"],
+      projectId: "hiyelx-discobolus-a6",
+      projectIds: ["hiyelx-discobolus-a6"],
       workspaceId,
       locationId: `${workspaceId}-loc-prod`,
       rolloutTag: "stable",
@@ -1259,8 +1274,8 @@ export function createDefaultWorkspacePlatformState(
       offlineCachePolicy: "unlimited-local-first",
       activePartId: "main-controller",
       folders: [
-        { id: "folder-actuators", name: "Arm Actuators" },
-        { id: "folder-sensors", name: "Safety & Perception" },
+        { id: "folder-actuators", name: "6-DOF Arm Actuators" },
+        { id: "folder-sensors", name: "Vision & Inertial Sensors" },
       ],
       componentFolders: {
         joint_1: "folder-actuators",
@@ -1270,6 +1285,7 @@ export function createDefaultWorkspacePlatformState(
         joint_5: "folder-actuators",
         joint_6: "folder-actuators",
         tool_gripper: "folder-actuators",
+        wrist_camera: "folder-sensors",
         wrist_imu: "folder-sensors",
       },
       createdAt: now,
@@ -1289,8 +1305,8 @@ export function createDefaultWorkspacePlatformState(
           fragmentAttachments: [
             {
               id: "att-arm-core",
-              fragmentId: `${workspaceId}-frag-apex-6dof`,
-              ref: "hiyelx-robotics/apex-6dof-arm",
+              fragmentId: `${workspaceId}-frag-discobolus-a6`,
+              ref: "hiyelx-robotics/discobolus-a6-arm",
               tag: "stable",
               prefix: "arm",
               disabled: false,
@@ -1325,7 +1341,7 @@ export function createDefaultWorkspacePlatformState(
               source: "builtin",
               packageName: "hiyelx.presets.sim",
               version: "1.0.0",
-              providesModels: ["sim.servo", "sim.bldc", "sim.gripper", "sim.imu", "sim.encoder", "sim.range_sensor"],
+              providesModels: ["sim.arm", "sim.servo", "sim.bldc", "sim.gripper", "sim.imu", "sim.encoder", "sim.range_sensor"],
               enabled: true,
             },
           ],
@@ -1400,13 +1416,13 @@ export function createDefaultWorkspacePlatformState(
         },
       ],
     },
-    "machine-pilot-arm-02": {
-      id: "machine-pilot-arm-02",
-      name: "Pilot Manipulator Cell #02",
-      slug: "pilot-arm-02",
+    "machine-kouros-s5": {
+      id: "machine-kouros-s5",
+      name: "HIYELX Kouros S5 · Bench #01",
+      slug: "kouros-s5-01",
       archetype: "manipulator",
-      projectId: "lab-manipulator-4dof",
-      projectIds: ["lab-manipulator-4dof"],
+      projectId: "hiyelx-kouros-s5",
+      projectIds: ["hiyelx-kouros-s5"],
       workspaceId,
       locationId: `${workspaceId}-loc-staging`,
       rolloutTag: "staging",
@@ -1414,15 +1430,17 @@ export function createDefaultWorkspacePlatformState(
       offlineCachePolicy: "unlimited-local-first",
       activePartId: "main-controller",
       folders: [
-        { id: "folder-4dof-actuators", name: "4-DOF Arm Actuators" },
-        { id: "folder-4dof-tooling", name: "End-of-Arm Tooling" },
+        { id: "folder-5dof-actuators", name: "5-DOF Arm Servos" },
+        { id: "folder-5dof-tooling", name: "Gripper & Wrist Camera" },
       ],
       componentFolders: {
-        base_yaw: "folder-4dof-actuators",
-        shoulder_pitch: "folder-4dof-actuators",
-        elbow_pitch: "folder-4dof-actuators",
-        wrist_pitch: "folder-4dof-actuators",
-        end_gripper: "folder-4dof-tooling",
+        shoulder_pan: "folder-5dof-actuators",
+        shoulder_lift: "folder-5dof-actuators",
+        elbow_flex: "folder-5dof-actuators",
+        wrist_flex: "folder-5dof-actuators",
+        wrist_roll: "folder-5dof-actuators",
+        gripper_jaw: "folder-5dof-tooling",
+        wrist_camera: "folder-5dof-tooling",
       },
       createdAt: now,
       parts: [
@@ -1431,7 +1449,7 @@ export function createDefaultWorkspacePlatformState(
           name: "Main Controller (Jetson Orin)",
           role: "main",
           parentPartId: null,
-          host: "orin-pilot-02.local",
+          host: "orin-kouros-01.local",
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
@@ -1461,11 +1479,11 @@ export function createDefaultWorkspacePlatformState(
           ],
           triggers: [
             {
-              id: "trig-pilot-shoulder-torque",
-              name: "Shoulder Torque > 90% Safe-Stop",
+              id: "trig-kouros-shoulder-torque",
+              name: "Shoulder Lift Torque > 90% Safe-Stop",
               enabled: true,
               event: "sensor_threshold",
-              sourceComponent: "shoulder_pitch",
+              sourceComponent: "shoulder_lift",
               metric: "torque_ratio",
               operator: "gt",
               threshold: 0.9,
@@ -1476,7 +1494,7 @@ export function createDefaultWorkspacePlatformState(
           ],
           jobs: [
             {
-              id: "job-pilot-bench-calib",
+              id: "job-kouros-bench-calib",
               name: "Bench Kinematics & Zero-Offset Check",
               enabled: true,
               scheduleType: "on_startup",
@@ -1491,13 +1509,111 @@ export function createDefaultWorkspacePlatformState(
         },
       ],
     },
-    "machine-rover-01": {
-      id: "machine-rover-01",
-      name: "Canonical AMR Rover #01",
-      slug: "canonical-rover-01",
+    "machine-laocoon-b8": {
+      id: "machine-laocoon-b8",
+      name: "HIYELX Laocoon B8 · Dual-Arm #01",
+      slug: "laocoon-b8-01",
+      archetype: "manipulator",
+      projectId: "hiyelx-laocoon-b8",
+      projectIds: ["hiyelx-laocoon-b8"],
+      workspaceId,
+      locationId: `${workspaceId}-loc-lab`,
+      rolloutTag: "dev",
+      agentVersion: "hiyelx-agent 1.0.0",
+      offlineCachePolicy: "unlimited-local-first",
+      activePartId: "main-controller",
+      folders: [
+        { id: "folder-left-arm", name: "Left Arm (4-DOF + Gripper)" },
+        { id: "folder-right-arm", name: "Right Arm (4-DOF + Gripper)" },
+        { id: "folder-head-vision", name: "Head Perception" },
+      ],
+      componentFolders: {
+        left_shoulder_yaw: "folder-left-arm",
+        left_shoulder_pitch: "folder-left-arm",
+        left_elbow_pitch: "folder-left-arm",
+        left_wrist_pitch: "folder-left-arm",
+        left_gripper: "folder-left-arm",
+        right_shoulder_yaw: "folder-right-arm",
+        right_shoulder_pitch: "folder-right-arm",
+        right_elbow_pitch: "folder-right-arm",
+        right_wrist_pitch: "folder-right-arm",
+        right_gripper: "folder-right-arm",
+        head_camera: "folder-head-vision",
+      },
+      createdAt: now,
+      parts: [
+        {
+          id: "main-controller",
+          name: "Bimanual Sync Controller",
+          role: "main",
+          parentPartId: null,
+          host: "laocoon-01.local",
+          remoteMachineRef: null,
+          accessMode: "read_write",
+          prefix: "",
+          status: "simulated",
+          tickRateHz: 50,
+          heartbeatTimeoutMs: 500,
+          fragmentAttachments: [],
+          services: [
+            {
+              id: "motion_service",
+              name: "HIYELX Bimanual Sync Motion Service",
+              serviceType: "hiyelx.motion.v1",
+              model: "toppra-birrt",
+              enabled: true,
+              dependsOn: [],
+              settings: { default_profile: "toppra", seed: 42, enable_chomp_smoothing: true },
+            },
+            {
+              id: "history_capture",
+              name: "Local SQLite Data Capture",
+              serviceType: "hiyelx.data_capture.v1",
+              model: "sqlite-wal",
+              enabled: true,
+              dependsOn: [],
+              settings: { store: "history.sqlite3", retention_days: 7 },
+            },
+          ],
+          triggers: [
+            {
+              id: "trig-laocoon-left-torque",
+              name: "Left Shoulder Pitch Torque Safe-Stop",
+              enabled: true,
+              event: "sensor_threshold",
+              sourceComponent: "left_shoulder_pitch",
+              metric: "torque_ratio",
+              operator: "gt",
+              threshold: 0.9,
+              action: "safe_stop",
+              actionTarget: null,
+              cooldownSeconds: 2.0,
+            },
+          ],
+          jobs: [
+            {
+              id: "job-laocoon-dual-calib",
+              name: "Bimanual Sync Zero-Offset & Clearance Check",
+              enabled: true,
+              scheduleType: "on_startup",
+              intervalSeconds: null,
+              cron: null,
+              taskKind: "calibration",
+              target: "applications/laocoon_sync_calib.yaml",
+              timeoutSeconds: 90,
+              requirePreflightPass: true,
+            },
+          ],
+        },
+      ],
+    },
+    "machine-nike-r2": {
+      id: "machine-nike-r2",
+      name: "HIYELX Nike R2 · AMR #01",
+      slug: "nike-r2-01",
       archetype: "mobile",
-      projectId: "hiyelx-rover-01",
-      projectIds: ["hiyelx-rover-01"],
+      projectId: "hiyelx-nike-r2",
+      projectIds: ["hiyelx-nike-r2"],
       workspaceId,
       locationId: `${workspaceId}-loc-lab`,
       rolloutTag: "dev",
@@ -1506,12 +1622,15 @@ export function createDefaultWorkspacePlatformState(
       activePartId: "main-controller",
       folders: [
         { id: "folder-rover-drive", name: "Drivetrain & Odometry" },
-        { id: "folder-rover-perception", name: "Perception & Spatial" },
+        { id: "folder-rover-perception", name: "LiDAR & Vision" },
       ],
       componentFolders: {
-        wheel_encoder: "folder-rover-drive",
-        drive_motor: "folder-rover-drive",
+        left_encoder: "folder-rover-drive",
+        right_encoder: "folder-rover-drive",
+        left_wheel_joint: "folder-rover-drive",
+        right_wheel_joint: "folder-rover-drive",
         base_imu: "folder-rover-perception",
+        front_range: "folder-rover-perception",
         front_camera: "folder-rover-perception",
       },
       createdAt: now,
@@ -1521,7 +1640,7 @@ export function createDefaultWorkspacePlatformState(
           name: "Rover Compute Core",
           role: "main",
           parentPartId: null,
-          host: "rover-01.local",
+          host: "nike-r2-01.local",
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
@@ -1548,7 +1667,7 @@ export function createDefaultWorkspacePlatformState(
               model: "hybrid-astar-2d",
               enabled: true,
               dependsOn: ["base_imu"],
-              settings: { footprint_radius_m: 0.28, max_linear_mps: 1.2 },
+              settings: { footprint_radius_m: 0.24, max_linear_mps: 1.2 },
             },
             {
               id: "history_capture",
@@ -1592,13 +1711,13 @@ export function createDefaultWorkspacePlatformState(
         },
       ],
     },
-    "machine-gimbal-01": {
-      id: "machine-gimbal-01",
-      name: "Optical Gimbal Rig #01",
-      slug: "optical-gimbal-01",
+    "machine-apollo-g2": {
+      id: "machine-apollo-g2",
+      name: "HIYELX Apollo G2 · Gimbal #01",
+      slug: "apollo-g2-01",
       archetype: "gimbal",
-      projectId: "optical-gimbal-2axis",
-      projectIds: ["optical-gimbal-2axis"],
+      projectId: "hiyelx-apollo-g2",
+      projectIds: ["hiyelx-apollo-g2"],
       workspaceId,
       locationId: `${workspaceId}-loc-lab`,
       rolloutTag: "stable",
@@ -1610,10 +1729,10 @@ export function createDefaultWorkspacePlatformState(
         { id: "folder-gimbal-optics", name: "Optics & Stabilization" },
       ],
       componentFolders: {
-        pan_servo: "folder-gimbal-actuators",
-        tilt_servo: "folder-gimbal-actuators",
-        base_imu: "folder-gimbal-optics",
-        inspection_cam: "folder-gimbal-optics",
+        pan_yaw: "folder-gimbal-actuators",
+        tilt_pitch: "folder-gimbal-actuators",
+        head_imu: "folder-gimbal-optics",
+        optical_camera: "folder-gimbal-optics",
       },
       createdAt: now,
       parts: [
@@ -1622,7 +1741,7 @@ export function createDefaultWorkspacePlatformState(
           name: "Gimbal MCU Bridge",
           role: "main",
           parentPartId: null,
-          host: "gimbal-bench.local",
+          host: "apollo-g2-01.local",
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
@@ -1637,7 +1756,7 @@ export function createDefaultWorkspacePlatformState(
               serviceType: "hiyelx.vision.v1",
               model: "local-onnx-pose",
               enabled: true,
-              dependsOn: ["inspection_cam"],
+              dependsOn: ["optical_camera"],
               settings: { confidence_threshold: 0.78, fps_limit: 30 },
             },
             {
@@ -1656,7 +1775,7 @@ export function createDefaultWorkspacePlatformState(
               name: "Gimbal Tilt Limit Guard",
               enabled: true,
               event: "sensor_threshold",
-              sourceComponent: "tilt_servo",
+              sourceComponent: "tilt_pitch",
               metric: "torque_ratio",
               operator: "gt",
               threshold: 0.88,
@@ -1702,12 +1821,17 @@ export function createDefaultWorkspacePlatformState(
         fromTag: "staging",
         toTag: "stable",
         revision: "rev-2",
-        affectedMachineIds: ["machine-apex-cell-04"],
+        affectedMachineIds: ["machine-discobolus-a6"],
         status: "promoted",
         reason: "Pre-Flight + 3D TOPP-RA simulation verification passed",
       },
     ],
-    favoriteTemplateIds: ["tpl-hiyelx-apex-6dof", "tpl-abb-irb120-6dof", "env-tpl-conveyor-pick"],
+    favoriteTemplateIds: [
+      "tpl-hiyelx-discobolus-a6",
+      "tpl-hiyelx-kouros-s5",
+      "tpl-hiyelx-laocoon-b8",
+      "env-tpl-industrial-sort",
+    ],
   };
 }
 
@@ -2046,1066 +2170,12 @@ export function promoteFragmentTag(options: {
   };
 }
 
-export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
-  {
-    model: "arm.hiyelx.ur5e",
-    name: "HIYELX UR5e 6-DOF Industrial Arm",
-    category: "actuator",
-    sourceTier: "hiyelx_official",
-    publisher: "HIYELX Core Team",
-    publishedAt: "2026-11-18",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Vendor-neutral 6-DOF collaborative arm driver with built-in SE(3) IK, TOPP-RA trajectory compatibility, and safe_stop enforcement.",
-    contents: [
-      "HAL Arm Interface (hiyelx.arm.v1)",
-      "Joint Limit & Torque Guard",
-      "50 Hz Deterministic Kinematic Bridge",
-    ],
-    capabilities: ["can_set_position", "can_plan_se3", "has_joint_positions", "has_torque_feedback"],
-    defaultSettings: {
-      "arm-model": "ur5e",
-      "simulate-time": true,
-      speed: 1.5,
-    },
-    documentation: {
-      overview:
-        "HIYELX UR5e 6-DOF Industrial Arm exposes a deterministic 6-axis manipulator chain behind the vendor-neutral HIYELX HAL. In simulation mode, it maps straight into the 50 Hz Motion Planner (TOPP-RA / BiRRT*) and 3D WebGL Physics Stage; on real hardware it binds to RTDE/Ethernet without changing application code.",
-      hardwareNotes:
-        "Supports 5 kg payload, 850 mm nominal reach, and automatic torque-ratio safe_stop() protection. Connect an IMU or safety range sensor via depends_on so perception boots prior to arm enable.",
-      parameters: [
-        {
-          key: "arm-model",
-          type: "string",
-          defaultValue: '"ur5e"',
-          description: 'Kinematic model profile ("ur5e", "ur3e", or "ur10e").',
-        },
-        {
-          key: "simulate-time",
-          type: "boolean",
-          defaultValue: "true",
-          description: "Enforces deterministic virtual clock pacing in 50 Hz simulation runs.",
-        },
-        {
-          key: "speed",
-          type: "number",
-          defaultValue: "1.5",
-          description: "Maximum joint velocity scale factor (rad/s multiplier, range 0.2 – 3.0).",
-        },
-      ],
-      examples: [
-        {
-          title: "Precision Assembly Cell (Default)",
-          description: "Balanced speed & torque envelope for pick-and-place conveyor cells.",
-          jsonConfig: { "arm-model": "ur5e", "simulate-time": true, speed: 1.5 },
-        },
-        {
-          title: "High-Throughput Palletizing",
-          description: "Higher joint velocity cap for rapid cycle times under TOPP-RA smoothing.",
-          jsonConfig: { "arm-model": "ur5e", "simulate-time": true, speed: 2.4, payload_kg: 3.5 },
-        },
-      ],
-    },
-  },
-  {
-    model: "motor.dynamixel.xl430",
-    name: "DYNAMIXEL XL430-W250-T Servo",
-    category: "actuator",
-    sourceTier: "hiyelx_official",
-    publisher: "HIYELX Hardware Team",
-    publishedAt: "2026-10-12",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Official HIYELX reference hardware motor driver over Protocol 2.0 (57,600 baud) with full simulation API parity.",
-    contents: [
-      "Protocol 2.0 Serial Transport (HAL)",
-      "HCA-HW-0 Preflight Validator",
-      "Deterministic Safe-Stop Handler",
-    ],
-    capabilities: ["can_set_position", "can_set_velocity", "has_angular_position", "has_temperature"],
-    defaultSettings: {
-      port: "/dev/ttyUSB0",
-      baud_rate: 57600,
-      motor_id: 1,
-      max_velocity_rad_s: 3.14,
-    },
-    documentation: {
-      overview:
-        "Production serial actuator driver for ROBOTIS DYNAMIXEL XL430-W250-T smart servos using Protocol 2.0 over USB2Dynamixel/U2D2. Shares identical HAL contracts with sim.servo for seamless sim-to-real deployment.",
-      hardwareNotes:
-        "Requires 11.1V–12V regulated supply. Ensure each daisy-chained servo has a unique motor_id (1–252) and run `hiyelx validate-config` before energizing.",
-      parameters: [
-        {
-          key: "port",
-          type: "string",
-          defaultValue: '"/dev/ttyUSB0"',
-          description: "Local serial device path (Linux /dev/ttyUSB* or macOS /dev/cu.usbserial-*).",
-        },
-        {
-          key: "baud_rate",
-          type: "number",
-          defaultValue: "57600",
-          description: "Protocol 2.0 serial baud rate (57600 or 1000000).",
-        },
-        {
-          key: "motor_id",
-          type: "integer",
-          defaultValue: "1",
-          description: "Unique DYNAMIXEL bus ID assigned to this joint.",
-        },
-        {
-          key: "max_velocity_rad_s",
-          type: "number",
-          defaultValue: "3.14",
-          description: "Software velocity clamp enforced before sending Goal Velocity commands.",
-        },
-      ],
-      examples: [
-        {
-          title: "Standard Bench Joint (ID 1)",
-          description: "Default 57,600 baud U2D2 bus profile.",
-          jsonConfig: { port: "/dev/ttyUSB0", baud_rate: 57600, motor_id: 1, max_velocity_rad_s: 3.14 },
-        },
-        {
-          title: "1 Mbps High-Rate Arm Bus",
-          description: "Low-latency daisy-chain configuration for 50 Hz multi-joint arms.",
-          jsonConfig: { port: "/dev/ttyUSB0", baud_rate: 1000000, motor_id: 2, max_velocity_rad_s: 4.5 },
-        },
-      ],
-    },
-  },
-  {
-    model: "sim.servo",
-    name: "SimServo (MG995 / XL430 Preset)",
-    category: "actuator",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-02",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Deterministic 50 Hz simulated rotary servo with configurable angle bounds, speed cap, and torque saturation fault modeling.",
-    contents: [
-      "SimServo Physics Integrator",
-      "Torque & Velocity Limiter",
-      "Zero-Dependency Local Preset",
-    ],
-    capabilities: [
-      "can_set_position",
-      "can_set_velocity",
-      "has_angular_position",
-      "has_angular_velocity",
-    ],
-    defaultSettings: {
-      profile: "MG995",
-      min_angle_deg: 0.0,
-      max_angle_deg: 180.0,
-      max_speed_deg_per_s: 300.0,
-      max_torque_nm: 1.0,
-    },
-    documentation: {
-      overview:
-        "Deterministic rotary joint actuator preset for building custom N-DOF manipulators, gimbals, and articulated arms in HIYELX Motion Lab and 3D Simulation.",
-      hardwareNotes:
-        "Every sim.servo added to a Machine automatically contributes a degree-of-freedom (joint) to the active Motion Planner & 3D Viewport chain.",
-      parameters: [
-        { key: "profile", type: "string", defaultValue: '"MG995"', description: "Preset torque/inertia envelope (MG995, XL430, CUSTOM)." },
-        { key: "min_angle_deg", type: "number", defaultValue: "0.0", description: "Lower mechanical joint stop in degrees." },
-        { key: "max_angle_deg", type: "number", defaultValue: "180.0", description: "Upper mechanical joint stop in degrees (must exceed min_angle_deg)." },
-        { key: "max_speed_deg_per_s", type: "number", defaultValue: "300.0", description: "Maximum angular velocity used by TOPP-RA time-parameterization." },
-        { key: "max_torque_nm", type: "number", defaultValue: "1.0", description: "Peak torque threshold before triggering TORQUE_SATURATION safe_stop." },
-      ],
-      examples: [
-        {
-          title: "Symmetric Shoulder / Base Joint (±150°)",
-          description: "Ideal for robot arm base yaw or shoulder pitch joints.",
-          jsonConfig: { profile: "XL430", min_angle_deg: -150, max_angle_deg: 150, max_speed_deg_per_s: 260, max_torque_nm: 2.5 },
-        },
-        {
-          title: "Micro Tilt Gimbal (±60°)",
-          description: "Fast, bounded optical tilt servo.",
-          jsonConfig: { profile: "MG995", min_angle_deg: -60, max_angle_deg: 60, max_speed_deg_per_s: 360, max_torque_nm: 1.2 },
-        },
-      ],
-    },
-  },
-  {
-    model: "sim.bldc",
-    name: "SimBLDC Brushless Drive Motor",
-    category: "actuator",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-02",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "High-RPM brushless DC motor simulation preset for differential-drive AMRs, conveyors, and agile wheel actuators.",
-    contents: ["SimBLDC Velocity/Torque Model", "Back-EMF & Thermal Envelope"],
-    capabilities: ["can_set_velocity", "can_set_torque", "has_angular_position", "has_angular_velocity"],
-    defaultSettings: { max_rpm: 1200.0, max_torque_nm: 5.0 },
-    documentation: {
-      overview:
-        "Continuous-rotation brushless DC actuator model supporting velocity and torque control loops for mobile rovers, conveyor drives, and industrial spindles.",
-      hardwareNotes: "Pair with sim.encoder via depends_on for closed-loop odometry feedback.",
-      parameters: [
-        { key: "max_rpm", type: "number", defaultValue: "1200.0", description: "Maximum rotational speed in RPM (must be positive)." },
-        { key: "max_torque_nm", type: "number", defaultValue: "5.0", description: "Peak motor output torque in Newton-meters." },
-      ],
-      examples: [
-        {
-          title: "AMR Traction Wheel Drive",
-          description: "High-torque geared rover drive motor.",
-          jsonConfig: { max_rpm: 450.0, max_torque_nm: 12.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "sim.gripper",
-    name: "SimGripper Parallel End-Effector",
-    category: "actuator",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-05",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Parallel two-finger gripper with aperture control, grip force limits, and attached-payload collision geometry.",
-    contents: ["Aperture Kinematic Model", "Grasp Force Limiter", "Payload Collision Attachment"],
-    capabilities: ["can_set_aperture", "can_set_torque", "has_grasp_state"],
-    defaultSettings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 40.0 },
-    documentation: {
-      overview:
-        "Simulates a two-jaw parallel end-effector mounted on the robot tool flange. Automatically couples to Motion Lab Pick & Place grasp/release steps and 3D conveyor workpiece gripping.",
-      hardwareNotes:
-        "Set depends_on to your arm or wrist joint so the gripper initializes after the manipulator chain.",
-      parameters: [
-        { key: "min_aperture_m", type: "number", defaultValue: "0.0", description: "Fully closed jaw opening in meters (>= 0)." },
-        { key: "max_aperture_m", type: "number", defaultValue: "0.08", description: "Fully open jaw span in meters." },
-        { key: "max_force_n", type: "number", defaultValue: "40.0", description: "Maximum clamping force in Newtons." },
-      ],
-      examples: [
-        {
-          title: "Delicate PCB Soft-Grasp",
-          description: "Low-force narrow jaw envelope for electronics handling.",
-          jsonConfig: { min_aperture_m: 0.004, max_aperture_m: 0.06, max_force_n: 18.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "sim.imu",
-    name: "SimIMU 9-DOF Inertial Sensor",
-    category: "spatial",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-05",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Deterministic 9-DOF accelerometer, gyroscope, and orientation quaternion sensor for closed-loop stabilization.",
-    contents: ["Quaternion Orientation Stream", "3-Axis Angular Rate & Linear Accel"],
-    capabilities: [
-      "has_orientation_quaternion",
-      "has_angular_velocity_3d",
-      "has_linear_acceleration_3d",
-    ],
-    defaultSettings: { sample_rate_hz: 100.0 },
-    documentation: {
-      overview:
-        "Emits deterministic 3-axis linear acceleration, angular velocity, and unit quaternion orientation frames for mobile base localization, gimbal stabilization, and vibration health checks.",
-      hardwareNotes:
-        "Typical root dependency node (depends_on: []). Actuators and navigation services depend on IMU readiness.",
-      parameters: [
-        { key: "sample_rate_hz", type: "number", defaultValue: "100.0", description: "Sampling frequency in Hz (must be > 0)." },
-      ],
-      examples: [
-        {
-          title: "High-Rate Gimbal IMU (200 Hz)",
-          description: "Low-jitter inertial stream for 2-axis stabilized cameras.",
-          jsonConfig: { sample_rate_hz: 200.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "sim.encoder",
-    name: "SimEncoder Quadrature Feedback",
-    category: "feedback",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-05",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary: "High-resolution quadrature encoder preset providing deterministic tick and velocity feedback.",
-    contents: ["CPR Tick Counter", "Velocity Estimator"],
-    capabilities: ["has_encoder_ticks", "has_angular_position", "has_angular_velocity"],
-    defaultSettings: { resolution_cpr: 4096 },
-    documentation: {
-      overview:
-        "Deterministic rotary quadrature encoder publishing integer tick counts, radians, and estimated velocity for closed-loop PID and odometry pipelines.",
-      hardwareNotes: "resolution_cpr must be a positive integer (e.g., 1024, 4096, 16384).",
-      parameters: [
-        { key: "resolution_cpr", type: "integer", defaultValue: "4096", description: "Counts per revolution (CPR)." },
-      ],
-      examples: [
-        {
-          title: "High-Precision 14-Bit Joint Encoder",
-          description: "16,384 CPR optical encoder for fine manipulator repeatability.",
-          jsonConfig: { resolution_cpr: 16384 },
-        },
-      ],
-    },
-  },
-  {
-    model: "sim.range_sensor",
-    name: "SimRangeSensor ToF / Safety Lidar",
-    category: "spatial",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-05",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary: "Time-of-Flight and planar range sensor preset for obstacle avoidance and proximity safe-stop triggers.",
-    contents: ["Ray-Cast Distance Estimator", "Configurable FOV & Min/Max Bounds"],
-    capabilities: ["has_range_meters"],
-    defaultSettings: { min_range_m: 0.02, max_range_m: 4.0, fov_deg: 15.0 },
-    documentation: {
-      overview:
-        "Measures obstacle clearance inside the simulated workspace envelope and integrates with Event Triggers (`range_m < 0.20`) for deterministic safe_stop() protection.",
-      hardwareNotes: "max_range_m must exceed min_range_m; fov_deg must stay within (0, 360].",
-      parameters: [
-        { key: "min_range_m", type: "number", defaultValue: "0.02", description: "Minimum measurable distance in meters." },
-        { key: "max_range_m", type: "number", defaultValue: "4.0", description: "Maximum detection horizon in meters." },
-        { key: "fov_deg", type: "number", defaultValue: "15.0", description: "Sensor field of view in degrees." },
-      ],
-      examples: [
-        {
-          title: "Cell Perimeter Safety Curtain",
-          description: "Wide-FOV 6m proximity guard for assembly cells.",
-          jsonConfig: { min_range_m: 0.05, max_range_m: 6.0, fov_deg: 120.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "mock.camera",
-    name: "HIYELX RGB-D Camera Pipeline",
-    category: "vision",
-    sourceTier: "hiyelx_official",
-    publisher: "HIYELX Vision Team",
-    publishedAt: "2026-11-10",
-    version: "1.1.0",
-    license: "Apache-2.0",
-    summary: "Vendor-neutral RGB frame stream compatible with local ONNX vision detectors and wrist/overhead mounts.",
-    contents: ["Frame Streamer Interface", "Intrinsics Calibration Metadata"],
-    capabilities: ["can_stream_frames", "has_rgb_frame"],
-    defaultSettings: { width: 1280, height: 720, fps: 30 },
-    documentation: {
-      overview:
-        "Vendor-neutral RGB frame pipeline backing local vision pose estimation, anomaly inspection, and wrist-mounted pick-and-place verification.",
-      hardwareNotes: "Recommended to isolate heavy vision inference on a dedicated Sub-Part (e.g. RPi 5 / Jetson Orin).",
-      parameters: [
-        { key: "width", type: "integer", defaultValue: "1280", description: "Frame horizontal resolution in pixels." },
-        { key: "height", type: "integer", defaultValue: "720", description: "Frame vertical resolution in pixels." },
-        { key: "fps", type: "integer", defaultValue: "30", description: "Target frame capture rate." },
-      ],
-      examples: [
-        {
-          title: "Low-Latency 640×480 Wrist Cam",
-          description: "60 FPS compact stream for real-time visual servoing.",
-          jsonConfig: { width: 640, height: 480, fps: 60 },
-        },
-      ],
-    },
-  },
-  {
-    model: "mock.motor",
-    name: "Mock Reference Motor",
-    category: "actuator",
-    sourceTier: "simulation",
-    publisher: "HIYELX Core Team",
-    publishedAt: "2026-10-06",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary: "Lightweight software-only reference motor for CI tests, DAG verification, and driver compliance harnesses.",
-    contents: ["Compliance Harness Reference Actuator"],
-    capabilities: ["can_set_velocity", "has_angular_position", "has_angular_velocity"],
-    defaultSettings: { max_rpm: 300.0 },
-    documentation: {
-      overview:
-        "Minimal software-only actuator implementing the HIYELX Motor HAL contract for deterministic CI pipelines and fast lifecycle startup testing.",
-      hardwareNotes: "No external hardware required; runs cleanly in air-gapped CI environments.",
-      parameters: [
-        { key: "max_rpm", type: "number", defaultValue: "300.0", description: "Nominal maximum RPM limit." },
-      ],
-      examples: [
-        {
-          title: "CI Compliance Default",
-          description: "Standard 300 RPM software motor.",
-          jsonConfig: { max_rpm: 300.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "community.lidar.rplidar_a2",
-    name: "Slamtec RPLIDAR A2M8 (Community)",
-    category: "spatial",
-    sourceTier: "community",
-    publisher: "OpenRobotics Community",
-    publishedAt: "2026-11-22",
-    version: "0.4.0",
-    license: "MIT",
-    summary:
-      "Community-contributed 360-degree 2D laser scanner driver packaged with HIYELX External Module SDK.",
-    contents: [
-      "Serial Scan Parser (2D Polar)",
-      "OccupancyGrid2D Adapter",
-      "Community Module Manifest (hiyelx.manifest.yaml)",
-    ],
-    capabilities: ["has_range_meters", "has_2d_laserscan"],
-    defaultSettings: {
-      serial_port: "/dev/ttyUSB1",
-      scan_frequency_hz: 10,
-      max_range_m: 12.0,
-    },
-    documentation: {
-      overview:
-        "Community-maintained HAL adapter for Slamtec RPLIDAR A2M8 360° planar scanners. Streams 2D polar ranges directly into HIYELX Hybrid A* navigation occupancy maps.",
-      hardwareNotes:
-        "Connect via CP2102 USB-UART adapter (115200 baud). Verify udev permissions on `/dev/ttyUSB*` before field deployment.",
-      parameters: [
-        { key: "serial_port", type: "string", defaultValue: '"/dev/ttyUSB1"', description: "UART device path for the RPLIDAR bridge." },
-        { key: "scan_frequency_hz", type: "number", defaultValue: "10", description: "Scanner rotation frequency (5–15 Hz)." },
-        { key: "max_range_m", type: "number", defaultValue: "12.0", description: "Maximum valid return cutoff distance in meters." },
-      ],
-      examples: [
-        {
-          title: "Warehouse AMR 10 Hz Scan",
-          description: "Standard 12 m indoor corridor scanning profile.",
-          jsonConfig: { serial_port: "/dev/ttyUSB1", scan_frequency_hz: 10, max_range_m: 12.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "community.gripper.robotiq_2f85",
-    name: "Robotiq 2F-85 Adaptive Gripper (Community)",
-    category: "actuator",
-    sourceTier: "community",
-    publisher: "Anatolia Automation Labs",
-    publishedAt: "2026-11-24",
-    version: "0.9.1",
-    license: "Apache-2.0",
-    summary:
-      "Community Modbus-RTU driver for Robotiq 2F-85 parallel adaptive gripper with object-slip detection.",
-    contents: [
-      "Modbus-RTU HAL Adapter",
-      "Force/Speed Control Attributes",
-      "UR5e Flange Mount Frame Preset",
-    ],
-    capabilities: ["can_set_aperture", "can_set_torque", "has_object_detected"],
-    defaultSettings: {
-      interface: "/dev/ttyUSB2",
-      slave_id: 9,
-      speed: 1.0,
-      force_n: 45.0,
-    },
-    documentation: {
-      overview:
-        "Community Modbus-RTU driver for Robotiq 2F-85 adaptive grippers designed for direct UR5e tool-flange mounting. Automatically exposes 85 mm parallel stroke in HIYELX Motion & Simulation.",
-      hardwareNotes:
-        "Default RS-485 slave_id is 9 at 115200 baud. Link to your UR5e arm component via depends_on.",
-      parameters: [
-        { key: "interface", type: "string", defaultValue: '"/dev/ttyUSB2"', description: "RS-485 / USB serial interface." },
-        { key: "slave_id", type: "integer", defaultValue: "9", description: "Modbus-RTU device slave address." },
-        { key: "speed", type: "number", defaultValue: "1.0", description: "Normalized finger closing speed (0.1 – 1.0)." },
-        { key: "force_n", type: "number", defaultValue: "45.0", description: "Target grasp force in Newtons (20 – 235 N)." },
-      ],
-      examples: [
-        {
-          title: "UR5e Tool Flange Integration",
-          description: "Standard 45 N adaptive grasp synced with UR5e pick-and-place.",
-          jsonConfig: { interface: "/dev/ttyUSB2", slave_id: 9, speed: 1.0, force_n: 45.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "arm.abb.irb120",
-    name: "ABB IRB 120 6-DOF Compact Arm (Community)",
-    category: "actuator",
-    sourceTier: "community",
-    publisher: "EuroFab Robotics Community",
-    publishedAt: "2026-11-26",
-    version: "1.2.0",
-    license: "Apache-2.0",
-    summary:
-      "Community HAL adapter for ABB IRB 120 6-axis industrial manipulators (580 mm reach, 3 kg payload). Runs as a HIYELX Robotics digital twin in simulation.",
-    contents: [
-      "ABB EGM / RWS HAL Bridge",
-      "6-DOF Kinematic Envelope (580 mm reach)",
-      "HIYELX Robotics Simulation Twin Binding",
-    ],
-    capabilities: ["can_set_position", "can_plan_se3", "has_joint_positions", "has_torque_feedback"],
-    defaultSettings: {
-      "arm-model": "irb120",
-      "simulate-time": true,
-      speed: 1.8,
-      reach_m: 0.58,
-      payload_kg: 3.0,
-      controller_ip: "192.168.125.1",
-    },
-    documentation: {
-      overview:
-        "Community-maintained HAL driver wrapping ABB IRC5 / OmniCore Externally Guided Motion (EGM) behind HIYELX's vendor-neutral arm interface. Motion planning and 3D simulation always execute under the HIYELX Robotics twin without leaking proprietary vendor APIs into application code.",
-      hardwareNotes:
-        "Enable EGM UDP channel (port 6510) on the physical controller. In simulation mode (`backend: sim`), runs deterministically at 50 Hz with zero external controller required.",
-      parameters: [
-        { key: "arm-model", type: "string", defaultValue: '"irb120"', description: "Kinematic envelope identifier." },
-        { key: "speed", type: "number", defaultValue: "1.8", description: "Joint velocity multiplier (0.2 – 3.0)." },
-        { key: "reach_m", type: "number", defaultValue: "0.58", description: "Nominal workspace reach radius in meters." },
-        { key: "payload_kg", type: "number", defaultValue: "3.0", description: "Rated end-effector payload in kg." },
-        { key: "controller_ip", type: "string", defaultValue: '"192.168.125.1"', description: "IRC5 / OmniCore Ethernet endpoint for hardware mode." },
-      ],
-      examples: [
-        {
-          title: "Compact Electronics Pick & Place",
-          description: "High-agility 3 kg payload cell configuration.",
-          jsonConfig: { "arm-model": "irb120", "simulate-time": true, speed: 2.1, reach_m: 0.58, payload_kg: 3.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "arm.kuka.kr6",
-    name: "KUKA KR 6 R700 6-DOF Arm (Community)",
-    category: "actuator",
-    sourceTier: "community",
-    publisher: "Stuttgart Automation Guild",
-    publishedAt: "2026-11-26",
-    version: "1.1.0",
-    license: "Apache-2.0",
-    summary:
-      "Community HAL adapter for KUKA KR 6 R700 sixx industrial arms (706 mm reach, 6 kg payload) with RSI/FRI transport abstraction.",
-    contents: [
-      "KUKA RSI / FRI HAL Driver",
-      "6-DOF AGILUS Kinematic Limits",
-      "HIYELX Robotics Simulation Twin Binding",
-    ],
-    capabilities: ["can_set_position", "can_plan_se3", "has_joint_positions", "has_torque_feedback"],
-    defaultSettings: {
-      "arm-model": "kr6-r700",
-      "simulate-time": true,
-      speed: 2.0,
-      reach_m: 0.71,
-      payload_kg: 6.0,
-    },
-    documentation: {
-      overview:
-        "Bridges KUKA KR C4 / KR C5 compact manipulators into HIYELX Runtime Manager. Uses HIYELX Robotics branded kinematics, TOPP-RA time parameterization, and CHOMP obstacle avoidance in Studio.",
-      hardwareNotes:
-        "Configure KUKA Robot Sensor Interface (RSI) on isolated local LAN. Hardware calls remain strictly inside the HAL adapter.",
-      parameters: [
-        { key: "arm-model", type: "string", defaultValue: '"kr6-r700"', description: "Kinematics model variant." },
-        { key: "speed", type: "number", defaultValue: "2.0", description: "Velocity multiplier for TOPP-RA." },
-        { key: "reach_m", type: "number", defaultValue: "0.71", description: "Workspace reach envelope in meters." },
-        { key: "payload_kg", type: "number", defaultValue: "6.0", description: "Nominal payload mass in kg." },
-      ],
-      examples: [
-        {
-          title: "Precision Arc-Weld & Contour Cell",
-          description: "Smooth Cartesian speed cap for continuous path welding.",
-          jsonConfig: { "arm-model": "kr6-r700", "simulate-time": true, speed: 1.4, reach_m: 0.71, payload_kg: 5.0 },
-        },
-      ],
-    },
-  },
-  {
-    model: "arm.fanuc.lrmate200id",
-    name: "FANUC LR Mate 200iD 6-DOF Arm (Community)",
-    category: "actuator",
-    sourceTier: "community",
-    publisher: "Precision Cell Collective",
-    publishedAt: "2026-11-27",
-    version: "1.0.2",
-    license: "Apache-2.0",
-    summary:
-      "Community HAL adapter for FANUC LR Mate 200iD tabletop industrial manipulators (717 mm reach, 7 kg payload) for high-cycle sorting.",
-    contents: [
-      "FANUC Stream Motion HAL Bridge",
-      "6-DOF High-Speed Joint Envelope",
-      "HIYELX Robotics Simulation Twin Binding",
-    ],
-    capabilities: ["can_set_position", "can_plan_se3", "has_joint_positions", "has_torque_feedback"],
-    defaultSettings: {
-      "arm-model": "lrmate-200id",
-      "simulate-time": true,
-      speed: 2.2,
-      reach_m: 0.72,
-      payload_kg: 7.0,
-    },
-    documentation: {
-      overview:
-        "Community adapter exposing FANUC R-30iB Stream Motion behind the vendor-neutral HIYELX arm contract. Simulation & Motion Lab run strictly under the HIYELX Robotics digital twin.",
-      hardwareNotes:
-        "Verify Stream Motion Option J519 is licensed on physical hardware; simulation requires zero external licenses.",
-      parameters: [
-        { key: "arm-model", type: "string", defaultValue: '"lrmate-200id"', description: "Arm kinematics profile." },
-        { key: "speed", type: "number", defaultValue: "2.2", description: "Velocity scale factor." },
-        { key: "reach_m", type: "number", defaultValue: "0.72", description: "Workspace reach radius in meters." },
-        { key: "payload_kg", type: "number", defaultValue: "7.0", description: "Rated payload mass in kg." },
-      ],
-      examples: [
-        {
-          title: "High-Cycle Conveyor Sorting",
-          description: "2.2x speed profile tuned for TOPP-RA rapid pick-and-place.",
-          jsonConfig: { "arm-model": "lrmate-200id", "simulate-time": true, speed: 2.2, reach_m: 0.72, payload_kg: 7.0 },
-        },
-      ],
-    },
-  },
-];
-
-export function findComponentProfile(model: string): ComponentCatalogProfile | null {
-  return HIYELX_COMPONENT_PROFILES.find((profile) => profile.model === model) ?? null;
-}
-
-export const HIYELX_ROBOT_TEMPLATES: readonly RobotTemplateSpec[] = [
-  {
-    id: "tpl-abb-irb120-6dof",
-    name: "ABB IRB 120 · 6-DOF Pick & Place Cell",
-    category: "manipulator",
-    sourceTier: "community",
-    publisher: "EuroFab Robotics Community",
-    publishedAt: "2026-11-26",
-    version: "1.2.0",
-    license: "Apache-2.0",
-    summary:
-      "Ready-to-deploy 6-DOF ABB IRB 120 manipulator cell with parallel gripper, 9-DOF cell IMU, proximity safety curtain, and torque safe_stop trigger.",
-    readme:
-      "Pulls a complete ABB IRB 120 HAL topology in one click instead of assembling joints manually. All HAL interfaces stay vendor-neutral, while Motion Planning and 3D Simulation execute strictly as a HIYELX Robotics 6-DOF Digital Twin.",
-    simDisplayName: "HIYELX Robotics · 6-DOF Articulated Twin",
-    dofCount: 6,
-    recommendedEnvTemplateId: "env-tpl-conveyor-pick",
-    components: [
-      {
-        suggestedId: "cell_imu",
-        category: "spatial",
-        model: "sim.imu",
-        dependsOn: [],
-        settings: { sample_rate_hz: 100.0 },
-      },
-      {
-        suggestedId: "safety_curtain",
-        category: "spatial",
-        model: "sim.range_sensor",
-        dependsOn: [],
-        settings: { min_range_m: 0.05, max_range_m: 4.0, fov_deg: 90.0 },
-      },
-      {
-        suggestedId: "abb_irb120_arm",
-        category: "actuator",
-        model: "arm.abb.irb120",
-        dependsOn: ["cell_imu", "safety_curtain"],
-        settings: { "arm-model": "irb120", "simulate-time": true, speed: 1.8, reach_m: 0.58, payload_kg: 3.0 },
-      },
-      {
-        suggestedId: "tool_gripper",
-        category: "actuator",
-        model: "sim.gripper",
-        dependsOn: ["abb_irb120_arm"],
-        settings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 38.0 },
-      },
-    ],
-    triggers: [
-      {
-        id: "trig-tpl-abb-torque",
-        name: "Arm Torque > 90% Safe-Stop",
-        enabled: true,
-        event: "sensor_threshold",
-        sourceComponent: "abb_irb120_arm",
-        metric: "torque_ratio",
-        operator: "gt",
-        threshold: 0.9,
-        action: "safe_stop",
-        actionTarget: null,
-        cooldownSeconds: 2.0,
-      },
-    ],
-  },
-  {
-    id: "tpl-kuka-kr6-welding",
-    name: "KUKA KR 6 R700 · Precision Contour & Weld Cell",
-    category: "manipulator",
-    sourceTier: "community",
-    publisher: "Stuttgart Automation Guild",
-    publishedAt: "2026-11-26",
-    version: "1.1.0",
-    license: "Apache-2.0",
-    summary:
-      "6-DOF KUKA KR 6 R700 arm paired with wrist inspection camera, base IMU, and continuous-path Cartesian motion defaults.",
-    readme:
-      "Designed for precision surface contour, sealant dispensing, and robotic welding validation. Imports directly into HIYELX Builder and simulates cleanly under HIYELX Robotics 6-DOF kinematics.",
-    simDisplayName: "HIYELX Robotics · 6-DOF Industrial Twin",
-    dofCount: 6,
-    recommendedEnvTemplateId: "env-tpl-obstacle-course",
-    components: [
-      {
-        suggestedId: "base_imu",
-        category: "spatial",
-        model: "sim.imu",
-        dependsOn: [],
-        settings: { sample_rate_hz: 100.0 },
-      },
-      {
-        suggestedId: "kuka_kr6_arm",
-        category: "actuator",
-        model: "arm.kuka.kr6",
-        dependsOn: ["base_imu"],
-        settings: { "arm-model": "kr6-r700", "simulate-time": true, speed: 1.6, reach_m: 0.71, payload_kg: 6.0 },
-      },
-      {
-        suggestedId: "seam_camera",
-        category: "vision",
-        model: "mock.camera",
-        dependsOn: ["kuka_kr6_arm"],
-        settings: { width: 1280, height: 720, fps: 30 },
-      },
-    ],
-  },
-  {
-    id: "tpl-fanuc-lrmate-200id",
-    name: "FANUC LR Mate 200iD · High-Speed Palletizer",
-    category: "manipulator",
-    sourceTier: "community",
-    publisher: "Precision Cell Collective",
-    publishedAt: "2026-11-27",
-    version: "1.0.2",
-    license: "Apache-2.0",
-    summary:
-      "High-cycle 6-DOF FANUC LR Mate 200iD manipulator with adaptive 85 mm gripper and quadrature conveyor feedback encoder.",
-    readme:
-      "Community template optimized for 2×2 palletizing cycles and high-speed conveyor tracking. Simulates strictly under the HIYELX Robotics 6-DOF digital twin.",
-    simDisplayName: "HIYELX Robotics · 6-DOF High-Speed Twin",
-    dofCount: 6,
-    recommendedEnvTemplateId: "env-tpl-dual-palletize",
-    components: [
-      {
-        suggestedId: "belt_encoder",
-        category: "feedback",
-        model: "sim.encoder",
-        dependsOn: [],
-        settings: { resolution_cpr: 4096 },
-      },
-      {
-        suggestedId: "fanuc_lrmate_arm",
-        category: "actuator",
-        model: "arm.fanuc.lrmate200id",
-        dependsOn: ["belt_encoder"],
-        settings: { "arm-model": "lrmate-200id", "simulate-time": true, speed: 2.2, reach_m: 0.72, payload_kg: 7.0 },
-      },
-      {
-        suggestedId: "adaptive_gripper",
-        category: "actuator",
-        model: "community.gripper.robotiq_2f85",
-        dependsOn: ["fanuc_lrmate_arm"],
-        settings: { interface: "/dev/ttyUSB2", slave_id: 9, speed: 1.0, force_n: 45.0 },
-      },
-    ],
-  },
-  {
-    id: "tpl-ur5e-assembly-cell",
-    name: "UR5e · Collaborative Assembly & Vision Cell",
-    category: "manipulator",
-    sourceTier: "hiyelx_official",
-    publisher: "HIYELX Core Team",
-    publishedAt: "2026-11-20",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Official HIYELX collaborative 6-DOF arm cell with Robotiq-compatible gripper, wrist RGB-D camera, and safety range guard.",
-    readme:
-      "Canonical HIYELX cobot assembly blueprint supporting 50 Hz TOPP-RA trajectory planning, obstacle avoidance, and deterministic simulation parity.",
-    simDisplayName: "HIYELX Robotics · 6-DOF Cobot Twin",
-    dofCount: 6,
-    recommendedEnvTemplateId: "env-tpl-conveyor-pick",
-    components: [
-      {
-        suggestedId: "cell_imu",
-        category: "spatial",
-        model: "sim.imu",
-        dependsOn: [],
-        settings: { sample_rate_hz: 100.0 },
-      },
-      {
-        suggestedId: "ur5e_arm",
-        category: "actuator",
-        model: "arm.hiyelx.ur5e",
-        dependsOn: ["cell_imu"],
-        settings: { "arm-model": "ur5e", "simulate-time": true, speed: 1.5 },
-      },
-      {
-        suggestedId: "wrist_gripper",
-        category: "actuator",
-        model: "sim.gripper",
-        dependsOn: ["ur5e_arm"],
-        settings: { min_aperture_m: 0.0, max_aperture_m: 0.085, max_force_n: 42.0 },
-      },
-      {
-        suggestedId: "wrist_camera",
-        category: "vision",
-        model: "mock.camera",
-        dependsOn: ["ur5e_arm"],
-        settings: { width: 1280, height: 720, fps: 30 },
-      },
-    ],
-  },
-  {
-    id: "tpl-hiyelx-apex-6dof",
-    name: "HIYELX Apex · 6-DOF Reference Manipulator",
-    category: "manipulator",
-    sourceTier: "hiyelx_official",
-    publisher: "HIYELX Core Team",
-    publishedAt: "2026-11-18",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Flagship HIYELX Robotics 6-DOF articulated arm built from discrete joint actuators, parallel gripper, and 9-DOF IMU for full joint-level tuning.",
-    readme:
-      "Exposes every single joint (`joint_1`..`joint_6`) individually in Robot Builder so engineers can inspect per-joint torque caps, angle stops, and closed-loop control laws.",
-    simDisplayName: "HIYELX Robotics · Apex 6-DOF Twin",
-    dofCount: 6,
-    recommendedEnvTemplateId: "env-tpl-conveyor-pick",
-    components: [
-      {
-        suggestedId: "base_imu",
-        category: "spatial",
-        model: "sim.imu",
-        dependsOn: [],
-        settings: { sample_rate_hz: 100.0 },
-      },
-      {
-        suggestedId: "joint_1",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["base_imu"],
-        settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 240, max_torque_nm: 1.8 },
-      },
-      {
-        suggestedId: "joint_2",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["joint_1"],
-        settings: { profile: "XL430", min_angle_deg: -100, max_angle_deg: 100, max_speed_deg_per_s: 180, max_torque_nm: 1.8 },
-      },
-      {
-        suggestedId: "joint_3",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["joint_2"],
-        settings: { profile: "XL430", min_angle_deg: -135, max_angle_deg: 135, max_speed_deg_per_s: 180, max_torque_nm: 1.6 },
-      },
-      {
-        suggestedId: "joint_4",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["joint_3"],
-        settings: { profile: "XL430", min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 200, max_torque_nm: 1.4 },
-      },
-      {
-        suggestedId: "joint_5",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["joint_4"],
-        settings: { profile: "XL430", min_angle_deg: -125, max_angle_deg: 125, max_speed_deg_per_s: 200, max_torque_nm: 1.4 },
-      },
-      {
-        suggestedId: "joint_6",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["joint_5"],
-        settings: { profile: "XL430", min_angle_deg: -180, max_angle_deg: 180, max_speed_deg_per_s: 240, max_torque_nm: 1.2 },
-      },
-      {
-        suggestedId: "tool_gripper",
-        category: "actuator",
-        model: "sim.gripper",
-        dependsOn: ["joint_6"],
-        settings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 40.0 },
-      },
-    ],
-  },
-  {
-    id: "tpl-hiyelx-4dof-lab",
-    name: "HIYELX 4-DOF · Desktop Kinematics Lab Arm",
-    category: "lab",
-    sourceTier: "simulation",
-    publisher: "HIYELX Simulation Lab",
-    publishedAt: "2026-11-12",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Lightweight 4-DOF benchtop servo manipulator with parallel gripper for rapid IK, BiRRT*, and PID/MPC education and prototyping.",
-    readme:
-      "Fast 4-axis articulated arm preset ideal for quick motion planning experiments and university/R&D robotics benches.",
-    simDisplayName: "HIYELX Robotics · 4-DOF Lab Twin",
-    dofCount: 4,
-    recommendedEnvTemplateId: "env-tpl-vision-bench",
-    components: [
-      {
-        suggestedId: "base_yaw",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: [],
-        settings: { profile: "MG995", min_angle_deg: 0, max_angle_deg: 180, max_speed_deg_per_s: 220, max_torque_nm: 1.2 },
-      },
-      {
-        suggestedId: "shoulder_pitch",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["base_yaw"],
-        settings: { profile: "MG995", min_angle_deg: 15, max_angle_deg: 165, max_speed_deg_per_s: 180, max_torque_nm: 1.2 },
-      },
-      {
-        suggestedId: "elbow_pitch",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["shoulder_pitch"],
-        settings: { profile: "MG995", min_angle_deg: 0, max_angle_deg: 180, max_speed_deg_per_s: 220, max_torque_nm: 1.0 },
-      },
-      {
-        suggestedId: "wrist_pitch",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["elbow_pitch"],
-        settings: { profile: "MG995", min_angle_deg: 0, max_angle_deg: 180, max_speed_deg_per_s: 260, max_torque_nm: 1.0 },
-      },
-      {
-        suggestedId: "end_gripper",
-        category: "actuator",
-        model: "sim.gripper",
-        dependsOn: ["wrist_pitch"],
-        settings: { min_aperture_m: 0.0, max_aperture_m: 0.06, max_force_n: 25.0 },
-      },
-    ],
-  },
-  {
-    id: "tpl-hiyelx-amr-rover",
-    name: "HIYELX AMR · Differential-Drive Mobile Rover",
-    category: "mobile",
-    sourceTier: "hiyelx_official",
-    publisher: "HIYELX Core Team",
-    publishedAt: "2026-11-16",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "Dual brushless traction drive with quadrature wheel encoders, 9-DOF chassis IMU, and 360° safety lidar for Hybrid A* navigation.",
-    readme:
-      "Canonical HIYELX autonomous mobile robot (AMR) platform pre-wired with closed-loop odometry and proximity safe_stop protection.",
-    simDisplayName: "HIYELX Robotics · Autonomous Rover Twin",
-    dofCount: 2,
-    recommendedEnvTemplateId: "env-tpl-empty-cell",
-    components: [
-      {
-        suggestedId: "chassis_imu",
-        category: "spatial",
-        model: "sim.imu",
-        dependsOn: [],
-        settings: { sample_rate_hz: 100.0 },
-      },
-      {
-        suggestedId: "front_lidar",
-        category: "spatial",
-        model: "community.lidar.rplidar_a2",
-        dependsOn: [],
-        settings: { serial_port: "/dev/ttyUSB1", scan_frequency_hz: 10, max_range_m: 12.0 },
-      },
-      {
-        suggestedId: "left_encoder",
-        category: "feedback",
-        model: "sim.encoder",
-        dependsOn: [],
-        settings: { resolution_cpr: 4096 },
-      },
-      {
-        suggestedId: "right_encoder",
-        category: "feedback",
-        model: "sim.encoder",
-        dependsOn: [],
-        settings: { resolution_cpr: 4096 },
-      },
-      {
-        suggestedId: "left_wheel",
-        category: "actuator",
-        model: "sim.bldc",
-        dependsOn: ["chassis_imu", "left_encoder"],
-        settings: { max_rpm: 450.0, max_torque_nm: 12.0 },
-      },
-      {
-        suggestedId: "right_wheel",
-        category: "actuator",
-        model: "sim.bldc",
-        dependsOn: ["chassis_imu", "right_encoder"],
-        settings: { max_rpm: 450.0, max_torque_nm: 12.0 },
-      },
-    ],
-  },
-  {
-    id: "tpl-hiyelx-vision-gimbal",
-    name: "HIYELX Optical · 2-Axis Stabilized Inspection Gimbal",
-    category: "vision",
-    sourceTier: "simulation",
-    publisher: "HIYELX Vision Team",
-    publishedAt: "2026-11-15",
-    version: "1.0.0",
-    license: "Apache-2.0",
-    summary:
-      "2-DOF pan/tilt optical tracking rig with 200 Hz stabilization IMU and 60 FPS RGB inspection camera.",
-    readme:
-      "Low-jitter stabilized camera mount ready for automated visual QA benches and overhead workpiece tracking.",
-    simDisplayName: "HIYELX Robotics · 2-Axis Gimbal Twin",
-    dofCount: 2,
-    recommendedEnvTemplateId: "env-tpl-vision-bench",
-    components: [
-      {
-        suggestedId: "gimbal_imu",
-        category: "spatial",
-        model: "sim.imu",
-        dependsOn: [],
-        settings: { sample_rate_hz: 200.0 },
-      },
-      {
-        suggestedId: "pan_servo",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["gimbal_imu"],
-        settings: { profile: "XL430", min_angle_deg: -120, max_angle_deg: 120, max_speed_deg_per_s: 300, max_torque_nm: 1.4 },
-      },
-      {
-        suggestedId: "tilt_servo",
-        category: "actuator",
-        model: "sim.servo",
-        dependsOn: ["pan_servo"],
-        settings: { profile: "XL430", min_angle_deg: -60, max_angle_deg: 60, max_speed_deg_per_s: 300, max_torque_nm: 1.4 },
-      },
-      {
-        suggestedId: "inspection_cam",
-        category: "vision",
-        model: "mock.camera",
-        dependsOn: ["tilt_servo"],
-        settings: { width: 1280, height: 720, fps: 60 },
-      },
-    ],
-  },
-];
-
-export function findRobotTemplate(id: string): RobotTemplateSpec | null {
-  return HIYELX_ROBOT_TEMPLATES.find((tpl) => tpl.id === id) ?? null;
-}
+export {
+  HIYELX_COMPONENT_PROFILES,
+  HIYELX_ROBOT_TEMPLATES,
+  findComponentProfile,
+  findRobotTemplate,
+} from "./catalog.ts";
 
 export const BUILTIN_SERVICE_BLOCKS: readonly PartServiceBlock[] = [
   {
@@ -3153,7 +2223,7 @@ export const BUILTIN_MODULE_BLOCKS: readonly PartModuleBlock[] = [
     source: "builtin",
     packageName: "hiyelx.presets.sim",
     version: "1.0.0",
-    providesModels: ["sim.servo", "sim.bldc", "sim.gripper", "sim.imu", "sim.encoder", "sim.range_sensor"],
+    providesModels: ["sim.arm", "sim.servo", "sim.bldc", "sim.gripper", "sim.imu", "sim.encoder", "sim.range_sensor"],
     enabled: true,
   },
   {
@@ -3449,6 +2519,7 @@ export function buildMachineDocumentV3(options: {
               id: comp.id,
               category: comp.category,
               model: comp.model,
+              ...(comp.frame ? { frame: comp.frame } : {}),
               depends_on: [...comp.depends_on],
               settings: { ...comp.settings },
             }))
@@ -3528,49 +2599,58 @@ export function generateMachinePythonSdkCode(options: {
   const triggers = getPartTriggers(activePart);
   const jobs = getPartJobs(activePart);
   const compIds = components.slice(0, 4).map((c) => `"${c.id}"`).join(", ");
+  const armComp = components.find((c) => c.model === "sim.arm" || c.model.includes("arm"));
+  const gripperComp = components.find(
+    (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
+  );
+  const targetFrame = gripperComp?.frame?.parent ? gripperComp.id : (armComp?.id ?? null);
+
+  const motionLines =
+    armComp !== undefined
+      ? [
+          `        arm = machine.arm("${armComp.id}")`,
+          `        print("Joint positions (deg):", await arm.joint_positions())`,
+          `        frames = await machine.motion.frames()`,
+          `        print("Controllable frames:", frames)`,
+          ...(targetFrame
+            ? [
+                `        await machine.motion.move_to(0.42, 0.0, 0.35, frame="${targetFrame}")`,
+              ]
+            : []),
+          ...(gripperComp
+            ? [
+                `        gripper = machine.gripper("${gripperComp.id}")`,
+                `        await gripper.close()`,
+                `        await gripper.open()`,
+              ]
+            : []),
+        ]
+      : [
+          `        # Connect live to Studio 3D Scene: await Machine.connect("http://127.0.0.1:8765", api_key_file="api-key.json")`,
+          `        print("Controllable frames:", await machine.motion.frames())`,
+        ];
 
   return [
-    `"""HIYELX Local-First Machine SDK Script — ${options.machine.name} (${options.projectName})`,
+    `"""HIYELX Local-First Python SDK Script — ${options.machine.name} (${options.projectName})`,
     `Workspace: ${options.workspaceSlug} | Part: ${activePart.id} (${activePart.role})`,
-    `Runs identically across Simulation and Real Hardware HAL (no cloud required)."""`,
+    `Powered locally by RuntimeManager + HiyelxMotionService (zero cloud required)."""`,
     "",
     "import asyncio",
     "from pathlib import Path",
     "",
-    "from hiyelx.config.v2 import load_robot_config",
-    "from hiyelx.core import ComponentRegistry",
-    "from hiyelx.kinematics import HIYELXSolver",
-    "from hiyelx.motion import HiyelxMotionService, MotionConstraints, RuntimeMotionExecutor",
-    "from hiyelx.presets.sim import register_sim_presets",
-    "from hiyelx.runtime import RuntimeManager",
+    "from hiyelx import Machine",
     "",
-    `CONFIG_PATH = Path("robot/robot.yaml")  # ${components.length} components · ${services.length} services · ${triggers.length} triggers · ${jobs.length} jobs`,
+    `# Run in VS Code, Cursor, or terminal (${components.length} components · ${services.length} services · ${triggers.length} triggers · ${jobs.length} jobs)`,
+    `CONFIG_PATH = Path("robot/robot.yaml")`,
     "",
     "async def main() -> None:",
-    "    config = load_robot_config(CONFIG_PATH)",
-    "    registry = ComponentRegistry()",
-    "    register_sim_presets(registry)",
-    "",
-    "    manager = RuntimeManager(config, registry)",
-    "    await manager.start()",
-    "    try:",
-    `        print(f"Machine online: ${options.machine.slug} | startup_order={manager.startup_plan}")`,
-    compIds ? `        # Active HAL components: [${compIds}]` : "        # Add hardware components in Configuration Blocks",
-    "        solver = HIYELXSolver.from_project(CONFIG_PATH)",
-    "        motion = HiyelxMotionService(solver)",
-    "        start_q = solver.chain.default_joint_positions()",
-    "        snapshot = motion.plan_move(",
-    "            start_q,",
-    "            start_q,",
-    '            constraints=MotionConstraints(max_speed_scale=0.75, seed=42),',
-    '            profile="toppra",',
-    "        )",
-    "        executor = RuntimeMotionExecutor(manager)",
-    "        report = await executor.execute_snapshot(snapshot)",
-    '        print(f"Executed {report.executed_frames}/{report.total_frames} frames | safe_stop={report.safe_stop_triggered}")',
-    "    finally:",
-    "        await manager.safe_stop()",
-    "        await manager.shutdown()",
+    "    # Swap CONFIG_PATH for 'http://127.0.0.1:<port>' + api_key_file='api-key.json' to drive Studio 3D Scene live.",
+    "    async with await Machine.connect(CONFIG_PATH) as machine:",
+    `        print(f"Machine online: ${options.machine.slug} | resources={await machine.resources()}")`,
+    compIds
+      ? `        # Active HAL components: [${compIds}]`
+      : "        # Add hardware components & frames in Configure -> Builder",
+    ...motionLines,
     "",
     'if __name__ == "__main__":',
     "    asyncio.run(main())",

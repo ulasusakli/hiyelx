@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  BadgeCheck,
   Box,
   Check,
   Circle,
@@ -10,11 +9,14 @@ import {
   Cylinder,
   Globe2,
   Layers,
+  MapPin,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
+  Square,
   Star,
   Trash2,
   Wand2,
@@ -23,34 +25,53 @@ import {
 import {
   ENVIRONMENT_ASSISTED_RECIPES,
   HIYELX_ENVIRONMENT_TEMPLATES,
-  findEnvironmentTemplate,
+  SCENE_COLOR_PRESETS,
+  getSceneZones,
   parseEnvironmentYaml,
   serializeEnvironmentYaml,
+  syncPrimaryDropZone,
   type ConveyorBeltSpec,
   type DynamicWorkpiece,
-  type EnvironmentSourceTier,
   type EnvironmentTemplateSpec,
+  type EnvironmentVisibility,
+  type ObstacleShape,
   type SharedSimulationScene,
+  type SimObstacleSpec,
+  type SimZoneKind,
+  type SimZoneSpec,
   type WorkpieceShape,
 } from "../simulation/sceneTypes.ts";
 
 export type EnvironmentAuthoringMode = "add_component" | "assisted_setup" | "write_code";
-type EnvTemplateFilter = "all" | "favorites" | EnvironmentSourceTier;
+type EnvTemplateFilter = "all" | "favorites" | EnvironmentVisibility;
 
-const PART_COLORS = ["#2563eb", "#d97706", "#059669", "#7c3aed", "#e11d48"] as const;
-
-function tierBadge(tier: EnvironmentSourceTier): {
+function envVisibilityBadge(
+  visibility: EnvironmentVisibility,
+  publisher: string,
+  verified: boolean,
+): {
   readonly label: string;
   readonly className: string;
 } {
-  if (tier === "hiyelx_official") {
-    return { label: "HIYELX Official", className: "border-blue-200 bg-blue-50 text-blue-700" };
+  if (visibility === "community" && verified && publisher === "hiyelx") {
+    return { label: "@hiyelx · Verified", className: "border-blue-200 bg-blue-50 text-blue-700" };
   }
-  if (tier === "simulation") {
-    return { label: "Simulation", className: "border-emerald-200 bg-emerald-50 text-emerald-700" };
+  if (visibility === "community") {
+    return { label: "Community", className: "border-violet-200 bg-violet-50 text-violet-700" };
   }
-  return { label: "Community", className: "border-violet-200 bg-violet-50 text-violet-700" };
+  if (visibility === "workspace") {
+    return { label: "Workspace", className: "border-indigo-200 bg-indigo-50 text-indigo-700" };
+  }
+  return { label: "Local", className: "border-slate-200 bg-slate-100 text-slate-700" };
 }
+
+const ZONE_KIND_LABELS: Readonly<Record<SimZoneKind, string>> = {
+  place: "Place",
+  pick: "Pick",
+  keep_out: "Keep-Out",
+  waypoint: "Waypoint",
+  inspect: "Inspect",
+};
 
 export function WorkingEnvironmentPanel({
   scene,
@@ -77,6 +98,8 @@ export function WorkingEnvironmentPanel({
   const [yamlDirty, setYamlDirty] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const zones = useMemo(() => getSceneZones(scene), [scene]);
+
   const canonicalYaml = useMemo(() => serializeEnvironmentYaml(scene), [scene]);
   useEffect(() => {
     if (!yamlDirty) {
@@ -93,7 +116,7 @@ export function WorkingEnvironmentPanel({
     return HIYELX_ENVIRONMENT_TEMPLATES.filter((tpl) => {
       if (tplFilter === "all") return true;
       if (tplFilter === "favorites") return favoriteSet.has(tpl.id);
-      return tpl.sourceTier === tplFilter;
+      return tpl.visibility === tplFilter;
     });
   }, [favoriteSet, tplFilter]);
 
@@ -101,108 +124,223 @@ export function WorkingEnvironmentPanel({
     onStatusMessage?.(msg);
   }
 
+  function updateScene(next: SharedSimulationScene) {
+    onChangeScene(syncPrimaryDropZone(next));
+  }
+
   function handleApplyTemplate(tpl: EnvironmentTemplateSpec) {
     const next = tpl.buildScene(reachM);
-    onChangeScene(next);
+    updateScene(next);
     setYamlDirty(false);
     notify(`Applied Working Environment template "${tpl.name}" (${tpl.id}).`);
   }
 
-  function handleAddConveyor() {
-    const idx = scene.conveyors.length + 1;
-    const conv: ConveyorBeltSpec = {
-      id: `conv-${Date.now().toString(36)}-${idx}`,
-      name: `Conveyor Belt #${idx}`,
-      position: [Number((idx % 2 === 1 ? 0.28 : -0.28).toFixed(2)), 0.0, 0.14],
-      lengthM: 0.78,
-      widthM: 0.15,
-      heightM: 0.14,
-      yawDeg: 90,
-      running: true,
-      speedMps: 0.09,
-      accelMps2: 0.0,
-      maxSpeedMps: 0.45,
-      loopRespawn: true,
+  // ---- Semantic Zones ----
+  function handleAddZone(kind: SimZoneKind) {
+    const idx = zones.length + 1;
+    const defaultPresets: Record<
+      SimZoneKind,
+      { readonly color: string; readonly colorName: string; readonly name: string; readonly pos: readonly [number, number, number]; readonly size: readonly [number, number, number] }
+    > = {
+      place: {
+        color: idx % 2 === 0 ? "#9333ea" : "#10b981",
+        colorName: idx % 2 === 0 ? "purple" : "green",
+        name: idx % 2 === 0 ? `Purple Place Zone #${idx}` : `Green Place Zone #${idx}`,
+        pos: [-0.22, Number((-0.14 + (idx % 3) * 0.14).toFixed(2)), 0.02],
+        size: [0.16, 0.16, 0.016],
+      },
+      pick: {
+        color: "#2563eb",
+        colorName: "blue",
+        name: `Blue Pick Zone #${idx}`,
+        pos: [0.24, 0.0, 0.02],
+        size: [0.16, 0.22, 0.014],
+      },
+      keep_out: {
+        color: "#dc2626",
+        colorName: "red",
+        name: `Red Keep-Out #${idx}`,
+        pos: [0.0, 0.28, 0.01],
+        size: [0.22, 0.18, 0.22],
+      },
+      waypoint: {
+        color: "#0891b2",
+        colorName: "cyan",
+        name: `Station Waypoint #${idx}`,
+        pos: [Number((0.55 + (idx % 2) * 0.3).toFixed(2)), Number((0.35 - (idx % 3) * 0.35).toFixed(2)), 0.01],
+        size: [0.3, 0.3, 0.012],
+      },
+      inspect: {
+        color: "#eab308",
+        colorName: "yellow",
+        name: `Yellow Inspect Zone #${idx}`,
+        pos: [0.34, 0.0, 0.02],
+        size: [0.16, 0.16, 0.012],
+      },
     };
-    onChangeScene({ ...scene, conveyors: [...scene.conveyors, conv] });
-    notify(`Added conveyor "${conv.name}" to Working Environment.`);
+    const preset = defaultPresets[kind];
+    const nextZone: SimZoneSpec = {
+      id: `zone-${Date.now().toString(36)}-${idx}`,
+      name: preset.name,
+      kind,
+      shape: kind === "inspect" ? "circle" : "rect",
+      position: preset.pos,
+      sizeXyz: preset.size,
+      yawDeg: 0,
+      color: preset.color,
+      colorName: preset.colorName,
+    };
+    updateScene({ ...scene, zones: [...zones, nextZone] });
+    notify(`Added ${ZONE_KIND_LABELS[kind]} zone "${nextZone.name}".`);
   }
 
-  function handleUpdateConveyor(id: string, patch: Partial<ConveyorBeltSpec>) {
-    onChangeScene({
+  function handleUpdateZone(id: string, patch: Partial<SimZoneSpec>) {
+    updateScene({
       ...scene,
-      conveyors: scene.conveyors.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+      zones: zones.map((z) => (z.id === id ? { ...z, ...patch } : z)),
     });
   }
 
-  function handleRemoveConveyor(id: string) {
-    onChangeScene({
+  function handleRemoveZone(id: string) {
+    updateScene({
       ...scene,
-      conveyors: scene.conveyors.filter((c) => c.id !== id),
-      workpieces: scene.workpieces.map((w) => (w.conveyorId === id ? { ...w, conveyorId: null } : w)),
+      zones: zones.filter((z) => z.id !== id),
     });
   }
 
+  // ---- Multi-Shape Obstacles ----
+  function handleAddObstacle(shape: ObstacleShape) {
+    const idx = scene.obstacles.length + 1;
+    const labels: Record<ObstacleShape, string> = {
+      sphere: `Safety Sphere #${idx}`,
+      cube: `Barrier Cube #${idx}`,
+      box: `Divider Prism #${idx}`,
+      cylinder: `Fixture Column #${idx}`,
+    };
+    const obs: SimObstacleSpec = {
+      id: `obs-${Date.now().toString(36)}-${idx}`,
+      label: labels[shape],
+      shape,
+      x: Number((-0.1 + (idx % 3) * 0.14).toFixed(2)),
+      y: Number((0.18 - (idx % 2) * 0.32).toFixed(2)),
+      z: shape === "box" || shape === "cylinder" ? 0.11 : 0.14,
+      sizeM: shape === "box" ? 0.12 : 0.09,
+      ...(shape === "box"
+        ? { sizeXyz: [0.06, 0.18, 0.22] as const }
+        : shape === "cylinder"
+          ? { sizeXyz: [0.09, 0.09, 0.22] as const }
+          : shape === "cube"
+            ? { sizeXyz: [0.09, 0.09, 0.09] as const }
+            : {}),
+      yawDeg: 0,
+      color: "#f43f5e",
+    };
+    updateScene({ ...scene, obstacles: [...scene.obstacles, obs] });
+    notify(`Added ${shape} obstacle "${obs.label}".`);
+  }
+
+  function handleUpdateObstacle(id: string, patch: Partial<SimObstacleSpec>) {
+    updateScene({
+      ...scene,
+      obstacles: scene.obstacles.map((o) => (o.id === id ? { ...o, ...patch } : o)),
+    });
+  }
+
+  function handleRemoveObstacle(id: string) {
+    updateScene({
+      ...scene,
+      obstacles: scene.obstacles.filter((o) => o.id !== id),
+    });
+  }
+
+  // ---- Color-Tagged Workpieces ----
   function handleAddWorkpiece(shape: WorkpieceShape) {
     const idx = scene.workpieces.length + 1;
-    const defaultConv = scene.conveyors[0] ?? null;
-    const names: Record<WorkpieceShape, string> = {
-      box: "Product Crate",
-      cylinder: "Alloy Cylinder",
-      sphere: "Test Sphere",
+    const colorPreset = SCENE_COLOR_PRESETS[(idx - 1) % SCENE_COLOR_PRESETS.length]!;
+    const shapeLabel: Record<WorkpieceShape, string> = {
+      cube: "Cube",
+      box: "Box",
+      cylinder: "Cylinder",
+      sphere: "Sphere",
     };
     const nextItem: DynamicWorkpiece = {
-      id: `prod-${Date.now().toString(36)}-${idx}`,
-      name: `${names[shape]} #${idx}`,
+      id: `${colorPreset.colorName}-${shape}-${Date.now().toString(36).slice(-3)}`,
+      name: `${colorPreset.labelEn} ${shapeLabel[shape]}`,
       shape,
-      position: [defaultConv ? defaultConv.position[0] : 0.22, -0.1 + (idx % 3) * 0.1, 0.16],
-      velocity: defaultConv ? [0, 0, 0] : [0.03, 0, 0],
+      position: [
+        Number((0.22 + (idx % 2) * 0.05).toFixed(2)),
+        Number((-0.14 + (idx % 3) * 0.12).toFixed(2)),
+        0.024,
+      ],
+      velocity: [0, 0, 0],
       acceleration: [0, 0, 0],
       sizeM: 0.044,
-      massKg: 0.25,
-      color: PART_COLORS[idx % PART_COLORS.length]!,
-      conveyorId: defaultConv ? defaultConv.id : null,
-      beltOffsetM: Number((-0.24 + ((idx * 0.12) % 0.44)).toFixed(2)),
+      ...(shape === "box" ? { sizeXyz: [0.065, 0.044, 0.04] as const } : {}),
+      massKg: 0.22,
+      color: colorPreset.hex,
+      colorName: colorPreset.colorName,
+      conveyorId: null,
+      beltOffsetM: 0,
     };
-    onChangeScene({ ...scene, workpieces: [...scene.workpieces, nextItem] });
-    notify(`Added ${names[shape]} "${nextItem.name}" to Working Environment.`);
+    updateScene({ ...scene, workpieces: [...scene.workpieces, nextItem] });
+    notify(`Added ${nextItem.name} to Working Environment.`);
   }
 
   function handleUpdateWorkpiece(id: string, patch: Partial<DynamicWorkpiece>) {
-    onChangeScene({
+    updateScene({
       ...scene,
       workpieces: scene.workpieces.map((w) => (w.id === id ? { ...w, ...patch } : w)),
     });
   }
 
   function handleRemoveWorkpiece(id: string) {
-    onChangeScene({
+    updateScene({
       ...scene,
       workpieces: scene.workpieces.filter((w) => w.id !== id),
     });
   }
 
-  function handleAddObstacle() {
-    const idx = scene.obstacles.length + 1;
-    onChangeScene({
+  // ---- Conveyors ----
+  function handleAddConveyor() {
+    const idx = scene.conveyors.length + 1;
+    const conv: ConveyorBeltSpec = {
+      id: `conv-${Date.now().toString(36)}-${idx}`,
+      name: `Conveyor Belt #${idx}`,
+      position: [Number((idx % 2 === 1 ? 0.26 : -0.26).toFixed(2)), 0.0, 0.12],
+      lengthM: 0.72,
+      widthM: 0.15,
+      heightM: 0.12,
+      yawDeg: 90,
+      running: false,
+      speedMps: 0.06,
+      accelMps2: 0.0,
+      maxSpeedMps: 0.45,
+      loopRespawn: true,
+    };
+    updateScene({ ...scene, conveyors: [...scene.conveyors, conv] });
+    notify(`Added conveyor "${conv.name}".`);
+  }
+
+  function handleUpdateConveyor(id: string, patch: Partial<ConveyorBeltSpec>) {
+    updateScene({
       ...scene,
-      obstacles: [
-        ...scene.obstacles,
-        {
-          id: `obs-${Date.now().toString(36)}-${idx}`,
-          label: `Cell Obstacle #${idx}`,
-          x: Number((-0.16 + (idx % 3) * 0.14).toFixed(2)),
-          y: Number((0.14 - (idx % 2) * 0.24).toFixed(2)),
-          z: 0.18,
-          sizeM: 0.09,
-        },
-      ],
+      conveyors: scene.conveyors.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    });
+  }
+
+  function handleRemoveConveyor(id: string) {
+    updateScene({
+      ...scene,
+      conveyors: scene.conveyors.filter((c) => c.id !== id),
+      workpieces: scene.workpieces.map((w) =>
+        w.conveyorId === id ? { ...w, conveyorId: null } : w,
+      ),
     });
   }
 
   function handleApplyEnvironmentCode() {
     if (!yamlValidation.ok) return;
-    onChangeScene(yamlValidation.scene);
+    updateScene(yamlValidation.scene);
     setYamlDirty(false);
     notify("Updated Working Environment from environment/environment.yaml.");
   }
@@ -212,19 +350,18 @@ export function WorkingEnvironmentPanel({
       aria-label="Working Environment Studio"
       className="flex min-h-0 flex-1 flex-col space-y-3.5 text-xs"
     >
-      {/* Header (Shown in Builder Drawer; Motion tab renders inline without close button) */}
       {!compact && (
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-slate-950">Working Environment</h3>
+              <h3 className="text-sm font-semibold text-slate-950">Working Environment v2</h3>
               <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-700">
-                HIYELX Robotics Twin
+                Zones · Multi-Shape · Cortex Ready
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Configure the external cell around your robot (conveyors, products, obstacles, drop
-              zone) via Add Component, Assisted Setup, or Write Code. Synced live to Motion &amp;
+              Author semantic colored zones, multi-shape obstacles (sphere, cube, box prism,
+              cylinder), workpieces, and conveyors. Synced live across Builder, Motion &amp;
               Simulate.
             </p>
           </div>
@@ -241,7 +378,7 @@ export function WorkingEnvironmentPanel({
         </div>
       )}
 
-      {/* 3 Authoring Mode Tabs: Add Component | Assisted Setup | Write Code */}
+      {/* 3 Authoring Mode Tabs */}
       <div
         role="tablist"
         aria-label="Working environment authoring modes"
@@ -249,9 +386,9 @@ export function WorkingEnvironmentPanel({
       >
         {(
           [
-            { id: "add_component" as const, label: "Add Component", icon: Plus },
-            { id: "assisted_setup" as const, label: "Assisted Setup", icon: Wand2 },
-            { id: "write_code" as const, label: "Write Code", icon: Code2 },
+            { id: "add_component" as const, label: "Scene Items", icon: Plus },
+            { id: "assisted_setup" as const, label: "Templates", icon: Wand2 },
+            { id: "write_code" as const, label: "YAML v2", icon: Code2 },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -277,107 +414,559 @@ export function WorkingEnvironmentPanel({
       </div>
 
       {/* =====================================================================
-          MODE 1: ADD COMPONENT (Templates + Conveyors + Products + Obstacles)
+          MODE 1: INTERACTIVE SCENE AUTHORING (Zones, Workpieces, Obstacles, Conveyors)
           ===================================================================== */}
       {mode === "add_component" && (
-        <div className="space-y-4">
-          {/* 1A. Environment Templates & Favorites */}
-          <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-3">
+        <div className="space-y-3.5">
+          {/* 1A. Semantic Zones (Place / Pick / Waypoint / Inspect / Keep-Out) */}
+          <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+                <MapPin className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                Semantic Zones ({zones.length})
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Add place zone"
+                  onClick={() => handleAddZone("place")}
+                  className="rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-600 hover:text-white"
+                >
+                  + Place
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add waypoint zone"
+                  onClick={() => handleAddZone("waypoint")}
+                  className="rounded-lg border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 hover:bg-cyan-600 hover:text-white"
+                >
+                  + Waypoint
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add keep-out zone"
+                  onClick={() => handleAddZone("keep_out")}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-600 hover:text-white"
+                >
+                  + Keep-Out
+                </button>
+              </div>
+            </div>
+
+            {zones.length === 0 ? (
+              <p className="text-[11px] text-slate-400 italic">
+                No semantic zones defined. Add a colored Place, Waypoint, or Keep-Out zone.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {zones.map((zone) => (
+                  <div
+                    key={zone.id}
+                    className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-sm"
+                          style={{ backgroundColor: zone.color }}
+                        />
+                        <input
+                          type="text"
+                          aria-label={`Zone ${zone.id} name`}
+                          value={zone.name}
+                          onChange={(e) => handleUpdateZone(zone.id, { name: e.target.value })}
+                          className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[11px] font-semibold text-slate-900 hover:border-slate-200 focus:border-blue-400 focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <select
+                        aria-label={`Zone ${zone.id} kind`}
+                        value={zone.kind}
+                        onChange={(e) =>
+                          handleUpdateZone(zone.id, { kind: e.target.value as SimZoneKind })
+                        }
+                        className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-700"
+                      >
+                        <option value="place">Place</option>
+                        <option value="pick">Pick</option>
+                        <option value="waypoint">Waypoint</option>
+                        <option value="inspect">Inspect</option>
+                        <option value="keep_out">Keep-Out</option>
+                      </select>
+                      <button
+                        type="button"
+                        aria-label={`Delete zone ${zone.name}`}
+                        onClick={() => handleRemoveZone(zone.id)}
+                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {/* Color Swatch Picker */}
+                    <div className="flex flex-wrap items-center gap-1">
+                      {SCENE_COLOR_PRESETS.map((c) => (
+                        <button
+                          key={c.colorName}
+                          type="button"
+                          title={`${c.labelEn} / ${c.labelTr}`}
+                          onClick={() =>
+                            handleUpdateZone(zone.id, {
+                              color: c.hex,
+                              colorName: c.colorName,
+                            })
+                          }
+                          className={`h-4 w-4 rounded-full border-2 transition ${
+                            zone.colorName === c.colorName
+                              ? "scale-110 border-slate-950"
+                              : "border-white shadow-2xs"
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      ))}
+                      <span className="ml-auto font-mono text-[9px] text-slate-500">
+                        {zone.colorName} · {zone.shape}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1 font-mono text-[9.5px]">
+                      {(["X", "Y", "Z"] as const).map((ax, i) => (
+                        <label key={ax} className="flex flex-col gap-0.5 text-slate-500">
+                          {ax} (m)
+                          <input
+                            aria-label={`Zone ${zone.id} ${ax}`}
+                            type="number"
+                            step="0.02"
+                            value={zone.position[i]}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (!Number.isFinite(v)) return;
+                              const next: [number, number, number] = [
+                                zone.position[0],
+                                zone.position[1],
+                                zone.position[2],
+                              ];
+                              next[i] = v;
+                              handleUpdateZone(zone.id, { position: next });
+                            }}
+                            className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 1B. Color-Tagged Workpieces & Objects */}
+          <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
-                Environment Templates ({HIYELX_ENVIRONMENT_TEMPLATES.length})
+                Workpieces &amp; Objects ({scene.workpieces.length})
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Add cube product"
+                  onClick={() => handleAddWorkpiece("cube")}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Box className="h-3 w-3" aria-hidden="true" />+ Cube
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add box product"
+                  onClick={() => handleAddWorkpiece("box")}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Square className="h-3 w-3" aria-hidden="true" />+ Box
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add cylinder product"
+                  onClick={() => handleAddWorkpiece("cylinder")}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Cylinder className="h-3 w-3" aria-hidden="true" />+ Cyl
+                </button>
+                <button
+                  type="button"
+                  aria-label="Add sphere product"
+                  onClick={() => handleAddWorkpiece("sphere")}
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                >
+                  <Circle className="h-3 w-3" aria-hidden="true" />+ Sph
+                </button>
+              </div>
+            </div>
+
+            {scene.workpieces.length === 0 ? (
+              <p className="text-[11px] text-slate-400 italic">
+                No workpieces placed. Add colored Cubes, Boxes, Cylinders, or Spheres.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {scene.workpieces.map((wp) => (
+                  <div
+                    key={wp.id}
+                    className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: wp.color }}
+                        />
+                        <input
+                          type="text"
+                          aria-label={`Product ${wp.id} name`}
+                          value={wp.name}
+                          onChange={(e) => handleUpdateWorkpiece(wp.id, { name: e.target.value })}
+                          className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-[11px] font-semibold text-slate-900 hover:border-slate-200 focus:border-blue-400 focus:bg-white focus:outline-none"
+                        />
+                        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-500 uppercase">
+                          {wp.shape}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Delete product ${wp.name}`}
+                        onClick={() => handleRemoveWorkpiece(wp.id)}
+                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {/* Color Swatch Picker for Cortex Grounding */}
+                    <div className="flex flex-wrap items-center gap-1">
+                      {SCENE_COLOR_PRESETS.map((c) => (
+                        <button
+                          key={c.colorName}
+                          type="button"
+                          title={`${c.labelEn} / ${c.labelTr}`}
+                          onClick={() =>
+                            handleUpdateWorkpiece(wp.id, {
+                              color: c.hex,
+                              colorName: c.colorName,
+                            })
+                          }
+                          className={`h-3.5 w-3.5 rounded-full border-2 transition ${
+                            (wp.colorName ?? "") === c.colorName
+                              ? "scale-110 border-slate-950"
+                              : "border-white shadow-2xs"
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        />
+                      ))}
+                      <span className="ml-auto font-mono text-[9px] text-slate-400">
+                        {wp.colorName ?? "custom"}
+                      </span>
+                    </div>
+
+                    {!wp.conveyorId && (
+                      <div className="grid grid-cols-3 gap-1 font-mono text-[9.5px]">
+                        {(["X", "Y", "Z"] as const).map((ax, i) => (
+                          <label key={ax} className="flex flex-col gap-0.5 text-slate-500">
+                            {ax} (m)
+                            <input
+                              aria-label={`Product ${wp.id} ${ax}`}
+                              type="number"
+                              step="0.02"
+                              value={wp.position[i]}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                if (!Number.isFinite(v)) return;
+                                const next: [number, number, number] = [
+                                  wp.position[0],
+                                  wp.position[1],
+                                  wp.position[2],
+                                ];
+                                next[i] = v;
+                                handleUpdateWorkpiece(wp.id, { position: next });
+                              }}
+                              className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[9.5px]">
+                      <label className="col-span-2 flex flex-col gap-0.5 text-slate-500">
+                        Surface / Belt
+                        <select
+                          aria-label={`Product ${wp.id} conveyor`}
+                          value={wp.conveyorId ?? ""}
+                          onChange={(e) =>
+                            handleUpdateWorkpiece(wp.id, {
+                              conveyorId: e.target.value || null,
+                            })
+                          }
+                          className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                        >
+                          <option value="">Free Floor / Workbench</option>
+                          {scene.conveyors.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-0.5 text-slate-500">
+                        Mass (kg)
+                        <input
+                          aria-label={`Product ${wp.id} mass`}
+                          type="number"
+                          min={0.05}
+                          step={0.05}
+                          value={wp.massKg}
+                          onChange={(e) =>
+                            handleUpdateWorkpiece(wp.id, {
+                              massKg: Math.max(0.05, Number(e.target.value) || 0.2),
+                            })
+                          }
+                          className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 1C. Multi-Shape Obstacles (Sphere / Cube / Rectangular Box Prism / Cylinder) */}
+          <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+                <ShieldAlert className="h-3 w-3 text-rose-600" aria-hidden="true" />
+                Multi-Shape Obstacles ({scene.obstacles.length})
               </span>
               <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
-                    { id: "all" as const, label: "All", icon: Layers },
-                    { id: "favorites" as const, label: "★ Fav", icon: Star },
-                    { id: "hiyelx_official" as const, label: "Official", icon: BadgeCheck },
-                    { id: "community" as const, label: "Community", icon: Globe2 },
+                    { shape: "box" as const, label: "+ Prism" },
+                    { shape: "cube" as const, label: "+ Cube" },
+                    { shape: "cylinder" as const, label: "+ Cyl" },
+                    { shape: "sphere" as const, label: "+ Sphere" },
                   ] as const
-                ).map((pill) => {
-                  const active = tplFilter === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setTplFilter(pill.id)}
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
-                        active
-                          ? "border-slate-950 bg-slate-950 text-white"
-                          : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                      }`}
-                    >
-                      {pill.label}
-                    </button>
-                  );
-                })}
+                ).map((item) => (
+                  <button
+                    key={item.shape}
+                    type="button"
+                    aria-label={`Add ${item.shape} obstacle`}
+                    onClick={() => handleAddObstacle(item.shape)}
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-600 hover:text-white"
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {filteredTemplates.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-300 bg-white p-3 text-center text-[11px] text-slate-500">
-                No environment templates match this filter. Star a template to add it to Favorites.
+            {scene.obstacles.length === 0 ? (
+              <p className="text-[11px] text-slate-400 italic">
+                No obstacles placed. Add a Rectangular Prism wall, Cube, Cylinder, or Sphere.
               </p>
             ) : (
-              <div className="space-y-1.5">
-                {filteredTemplates.map((tpl) => {
-                  const badge = tierBadge(tpl.sourceTier);
-                  const isFav = favoriteSet.has(tpl.id);
+              <div className="space-y-2">
+                {scene.obstacles.map((obs) => {
+                  const shape = obs.shape ?? "sphere";
+                  const sx = obs.sizeXyz?.[0] ?? obs.sizeM;
+                  const sy = obs.sizeXyz?.[1] ?? obs.sizeM;
+                  const sz = obs.sizeXyz?.[2] ?? obs.sizeM;
                   return (
                     <div
-                      key={tpl.id}
-                      className="rounded-xl border border-slate-200/90 bg-white p-2.5 transition hover:border-blue-300"
+                      key={obs.id}
+                      className="space-y-1.5 rounded-xl border border-rose-200/70 bg-rose-50/35 p-2.5"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[11.5px] font-semibold text-slate-950">
-                              {tpl.name}
-                            </span>
-                            <span
-                              className={`rounded-full border px-1.5 py-0.5 font-mono text-[8.5px] font-semibold ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
-                          </div>
-                          <p className="mt-0.5 font-mono text-[9.5px] text-blue-600">
-                            ID: {tpl.id} · by {tpl.publisher}
-                          </p>
-                          <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                            {tpl.summary}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {onToggleFavoriteTemplate && (
-                            <button
-                              type="button"
-                              aria-label={`Toggle favorite environment template ${tpl.id}`}
-                              aria-pressed={isFav}
-                              onClick={() => onToggleFavoriteTemplate(tpl.id)}
-                              className={`rounded-lg border p-1 transition ${
-                                isFav
-                                  ? "border-amber-300 bg-amber-50 text-amber-500"
-                                  : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
-                              }`}
-                            >
-                              <Star
-                                className={`h-3.5 w-3.5 ${isFav ? "fill-amber-400" : ""}`}
-                                aria-hidden="true"
-                              />
-                            </button>
-                          )}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate font-semibold text-rose-950">{obs.label}</span>
+                        <div className="flex items-center gap-1">
+                          <select
+                            aria-label={`Obstacle ${obs.id} shape`}
+                            value={shape}
+                            onChange={(e) => {
+                              const nextShape = e.target.value as ObstacleShape;
+                              handleUpdateObstacle(obs.id, {
+                                shape: nextShape,
+                                sizeXyz:
+                                  nextShape === "box"
+                                    ? [0.06, 0.18, 0.22]
+                                    : nextShape === "cylinder"
+                                      ? [obs.sizeM, obs.sizeM, 0.22]
+                                      : [obs.sizeM, obs.sizeM, obs.sizeM],
+                              });
+                            }}
+                            className="rounded border border-rose-200 bg-white px-1.5 py-0.5 font-mono text-[9.5px] text-rose-900"
+                          >
+                            <option value="box">Box Prism</option>
+                            <option value="cube">Cube</option>
+                            <option value="cylinder">Cylinder</option>
+                            <option value="sphere">Sphere</option>
+                          </select>
                           <button
                             type="button"
-                            aria-label={`Apply environment template ${tpl.name}`}
-                            onClick={() => handleApplyTemplate(tpl)}
-                            className="rounded-lg bg-slate-950 px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-blue-600"
+                            aria-label={`Delete obstacle ${obs.label}`}
+                            onClick={() => handleRemoveObstacle(obs.id)}
+                            className="rounded p-1 text-rose-500 hover:bg-rose-100 hover:text-rose-800"
                           >
-                            Apply
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
                           </button>
                         </div>
                       </div>
+
+                      <div className="grid grid-cols-3 gap-1 font-mono text-[9.5px]">
+                        <label className="flex flex-col gap-0.5 text-slate-600">
+                          X (m)
+                          <input
+                            aria-label={`Obstacle ${obs.id} X`}
+                            type="number"
+                            step="0.02"
+                            value={obs.x}
+                            onChange={(e) =>
+                              handleUpdateObstacle(obs.id, { x: Number(e.target.value) || 0 })
+                            }
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-0.5 text-slate-600">
+                          Y (m)
+                          <input
+                            aria-label={`Obstacle ${obs.id} Y`}
+                            type="number"
+                            step="0.02"
+                            value={obs.y}
+                            onChange={(e) =>
+                              handleUpdateObstacle(obs.id, { y: Number(e.target.value) || 0 })
+                            }
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-0.5 text-slate-600">
+                          Z (m)
+                          <input
+                            aria-label={`Obstacle ${obs.id} Z`}
+                            type="number"
+                            step="0.02"
+                            value={obs.z}
+                            onChange={(e) =>
+                              handleUpdateObstacle(obs.id, { z: Number(e.target.value) || 0 })
+                            }
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                          />
+                        </label>
+                      </div>
+
+                      {shape === "box" ? (
+                        <div className="grid grid-cols-4 gap-1 font-mono text-[9.5px]">
+                          {(
+                            [
+                              { label: "W (m)", idx: 0, val: sx },
+                              { label: "D (m)", idx: 1, val: sy },
+                              { label: "H (m)", idx: 2, val: sz },
+                            ] as const
+                          ).map((dim) => (
+                            <label key={dim.label} className="flex flex-col gap-0.5 text-slate-600">
+                              {dim.label}
+                              <input
+                                type="number"
+                                min="0.02"
+                                step="0.02"
+                                value={dim.val}
+                                onChange={(e) => {
+                                  const v = Math.max(0.02, Number(e.target.value) || 0.06);
+                                  const next: [number, number, number] = [sx, sy, sz];
+                                  next[dim.idx] = v;
+                                  handleUpdateObstacle(obs.id, { sizeXyz: next, sizeM: Math.max(...next) });
+                                }}
+                                className="rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-900"
+                              />
+                            </label>
+                          ))}
+                          <label className="flex flex-col gap-0.5 text-slate-600">
+                            Yaw°
+                            <input
+                              type="number"
+                              step="15"
+                              value={obs.yawDeg ?? 0}
+                              onChange={(e) =>
+                                handleUpdateObstacle(obs.id, { yawDeg: Number(e.target.value) || 0 })
+                              }
+                              className="rounded border border-slate-200 bg-white px-1 py-0.5 text-slate-900"
+                            />
+                          </label>
+                        </div>
+                      ) : shape === "cylinder" ? (
+                        <div className="grid grid-cols-2 gap-1 font-mono text-[9.5px]">
+                          <label className="flex flex-col gap-0.5 text-slate-600">
+                            Dia (m)
+                            <input
+                              type="number"
+                              min="0.03"
+                              step="0.01"
+                              value={sx}
+                              onChange={(e) => {
+                                const d = Math.max(0.03, Number(e.target.value) || 0.09);
+                                handleUpdateObstacle(obs.id, { sizeM: d, sizeXyz: [d, d, sz] });
+                              }}
+                              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-0.5 text-slate-600">
+                            Height (m)
+                            <input
+                              type="number"
+                              min="0.04"
+                              step="0.02"
+                              value={sz}
+                              onChange={(e) => {
+                                const h = Math.max(0.04, Number(e.target.value) || 0.22);
+                                handleUpdateObstacle(obs.id, { sizeXyz: [sx, sx, h] });
+                              }}
+                              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                            />
+                          </label>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-1 font-mono text-[9.5px]">
+                          <label className="flex flex-col gap-0.5 text-slate-600">
+                            Size (m)
+                            <input
+                              type="number"
+                              min="0.03"
+                              step="0.01"
+                              value={obs.sizeM}
+                              onChange={(e) => {
+                                const s = Math.max(0.03, Number(e.target.value) || 0.09);
+                                handleUpdateObstacle(obs.id, {
+                                  sizeM: s,
+                                  ...(shape === "cube" ? { sizeXyz: [s, s, s] } : {}),
+                                });
+                              }}
+                              className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                            />
+                          </label>
+                          {shape === "cube" && (
+                            <label className="flex flex-col gap-0.5 text-slate-600">
+                              Yaw°
+                              <input
+                                type="number"
+                                step="15"
+                                value={obs.yawDeg ?? 0}
+                                onChange={(e) =>
+                                  handleUpdateObstacle(obs.id, {
+                                    yawDeg: Number(e.target.value) || 0,
+                                  })
+                                }
+                                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
+                              />
+                            </label>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -385,7 +974,7 @@ export function WorkingEnvironmentPanel({
             )}
           </div>
 
-          {/* 1B. Conveyor Belts Editor */}
+          {/* 1D. Optional Conveyor Belts */}
           <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
@@ -395,16 +984,15 @@ export function WorkingEnvironmentPanel({
                 type="button"
                 aria-label="Add environment conveyor belt"
                 onClick={handleAddConveyor}
-                className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 text-[10.5px] font-semibold text-blue-700 hover:bg-blue-600 hover:text-white"
+                className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 hover:bg-blue-600 hover:text-white"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 Conveyor
               </button>
             </div>
-
             {scene.conveyors.length === 0 ? (
               <p className="text-[11px] text-slate-400 italic">
-                No conveyors placed. Add a conveyor belt to simulate moving production lines.
+                Optional: add a conveyor belt for moving-part interception cells.
               </p>
             ) : (
               <div className="space-y-2">
@@ -430,7 +1018,7 @@ export function WorkingEnvironmentPanel({
                           ) : (
                             <Play className="h-2.5 w-2.5" aria-hidden="true" />
                           )}
-                          {conv.running ? "Run" : "Stop"}
+                          {conv.running ? "Run" : "Paused"}
                         </button>
                         <button
                           type="button"
@@ -442,8 +1030,7 @@ export function WorkingEnvironmentPanel({
                         </button>
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[9.5px]">
                       <label className="flex flex-col gap-0.5 text-slate-500">
                         Speed (m/s)
                         <input
@@ -452,9 +1039,11 @@ export function WorkingEnvironmentPanel({
                           step="0.02"
                           value={conv.speedMps}
                           onChange={(e) =>
-                            handleUpdateConveyor(conv.id, { speedMps: Number(e.target.value) || 0 })
+                            handleUpdateConveyor(conv.id, {
+                              speedMps: Number(e.target.value) || 0,
+                            })
                           }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
                         />
                       </label>
                       <label className="flex flex-col gap-0.5 text-slate-500">
@@ -465,205 +1054,29 @@ export function WorkingEnvironmentPanel({
                           step="0.01"
                           value={conv.accelMps2}
                           onChange={(e) =>
-                            handleUpdateConveyor(conv.id, { accelMps2: Number(e.target.value) || 0 })
+                            handleUpdateConveyor(conv.id, {
+                              accelMps2: Number(e.target.value) || 0,
+                            })
                           }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
                         />
                       </label>
                       <label className="flex flex-col gap-0.5 text-slate-500">
-                        Yaw (deg)
+                        Yaw°
                         <input
                           aria-label={`Conveyor ${conv.id} yaw`}
                           type="number"
                           step="15"
                           value={conv.yawDeg}
                           onChange={(e) =>
-                            handleUpdateConveyor(conv.id, { yawDeg: Number(e.target.value) || 0 })
-                          }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 1C. Products & Workpieces Editor */}
-          <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3">
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
-                Products &amp; Workpieces ({scene.workpieces.length})
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="Add box product"
-                  onClick={() => handleAddWorkpiece("box")}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                >
-                  <Box className="h-3 w-3" aria-hidden="true" />+ Box
-                </button>
-                <button
-                  type="button"
-                  aria-label="Add cylinder product"
-                  onClick={() => handleAddWorkpiece("cylinder")}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                >
-                  <Cylinder className="h-3 w-3" aria-hidden="true" />+ Cyl
-                </button>
-                <button
-                  type="button"
-                  aria-label="Add sphere product"
-                  onClick={() => handleAddWorkpiece("sphere")}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-                >
-                  <Circle className="h-3 w-3" aria-hidden="true" />+ Sph
-                </button>
-              </div>
-            </div>
-
-            {scene.workpieces.length === 0 ? (
-              <p className="text-[11px] text-slate-400 italic">
-                No products placed. Add Box, Cylinder, or Sphere workpieces to pick &amp; place.
-              </p>
-            ) : (
-              <div className="space-y-2">
-                {scene.workpieces.map((wp) => (
-                  <div
-                    key={wp.id}
-                    className="space-y-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: wp.color }}
-                        />
-                        <span className="truncate font-semibold text-slate-900">{wp.name}</span>
-                        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-500 uppercase">
-                          {wp.shape}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        aria-label={`Delete product ${wp.name}`}
-                        onClick={() => handleRemoveWorkpiece(wp.id)}
-                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
-                      <label className="col-span-2 flex flex-col gap-0.5 text-slate-500">
-                        Belt Binding
-                        <select
-                          aria-label={`Product ${wp.id} conveyor`}
-                          value={wp.conveyorId ?? ""}
-                          onChange={(e) =>
-                            handleUpdateWorkpiece(wp.id, {
-                              conveyorId: e.target.value || null,
+                            handleUpdateConveyor(conv.id, {
+                              yawDeg: Number(e.target.value) || 0,
                             })
                           }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
-                        >
-                          <option value="">Free Physics (Table/Floor)</option>
-                          {scene.conveyors.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="flex flex-col gap-0.5 text-slate-500">
-                        Mass (kg)
-                        <input
-                          aria-label={`Product ${wp.id} mass`}
-                          type="number"
-                          min={0.05}
-                          step={0.05}
-                          value={wp.massKg}
-                          onChange={(e) =>
-                            handleUpdateWorkpiece(wp.id, {
-                              massKg: Math.max(0.05, Number(e.target.value) || 0.2),
-                            })
-                          }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-900"
+                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-900"
                         />
                       </label>
                     </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* 1D. Obstacles & Drop Pallet Zone */}
-          <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-3">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
-                Obstacles ({scene.obstacles.length}) &amp; Drop Zone
-              </span>
-              <button
-                type="button"
-                aria-label="Add environment obstacle"
-                onClick={handleAddObstacle}
-                className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
-              >
-                + Obstacle
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
-              {(["X", "Y", "Z"] as const).map((axis, idx) => (
-                <label key={axis} className="flex flex-col gap-0.5 text-slate-500">
-                  Drop {axis} (m)
-                  <input
-                    aria-label={`Drop zone ${axis}`}
-                    type="number"
-                    step="0.02"
-                    value={scene.dropZone[idx]}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (!Number.isFinite(v)) return;
-                      const next: [number, number, number] = [
-                        scene.dropZone[0],
-                        scene.dropZone[1],
-                        scene.dropZone[2],
-                      ];
-                      next[idx] = v;
-                      onChangeScene({ ...scene, dropZone: next });
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-900"
-                  />
-                </label>
-              ))}
-            </div>
-
-            {scene.obstacles.length > 0 && (
-              <div className="space-y-1">
-                {scene.obstacles.map((obs) => (
-                  <div
-                    key={obs.id}
-                    className="flex items-center justify-between rounded-lg border border-rose-200/70 bg-rose-50/40 px-2.5 py-1 font-mono text-[10px] text-rose-800"
-                  >
-                    <span>
-                      {obs.label} ({obs.x.toFixed(2)}, {obs.y.toFixed(2)}, {obs.z.toFixed(2)})
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Delete obstacle ${obs.label}`}
-                      onClick={() =>
-                        onChangeScene({
-                          ...scene,
-                          obstacles: scene.obstacles.filter((o) => o.id !== obs.id),
-                        })
-                      }
-                      className="text-rose-600 hover:text-rose-800"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
                   </div>
                 ))}
               </div>
@@ -673,46 +1086,111 @@ export function WorkingEnvironmentPanel({
       )}
 
       {/* =====================================================================
-          MODE 2: ASSISTED SETUP (Guided Industrial Workcell Recipes)
+          MODE 2: VERIFIED ENVIRONMENT TEMPLATES (5 Robot-Matched Scenes)
           ===================================================================== */}
       {mode === "assisted_setup" && (
-        <div className="space-y-2.5">
-          <p className="text-[11px] leading-relaxed text-slate-500">
-            Select a guided industrial workcell recipe to instantly place conveyors, workpieces,
-            pallet zones, and safety obstacles around your HIYELX Robotics twin.
-          </p>
-          {ENVIRONMENT_ASSISTED_RECIPES.map((recipe) => {
-            const tpl = findEnvironmentTemplate(recipe.templateId);
-            return (
-              <div
-                key={recipe.id}
-                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3.5"
-              >
-                <span className="rounded-full bg-blue-50 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-blue-700">
-                  {recipe.badge}
-                </span>
-                <h4 className="mt-1.5 text-xs font-semibold text-slate-950">{recipe.title}</h4>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                  {recipe.description}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (tpl) handleApplyTemplate(tpl);
-                  }}
-                  className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-950 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-blue-600"
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+              @hiyelx Verified Environments ({HIYELX_ENVIRONMENT_TEMPLATES.length})
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: "all" as const, label: "All", icon: Layers },
+                  { id: "favorites" as const, label: "★ Fav", icon: Star },
+                  { id: "community" as const, label: "Community", icon: Globe2 },
+                ] as const
+              ).map((pill) => {
+                const active = tplFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setTplFilter(pill.id)}
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                      active
+                        ? "border-slate-950 bg-slate-950 text-white"
+                        : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {filteredTemplates.map((tpl) => {
+              const badge = envVisibilityBadge(tpl.visibility, tpl.publisher, tpl.verified);
+              const isFav = favoriteSet.has(tpl.id);
+              return (
+                <div
+                  key={tpl.id}
+                  className="rounded-2xl border border-slate-200/90 bg-white p-3 transition hover:border-blue-300"
                 >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  Apply Environment Recipe
-                </button>
-              </div>
-            );
-          })}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-950">{tpl.name}</span>
+                        <span
+                          className={`rounded-full border px-1.5 py-0.5 font-mono text-[8.5px] font-semibold ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                        {tpl.summary}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onToggleFavoriteTemplate && (
+                        <button
+                          type="button"
+                          aria-label={`Toggle favorite environment template ${tpl.id}`}
+                          aria-pressed={isFav}
+                          onClick={() => onToggleFavoriteTemplate(tpl.id)}
+                          className={`rounded-lg border p-1 transition ${
+                            isFav
+                              ? "border-amber-300 bg-amber-50 text-amber-500"
+                              : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
+                          }`}
+                        >
+                          <Star
+                            className={`h-3.5 w-3.5 ${isFav ? "fill-amber-400" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`Apply environment template ${tpl.name}`}
+                        onClick={() => handleApplyTemplate(tpl)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-slate-950 px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-blue-600"
+                      >
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                        Apply
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {ENVIRONMENT_ASSISTED_RECIPES.length > 0 && (
+            <div className="rounded-2xl border border-blue-100 bg-blue-50/40 p-2.5 text-[10.5px] text-blue-900">
+              Tip: Every environment uses <span className="font-mono">environment.yaml v2</span> and
+              binds automatically to <span className="font-semibold">HIYELX Cortex</span> commands.
+            </div>
+          )}
         </div>
       )}
 
       {/* =====================================================================
-          MODE 3: WRITE CODE (Live environment/environment.yaml Dark IDE)
+          MODE 3: LIVE environment/environment.yaml v2 CODE EDITOR
           ===================================================================== */}
       {mode === "write_code" && (
         <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1117] shadow-sm">
@@ -720,7 +1198,7 @@ export function WorkingEnvironmentPanel({
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-emerald-400" />
               <span className="font-mono text-[10.5px] font-semibold text-slate-200">
-                environment/environment.yaml
+                environment/environment.yaml (v2)
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -792,18 +1270,14 @@ export function WorkingEnvironmentPanel({
             </div>
           )}
 
-          <div className="flex items-center justify-between border-t border-slate-800 bg-[#161b22] px-3 py-2">
-            <span className="text-[10px] text-slate-400">
-              Syncs live to Motion &amp; 3D Simulate
-            </span>
+          <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-[#161b22] px-3 py-2">
             <button
               type="button"
-              disabled={!yamlValidation.ok}
+              disabled={!yamlDirty || !yamlValidation.ok}
               onClick={handleApplyEnvironmentCode}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500"
+              className="rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-400"
             >
-              <Check className="h-3 w-3" aria-hidden="true" />
-              Apply Environment YAML
+              Apply environment.yaml
             </button>
           </div>
         </div>

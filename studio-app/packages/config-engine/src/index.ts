@@ -74,6 +74,101 @@ export function hardwareToLogicalRad(hardwareRad: number, cal: JointCalibration)
   return (hardwareRad - cal.zero_offset_rad - cal.trim_rad) * cal.direction;
 }
 
+export const frameTranslationSchema = z
+  .object({
+    x: z.number().finite().default(0),
+    y: z.number().finite().default(0),
+    z: z.number().finite().default(0),
+  })
+  .strict();
+
+export const frameOrientationOvDegreesSchema = z
+  .object({
+    x: z.number().finite().default(0),
+    y: z.number().finite().default(0),
+    z: z.number().finite().default(1),
+    th: z.number().finite().default(0),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.x === 0 && val.y === 0 && val.z === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Orientation vector (x, y, z) must be non-zero",
+      });
+    }
+  });
+
+export const frameOrientationSchema = z
+  .object({
+    type: z.literal("ov_degrees").default("ov_degrees"),
+    value: frameOrientationOvDegreesSchema.default({ x: 0, y: 0, z: 1, th: 0 }),
+  })
+  .strict();
+
+export const frameGeometrySchema = z
+  .object({
+    type: z.enum(["box", "sphere", "capsule"]).default("box"),
+    x: z.number().finite().positive().optional(),
+    y: z.number().finite().positive().optional(),
+    z: z.number().finite().positive().optional(),
+    r: z.number().finite().positive().optional(),
+    l: z.number().finite().positive().optional(),
+  })
+  .strict()
+  .superRefine((geom, ctx) => {
+    if (geom.type === "box") {
+      if (geom.x === undefined || geom.y === undefined || geom.z === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Box geometry requires positive x, y, and z dimensions (mm)",
+        });
+      }
+    } else if (geom.type === "sphere") {
+      if (geom.r === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Sphere geometry requires positive radius r (mm)",
+        });
+      }
+    } else if (geom.type === "capsule") {
+      if (geom.r === undefined || geom.l === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Capsule geometry requires positive radius r and length l (mm)",
+        });
+      }
+    }
+  });
+
+export const componentFrameSchema = z
+  .object({
+    parent: nonBlank.default("world"),
+    translation: frameTranslationSchema.default({ x: 0, y: 0, z: 0 }),
+    orientation: frameOrientationSchema.default({
+      type: "ov_degrees",
+      value: { x: 0, y: 0, z: 1, th: 0 },
+    }),
+    geometry: frameGeometrySchema.nullable().optional(),
+  })
+  .strict();
+
+export type FrameTranslationMm = z.infer<typeof frameTranslationSchema>;
+export type FrameOrientation = z.infer<typeof frameOrientationSchema>;
+export type FrameGeometryMm = z.infer<typeof frameGeometrySchema>;
+export type ComponentFrame = z.infer<typeof componentFrameSchema>;
+
+export function createDefaultComponentFrame(parent = "world"): ComponentFrame {
+  return {
+    parent,
+    translation: { x: 0, y: 0, z: 0 },
+    orientation: {
+      type: "ov_degrees",
+      value: { th: 0, x: 0, y: 0, z: 1 },
+    },
+  };
+}
+
 export const componentDefinitionSchema = z
   .object({
     id: nonBlank,
@@ -82,6 +177,7 @@ export const componentDefinitionSchema = z
     driver: nonBlank.nullable().optional(),
     bind_to: componentBindingSchema.nullable().optional(),
     calibration: jointCalibrationSchema.nullable().optional(),
+    frame: componentFrameSchema.nullable().optional(),
     settings: z.record(z.string(), z.unknown()).default({}),
     depends_on: z.array(nonBlank).default([]),
   })
@@ -152,6 +248,44 @@ export const robotConfigSchema = z
       }
 
       validateSimPresetSettings(comp, index, ctx);
+
+      if (comp.frame) {
+        const parent = comp.frame.parent.trim();
+        if (parent === comp.id) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["components", index, "frame", "parent"],
+            message: `Component "${comp.id}" frame parent cannot reference itself`,
+          });
+        } else if (parent !== "world" && !ids.has(parent)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["components", index, "frame", "parent"],
+            message: `Component "${comp.id}" frame parent "${parent}" must be "world" or an existing component id`,
+          });
+        }
+      }
+    }
+
+    const frameParents = new Map<string, string>();
+    for (const comp of config.components) {
+      if (comp.frame) frameParents.set(comp.id, comp.frame.parent.trim());
+    }
+    for (const startId of frameParents.keys()) {
+      const visited = new Set<string>([startId]);
+      let cursor = frameParents.get(startId);
+      while (cursor && cursor !== "world") {
+        if (visited.has(cursor)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["components"],
+            message: `Frame parent cycle detected involving component "${cursor}"`,
+          });
+          break;
+        }
+        visited.add(cursor);
+        cursor = frameParents.get(cursor);
+      }
     }
 
     const cycle = detectComponentDependencyCycle(config.components);
@@ -217,10 +351,20 @@ function validateSimPresetSettings(
         message: `SimBLDC "${comp.id}" max_torque_nm must be positive`,
       });
     }
+  } else if (comp.model === "sim.arm") {
+    const speed = finiteNumberOrUndefined(settings["speed"]);
+    if (speed !== undefined && speed <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "speed"],
+        message: `SimArm "${comp.id}" speed must be positive`,
+      });
+    }
   } else if (comp.model === "sim.gripper") {
     const minAp = finiteNumberOrUndefined(settings["min_aperture_m"]);
     const maxAp = finiteNumberOrUndefined(settings["max_aperture_m"]);
     const maxForce = finiteNumberOrUndefined(settings["max_force_n"]);
+    const grabDelay = finiteNumberOrUndefined(settings["grab_delay_ms"]);
     if (minAp !== undefined && minAp < 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -240,6 +384,13 @@ function validateSimPresetSettings(
         code: z.ZodIssueCode.custom,
         path: ["components", index, "settings", "max_force_n"],
         message: `SimGripper "${comp.id}" max_force_n must be positive`,
+      });
+    }
+    if (grabDelay !== undefined && grabDelay < 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["components", index, "settings", "grab_delay_ms"],
+        message: `SimGripper "${comp.id}" grab_delay_ms must be non-negative`,
       });
     }
   } else if (comp.model === "sim.range_sensor") {
@@ -519,6 +670,29 @@ export function patchRobotConfigYamlRoundTrip(
         trim_rad: comp.calibration.trim_rad,
       };
     }
+    if (comp.frame !== undefined && comp.frame !== null) {
+      const frameOut: Record<string, unknown> = {
+        parent: comp.frame.parent,
+        translation: {
+          x: comp.frame.translation.x,
+          y: comp.frame.translation.y,
+          z: comp.frame.translation.z,
+        },
+        orientation: {
+          type: comp.frame.orientation.type,
+          value: {
+            th: comp.frame.orientation.value.th,
+            x: comp.frame.orientation.value.x,
+            y: comp.frame.orientation.value.y,
+            z: comp.frame.orientation.value.z,
+          },
+        },
+      };
+      if (comp.frame.geometry !== undefined && comp.frame.geometry !== null) {
+        frameOut["geometry"] = { ...comp.frame.geometry };
+      }
+      out["frame"] = frameOut;
+    }
     if (comp.depends_on.length > 0) out["depends_on"] = [...comp.depends_on];
     out["settings"] = { ...comp.settings };
     return out;
@@ -576,6 +750,34 @@ export interface BuiltInModelSpec {
 
 export const BUILTIN_COMPONENT_CATALOG: readonly BuiltInModelSpec[] = [
   {
+    model: "sim.arm",
+    label: "HIYELX Simulated Arm (Discobolus A6 / Kouros S5)",
+    category: "actuator",
+    defaultSettings: {
+      "arm-model": "discobolus-a6",
+      "simulate-time": true,
+      speed: 1.5,
+    },
+    capabilities: [
+      "can_set_position",
+      "can_set_velocity",
+      "has_angular_position",
+      "has_angular_velocity",
+    ],
+  },
+  {
+    model: "sim.gripper",
+    label: "SimGripper",
+    category: "actuator",
+    defaultSettings: {
+      grab_delay_ms: 250,
+      min_aperture_m: 0.0,
+      max_aperture_m: 0.08,
+      max_force_n: 40.0,
+    },
+    capabilities: ["can_set_aperture", "can_set_torque"],
+  },
+  {
     model: "sim.servo",
     label: "SimServo (MG995/XL430)",
     category: "actuator",
@@ -604,13 +806,6 @@ export const BUILTIN_COMPONENT_CATALOG: readonly BuiltInModelSpec[] = [
       "has_angular_position",
       "has_angular_velocity",
     ],
-  },
-  {
-    model: "sim.gripper",
-    label: "SimGripper",
-    category: "actuator",
-    defaultSettings: { min_aperture_m: 0.0, max_aperture_m: 0.08, max_force_n: 40.0 },
-    capabilities: ["can_set_aperture", "can_set_torque"],
   },
   {
     model: "sim.imu",

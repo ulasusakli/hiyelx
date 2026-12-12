@@ -22,7 +22,10 @@ from hiyelx.design.binding import (
 from hiyelx.design.importer import import_urdf_design
 from hiyelx.design.models import AssetVisibility, DesignArchetype
 from hiyelx.design.package import DesignPackageError, LoadedRobotDesign, validate_robot_design
-from hiyelx.design.presets import write_bimanual_starter_design, write_so101_reference_design
+from hiyelx.design.presets import (
+    seed_verified_hiyelx_designs,
+    write_so101_reference_design,
+)
 from hiyelx.kinematics.types import URDFParseError
 from hiyelx.library.provider import (
     LibraryAccessContext,
@@ -61,6 +64,8 @@ def mesh_url_prefix_for_design(design: LoadedRobotDesign) -> str:
     m = design.manifest
     if m.visibility == "workspace" and m.owner_workspace_id:
         return f"/api/v1/library/mesh/workspace/{m.owner_workspace_id}/{m.id}/{m.version}"
+    if m.visibility == "community":
+        return f"/api/v1/library/mesh/community/{m.publisher_slug}/{m.id}/{m.version}"
     return f"/api/v1/library/mesh/{m.visibility}/{m.id}/{m.version}"
 
 
@@ -284,12 +289,7 @@ def handle_library_designs_rpc(
         )
 
     if action == "seed_starters":
-        so101_dir = library_root / "designs" / "community" / "so101-arm" / "1.0.0"
-        if not (so101_dir / "design.yaml").is_file():
-            write_so101_reference_design(so101_dir, visibility="community")
-        bim_dir = library_root / "designs" / "community" / "hiyelx-bimanual-starter" / "1.0.0"
-        if not (bim_dir / "design.yaml").is_file():
-            write_bimanual_starter_design(bim_dir, visibility="community")
+        seed_verified_hiyelx_designs(library_root, overwrite=False)
         listed = list_library_designs_document(
             library_root=library_root,
             workspace_id=workspace_id,
@@ -327,6 +327,10 @@ def handle_library_designs_rpc(
         if vis == "workspace" and workspace_id is not None:
             target_dir = (
                 library_root / "designs" / "workspaces" / workspace_id / "so101-arm" / "1.0.0"
+            )
+        elif vis == "community":
+            target_dir = (
+                library_root / "designs" / "community" / "hiyelx" / "so101-arm" / "1.0.0"
             )
         else:
             target_dir = library_root / "designs" / vis / "so101-arm" / "1.0.0"
@@ -631,7 +635,7 @@ def resolve_library_mesh_asset(
 
     scope = parts[0]
     designs_root = (library_root / "designs").resolve()
-    if scope in {"local", "community"}:
+    if scope == "local":
         if len(parts) < 4:
             raise StudioDesignBridgeError("invalid_request", "incomplete mesh path")
         design_id, version = parts[1], parts[2]
@@ -641,7 +645,41 @@ def resolve_library_mesh_asset(
             or _SLUG_SEGMENT_RE.fullmatch(version) is None
         ):
             raise StudioDesignBridgeError("invalid_request", "invalid design id or version")
-        design_dir = (designs_root / scope / design_id / version).resolve()
+        design_dir = (designs_root / "local" / design_id / version).resolve()
+    elif scope == "community":
+        # Supports canonical /community/<publisher>/<design_id>/<version>/<rel_path>
+        # AND legacy /community/<design_id>/<version>/<rel_path>.
+        if len(parts) >= 5 and _SLUG_SEGMENT_RE.fullmatch(parts[1]) is not None:
+            pub, design_id, version = parts[1], parts[2], parts[3]
+            if (
+                _SLUG_SEGMENT_RE.fullmatch(design_id) is not None
+                and _SLUG_SEGMENT_RE.fullmatch(version) is not None
+            ):
+                candidate_pub_dir = (
+                    designs_root / "community" / pub / design_id / version
+                ).resolve()
+                if candidate_pub_dir.is_dir():
+                    design_dir = candidate_pub_dir
+                    rel_parts = parts[4:]
+                else:
+                    if len(parts) < 4:
+                        raise StudioDesignBridgeError("invalid_request", "incomplete mesh path")
+                    design_id, version = parts[1], parts[2]
+                    rel_parts = parts[3:]
+                    design_dir = (designs_root / "community" / design_id / version).resolve()
+            else:
+                raise StudioDesignBridgeError("invalid_request", "invalid design id or version")
+        elif len(parts) >= 4:
+            design_id, version = parts[1], parts[2]
+            rel_parts = parts[3:]
+            if (
+                _SLUG_SEGMENT_RE.fullmatch(design_id) is None
+                or _SLUG_SEGMENT_RE.fullmatch(version) is None
+            ):
+                raise StudioDesignBridgeError("invalid_request", "invalid design id or version")
+            design_dir = (designs_root / "community" / design_id / version).resolve()
+        else:
+            raise StudioDesignBridgeError("invalid_request", "incomplete community mesh path")
     elif scope == "workspace":
         if len(parts) < 5:
             raise StudioDesignBridgeError("invalid_request", "incomplete workspace mesh path")

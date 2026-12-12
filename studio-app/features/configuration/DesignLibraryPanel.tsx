@@ -36,6 +36,11 @@ import {
 } from "@hiyelx/config-engine";
 import type { Workspace } from "@hiyelx/workspace-engine";
 import { GuidedCalibrationWizard } from "./GuidedCalibrationWizard.tsx";
+import {
+  CURATED_ROBOT_DESIGNS,
+  getAllAvailableRobotDesigns,
+  resolveCanonicalDesignRef,
+} from "./designCatalogStore.ts";
 
 type ScopeFilter = "all" | LibraryVisibility;
 type ImportVisibility = "workspace" | "local";
@@ -55,11 +60,10 @@ const DEFAULT_CAL: CalibrationDraft = {
 const MAX_BROWSER_IMPORT_BYTES = 16 * 1024 * 1024; // 16 MiB cap matching StudioHost
 
 const ACTUATOR_PRESETS = [
-  { id: "", label: "Design Default (sim.servo / gripper)" },
-  { id: "sim.servo", label: "sim.servo (HIYELX Forge Sim)" },
-  { id: "sts3215.servo", label: "sts3215.servo (SO-101 Serial Bus)" },
-  { id: "dynamixel.xl430", label: "dynamixel.xl430 (ROBOTIS Protocol 2.0)" },
-  { id: "pwm.mg996r", label: "pwm.mg996r (Bench PCA9685 PWM)" },
+  { id: "", label: "Design Default (sim.servo / sim.bldc / sim.gripper)" },
+  { id: "sim.servo", label: "sim.servo (HIYELX Pulse & Forge Servo)" },
+  { id: "sim.bldc", label: "sim.bldc (HIYELX BLDC Wheel / Drive)" },
+  { id: "motor.dynamixel.xl430", label: "motor.dynamixel.xl430 (ROBOTIS Protocol 2.0)" },
 ] as const;
 
 const ARCHETYPE_LABELS: Readonly<Record<string, string>> = {
@@ -72,261 +76,7 @@ const ARCHETYPE_LABELS: Readonly<Record<string, string>> = {
   custom: "Custom Robot",
 };
 
-const OFFLINE_STARTER_DESIGNS: readonly LibraryDesignDetail[] = [
-  {
-    ref: "community/so101-arm@1.0.0",
-    id: "so101-arm",
-    name: "SO-101 Desktop Manipulator (5-DOF + Gripper)",
-    version: "1.0.0",
-    archetype: "arm",
-    visibility: "community",
-    owner_workspace_id: null,
-    forked_from: null,
-    author: "hiyelx",
-    license: "Apache-2.0",
-    sha256: "so101ref0001",
-    verified: true,
-    source_provider: "builtin_offline",
-    description:
-      "LeRobot-compatible 5-DOF desktop arm + gripper ready for HIYELX Forge simulation and STS3215/MG996R bench calibration.",
-    root_link: "base_link",
-    floating_base: false,
-    mesh_url_prefix: "/api/v1/library/mesh/community/so101-arm/1.0.0",
-    kinematic_groups: {
-      arm: {
-        joints: ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"],
-        end_effector_link: "tool0",
-        role: "manipulator",
-      },
-      gripper: {
-        joints: ["gripper_jaw"],
-        end_effector_link: "jaw_link",
-        role: "gripper",
-      },
-    },
-    mounts: [
-      {
-        name: "wrist_camera_mount",
-        parent_link: "wrist_roll_link",
-        origin_xyz: [0.032, 0, 0.025],
-        origin_rpy: [0, 0.35, 0],
-        accepted_categories: ["vision"],
-      },
-      {
-        name: "tool0",
-        parent_link: "wrist_roll_link",
-        origin_xyz: [0, 0, 0.095],
-        origin_rpy: [0, 0, 0],
-        accepted_categories: ["actuator", "feedback", "vision"],
-      },
-    ],
-    links: [],
-    joints: [
-      {
-        name: "shoulder_pan",
-        joint_type: "revolute",
-        parent_link: "base_link",
-        child_link: "shoulder_link",
-        origin_xyz: [0, 0, 0.062],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 0, 1],
-        lower: -2.0944,
-        upper: 2.0944,
-        max_velocity: 3.8,
-        max_effort: 1.9,
-      },
-      {
-        name: "shoulder_lift",
-        joint_type: "revolute",
-        parent_link: "shoulder_link",
-        child_link: "upper_arm_link",
-        origin_xyz: [0.03, 0, 0.055],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.5708,
-        upper: 1.5708,
-        max_velocity: 3.5,
-        max_effort: 2.2,
-      },
-      {
-        name: "elbow_flex",
-        joint_type: "revolute",
-        parent_link: "upper_arm_link",
-        child_link: "lower_arm_link",
-        origin_xyz: [0, 0, 0.116],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.7453,
-        upper: 1.7453,
-        max_velocity: 3.8,
-        max_effort: 1.8,
-      },
-      {
-        name: "wrist_flex",
-        joint_type: "revolute",
-        parent_link: "lower_arm_link",
-        child_link: "wrist_link",
-        origin_xyz: [0, 0, 0.112],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.6581,
-        upper: 1.6581,
-        max_velocity: 4.2,
-        max_effort: 1.2,
-      },
-      {
-        name: "wrist_roll",
-        joint_type: "revolute",
-        parent_link: "wrist_link",
-        child_link: "wrist_roll_link",
-        origin_xyz: [0, 0, 0.061],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 0, 1],
-        lower: -2.618,
-        upper: 2.618,
-        max_velocity: 4.5,
-        max_effort: 1.0,
-      },
-      {
-        name: "gripper_jaw",
-        joint_type: "revolute",
-        parent_link: "wrist_roll_link",
-        child_link: "jaw_link",
-        origin_xyz: [0.015, 0, 0.045],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: 0,
-        upper: 1.05,
-        max_velocity: 4.0,
-        max_effort: 0.9,
-      },
-    ],
-    default_bindings: {
-      shoulder_pan: "sim.servo",
-      shoulder_lift: "sim.servo",
-      elbow_flex: "sim.servo",
-      wrist_flex: "sim.servo",
-      wrist_roll: "sim.servo",
-      gripper_jaw: "sim.gripper",
-    },
-  },
-  {
-    ref: "community/hiyelx-bimanual-starter@1.0.0",
-    id: "hiyelx-bimanual-starter",
-    name: "HIYELX Dual-Arm Bimanual Starter (4-DOF)",
-    version: "1.0.0",
-    archetype: "bimanual",
-    visibility: "community",
-    owner_workspace_id: null,
-    forked_from: null,
-    author: "hiyelx",
-    license: "Apache-2.0",
-    sha256: "bimanual0001",
-    verified: true,
-    source_provider: "builtin_offline",
-    description:
-      "Dual-arm URDF starter for multi-chain kinematics, head vision mount, and bimanual HIYELX Forge physics.",
-    root_link: "torso_link",
-    floating_base: false,
-    mesh_url_prefix: "/api/v1/library/mesh/community/hiyelx-bimanual-starter/1.0.0",
-    kinematic_groups: {
-      arm_left: {
-        joints: ["left_shoulder_pitch", "left_elbow_flex"],
-        end_effector_link: "left_forearm_link",
-        role: "manipulator",
-      },
-      arm_right: {
-        joints: ["right_shoulder_pitch", "right_elbow_flex"],
-        end_effector_link: "right_forearm_link",
-        role: "manipulator",
-      },
-    },
-    mounts: [
-      {
-        name: "head_camera_mount",
-        parent_link: "torso_link",
-        origin_xyz: [0.085, 0, 0.44],
-        origin_rpy: [0, 0.25, 0],
-        accepted_categories: ["vision"],
-      },
-      {
-        name: "left_tool0",
-        parent_link: "left_forearm_link",
-        origin_xyz: [0, 0, 0.14],
-        origin_rpy: [0, 0, 0],
-        accepted_categories: ["actuator", "feedback"],
-      },
-      {
-        name: "right_tool0",
-        parent_link: "right_forearm_link",
-        origin_xyz: [0, 0, 0.14],
-        origin_rpy: [0, 0, 0],
-        accepted_categories: ["actuator", "feedback"],
-      },
-    ],
-    links: [],
-    joints: [
-      {
-        name: "left_shoulder_pitch",
-        joint_type: "revolute",
-        parent_link: "torso_link",
-        child_link: "left_upper_link",
-        origin_xyz: [0, 0.16, 0.38],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.65,
-        upper: 1.65,
-        max_velocity: 3.2,
-        max_effort: 4.5,
-      },
-      {
-        name: "left_elbow_flex",
-        joint_type: "revolute",
-        parent_link: "left_upper_link",
-        child_link: "left_forearm_link",
-        origin_xyz: [0, 0, 0.16],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.75,
-        upper: 1.75,
-        max_velocity: 3.6,
-        max_effort: 3.0,
-      },
-      {
-        name: "right_shoulder_pitch",
-        joint_type: "revolute",
-        parent_link: "torso_link",
-        child_link: "right_upper_link",
-        origin_xyz: [0, -0.16, 0.38],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.65,
-        upper: 1.65,
-        max_velocity: 3.2,
-        max_effort: 4.5,
-      },
-      {
-        name: "right_elbow_flex",
-        joint_type: "revolute",
-        parent_link: "right_upper_link",
-        child_link: "right_forearm_link",
-        origin_xyz: [0, 0, 0.16],
-        origin_rpy: [0, 0, 0],
-        axis_xyz: [0, 1, 0],
-        lower: -1.75,
-        upper: 1.75,
-        max_velocity: 3.6,
-        max_effort: 3.0,
-      },
-    ],
-    default_bindings: {
-      left_shoulder_pitch: "sim.servo",
-      left_elbow_flex: "sim.servo",
-      right_shoulder_pitch: "sim.servo",
-      right_elbow_flex: "sim.servo",
-    },
-  },
-];
+const OFFLINE_STARTER_DESIGNS: readonly LibraryDesignDetail[] = CURATED_ROBOT_DESIGNS;
 
 function bytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
@@ -683,6 +433,9 @@ export function DesignLibraryPanel({
   apiClient = null,
   activeDesignRef = null,
   currentRobotConfig = null,
+  customDesigns = [],
+  embedded = false,
+  onRegisterDesign,
   onApplyBoundRobotYaml,
   onClose,
   onStatusMessage,
@@ -691,14 +444,23 @@ export function DesignLibraryPanel({
   readonly apiClient?: StudioApiClient | null;
   readonly activeDesignRef?: string | null;
   readonly currentRobotConfig?: RobotConfig | null;
-  readonly onApplyBoundRobotYaml: (robotYaml: string, designRef: string) => void;
+  readonly customDesigns?: readonly LibraryDesignDetail[];
+  readonly embedded?: boolean;
+  readonly onRegisterDesign?: (design: LibraryDesignDetail) => void;
+  readonly onApplyBoundRobotYaml: (
+    robotYaml: string,
+    designRef: string,
+    design?: LibraryDesignDetail,
+  ) => void;
   readonly onClose: () => void;
   readonly onStatusMessage?: (message: string) => void;
 }) {
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
-  const [designs, setDesigns] = useState<readonly LibraryDesignDetail[]>(OFFLINE_STARTER_DESIGNS);
+  const [designs, setDesigns] = useState<readonly LibraryDesignDetail[]>(() =>
+    getAllAvailableRobotDesigns(customDesigns, workspace.slug),
+  );
   const [selectedRef, setSelectedRef] = useState<string>(
-    activeDesignRef ?? OFFLINE_STARTER_DESIGNS[0]!.ref,
+    resolveCanonicalDesignRef(activeDesignRef) ?? OFFLINE_STARTER_DESIGNS[0]!.ref,
   );
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
@@ -839,6 +601,7 @@ export function DesignLibraryPanel({
         });
         await refreshFromHost(false);
         setDesigns((prev) => [res.design, ...prev.filter((d) => d.ref !== res.design.ref)]);
+        onRegisterDesign?.(res.design);
         setSelectedRef(res.design.ref);
         setScopeFilter(res.design.visibility);
         setImportOpen(false);
@@ -862,6 +625,7 @@ export function DesignLibraryPanel({
           workspaceSlug: workspace.slug,
         });
         setDesigns((prev) => [imported, ...prev.filter((d) => d.ref !== imported.ref)]);
+        onRegisterDesign?.(imported);
         setSelectedRef(imported.ref);
         setScopeFilter(imported.visibility);
         setImportOpen(false);
@@ -901,7 +665,7 @@ export function DesignLibraryPanel({
         await refreshFromHost(false);
         setFeedback({
           kind: "ok",
-          text: "Loaded SO-101 & Dual-Arm starter robots into your library.",
+          text: "Loaded 5 @hiyelx Verified starter robots into your library.",
         });
       } else {
         setDesigns((prev) => {
@@ -911,7 +675,7 @@ export function DesignLibraryPanel({
         });
         setFeedback({
           kind: "ok",
-          text: "Loaded built-in SO-101 & Dual-Arm starter robots.",
+          text: "Loaded 5 built-in @hiyelx Verified starter robots.",
         });
       }
     } finally {
@@ -932,6 +696,7 @@ export function DesignLibraryPanel({
           ...(targetVisibility === "workspace" ? { target_workspace_id: workspace.slug } : {}),
         });
         await refreshFromHost(false);
+        onRegisterDesign?.(res.design);
         setSelectedRef(res.design.ref);
         setScopeFilter(targetVisibility);
         const msg = `Forked ${selectedDesign.name} → ${res.design.ref}`;
@@ -943,15 +708,20 @@ export function DesignLibraryPanel({
           targetVisibility === "workspace"
             ? `workspace/${workspace.slug}/${newId}@${selectedDesign.version}`
             : `local/${newId}@${selectedDesign.version}`;
+        const ownerAuthor = targetVisibility === "workspace" ? workspace.slug : "local";
         const forked: LibraryDesignDetail = {
           ...selectedDesign,
           id: newId,
           ref: newRef,
           visibility: targetVisibility,
           owner_workspace_id: targetVisibility === "workspace" ? workspace.slug : null,
+          author: ownerAuthor,
+          publisher: ownerAuthor,
+          verified: false,
           forked_from: selectedDesign.ref,
         };
         setDesigns((prev) => [forked, ...prev.filter((d) => d.ref !== newRef)]);
+        onRegisterDesign?.(forked);
         setSelectedRef(newRef);
         setScopeFilter(targetVisibility);
         const msg = `Forked ${selectedDesign.name} → ${newRef}`;
@@ -981,20 +751,31 @@ export function DesignLibraryPanel({
           run_forge_smoke: true,
         });
         await refreshFromHost(false);
+        onRegisterDesign?.(res.design);
         setSelectedRef(res.design.ref);
         setScopeFilter("community");
         const msg = `Published ${res.design.ref} after Forge physics check.`;
         setFeedback({ kind: "ok", text: msg });
         onStatusMessage?.(msg);
       } else {
-        const pubRef = `community/${selectedDesign.id}@${selectedDesign.version}`;
+        const pubSlug =
+          (selectedDesign.publisher || selectedDesign.author || workspace.slug || "community")
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, "-")
+            .replace(/^-+|-+$/g, "") || "community";
+        const pubRef = `community/${pubSlug}/${selectedDesign.id}@${selectedDesign.version}`;
         const published: LibraryDesignDetail = {
           ...selectedDesign,
           ref: pubRef,
           visibility: "community",
           owner_workspace_id: null,
+          author: pubSlug,
+          publisher: pubSlug,
+          verified: pubSlug === "hiyelx",
         };
         setDesigns((prev) => [published, ...prev.filter((d) => d.ref !== pubRef)]);
+        onRegisterDesign?.(published);
         setSelectedRef(pubRef);
         setScopeFilter("community");
         const msg = `Published ${pubRef} to local community catalog.`;
@@ -1039,7 +820,8 @@ export function DesignLibraryPanel({
           calibrations: activeCalMap,
         });
         setLastVerification(res.verification);
-        onApplyBoundRobotYaml(res.robot_yaml, res.design_ref);
+        onRegisterDesign?.(selectedDesign);
+        onApplyBoundRobotYaml(res.robot_yaml, res.design_ref, selectedDesign);
         const msg = `Applied ${selectedDesign.name} (${res.verification.bound_joints.length} joints, ${res.verification.bound_mounts.length} mounts) to robot.yaml.`;
         setFeedback({ kind: "ok", text: msg });
         onStatusMessage?.(msg);
@@ -1052,7 +834,8 @@ export function DesignLibraryPanel({
           calibrations: effectiveCals,
         });
         setLastVerification(built.verification);
-        onApplyBoundRobotYaml(built.robotYaml, selectedDesign.ref);
+        onRegisterDesign?.(selectedDesign);
+        onApplyBoundRobotYaml(built.robotYaml, selectedDesign.ref, selectedDesign);
         const msg = `Applied ${selectedDesign.name} (${built.verification.bound_joints.length} joints, ${built.verification.bound_mounts.length} mounts) to robot.yaml.`;
         setFeedback({ kind: "ok", text: msg });
         onStatusMessage?.(msg);
@@ -1089,24 +872,26 @@ export function DesignLibraryPanel({
 
   return (
     <div aria-label="Robot Design Library Panel" className="flex flex-col gap-3.5">
-      {/* Calm Header */}
-      <div className="flex items-start justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-950">Robot Design Library</h3>
-          <p className="mt-0.5 text-[11px] text-slate-500">
-            Pick a ready robot or import your own <span className="font-mono">.urdf</span> /{" "}
-            <span className="font-mono">.zip</span>, then apply it to this machine.
-          </p>
+      {/* Calm Header (omitted when embedded inside unified HIYELX Registry Modal) */}
+      {!embedded && (
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-950">Robot Design Library</h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Pick a ready robot or import your own <span className="font-mono">.urdf</span> /{" "}
+              <span className="font-mono">.zip</span>, then apply it to this machine.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close Robot Design Library"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
         </div>
-        <button
-          type="button"
-          aria-label="Close Robot Design Library"
-          onClick={onClose}
-          className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-        >
-          <X className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </div>
+      )}
 
       {/* Scope Tabs + 1-Click Import URDF / ZIP */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1299,6 +1084,13 @@ export function DesignLibraryPanel({
                       <span className="truncate text-xs font-semibold text-slate-900">
                         {design.name}
                       </span>
+                      {design.visibility === "community" &&
+                        design.author.toLowerCase() === "hiyelx" &&
+                        design.verified !== false && (
+                          <span className="rounded-full border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-700">
+                            @hiyelx · Verified
+                          </span>
+                        )}
                       {isActiveMachineRef && (
                         <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[9px] font-semibold text-white">
                           Active

@@ -436,7 +436,7 @@ describe("v1.0 Faz 2 Pro @hiyelx/kinematics-engine", () => {
       "robot:",
       "  id: bimanual-dual",
       "  name: Dual Arm Bench",
-      "  design_ref: community/hiyelx-bimanual-starter@1.0.0",
+      "  design_ref: community/hiyelx/bimanual-starter@1.0.0",
       "components:",
       "  - id: left_shoulder_roll",
       "    category: actuator",

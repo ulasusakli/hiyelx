@@ -331,6 +331,7 @@ class SimGripper(Component):
         min_aperture_m: float = 0.0,
         max_aperture_m: float = 0.08,
         max_force_n: float = 40.0,
+        grab_delay_ms: float = 250.0,
         initial_aperture_m: float | None = None,
         deadline_policy: OperationDeadlinePolicy = DEFAULT_OPERATION_DEADLINES,
     ) -> None:
@@ -340,6 +341,8 @@ class SimGripper(Component):
             raise SimPresetError("max_aperture_m must be strictly greater than min_aperture_m")
         if not isfinite(max_force_n) or max_force_n <= 0.0:
             raise SimPresetError("max_force_n must be positive")
+        if not isfinite(grab_delay_ms) or grab_delay_ms < 0.0:
+            raise SimPresetError("grab_delay_ms must be non-negative")
 
         start_aperture = max_aperture_m if initial_aperture_m is None else initial_aperture_m
         if not isfinite(start_aperture) or not (min_aperture_m <= start_aperture <= max_aperture_m):
@@ -357,9 +360,14 @@ class SimGripper(Component):
         self._min_aperture_m = min_aperture_m
         self._max_aperture_m = max_aperture_m
         self._max_force_n = max_force_n
+        self._grab_delay_ms = grab_delay_ms
         self._lock = RLock()
         self._aperture_m = start_aperture
         self._applied_force_n = 0.0
+
+    @property
+    def grab_delay_ms(self) -> float:
+        return self._grab_delay_ms
 
     @property
     def min_aperture_m(self) -> float:
@@ -452,16 +460,157 @@ def create_sim_bldc(definition: ComponentDefinition) -> SimBLDC:
     return SimBLDC(definition.id, max_rpm=max_rpm, max_torque_nm=max_torque)
 
 
+ARM_MODELS: Final[dict[str, tuple[str, ...]]] = {
+    "discobolus-a6": (
+        "shoulder_pan",
+        "shoulder_lift",
+        "elbow_flex",
+        "wrist_roll",
+        "wrist_pitch",
+        "wrist_yaw",
+    ),
+    "kouros-s5": (
+        "shoulder_pan",
+        "shoulder_lift",
+        "elbow_flex",
+        "wrist_pitch",
+        "wrist_roll",
+    ),
+    "ur5e": (
+        "shoulder_pan",
+        "shoulder_lift",
+        "elbow_flex",
+        "wrist_roll",
+        "wrist_pitch",
+        "wrist_yaw",
+    ),
+}
+
+
+class SimArm(Component):
+    """Deterministic multi-DOF simulated robotic arm component (`sim.arm`)."""
+
+    def __init__(
+        self,
+        identity: ResourceIdentity,
+        *,
+        arm_model: str = "discobolus-a6",
+        simulate_time: bool = True,
+        speed: float = 1.5,
+        deadline_policy: OperationDeadlinePolicy = DEFAULT_OPERATION_DEADLINES,
+    ) -> None:
+        normalized_model = arm_model.strip().lower()
+        if normalized_model not in ARM_MODELS:
+            raise SimPresetError(
+                f"unknown arm-model {arm_model!r}; expected one of {tuple(ARM_MODELS)}"
+            )
+        if not isfinite(speed) or speed <= 0.0:
+            raise SimPresetError("speed must be a positive finite number")
+
+        super().__init__(
+            identity,
+            category=ComponentCategory.ACTUATOR,
+            capabilities=(
+                ComponentCapability.CAN_SET_POSITION,
+                ComponentCapability.CAN_SET_VELOCITY,
+                ComponentCapability.HAS_ANGULAR_POSITION,
+                ComponentCapability.HAS_ANGULAR_VELOCITY,
+            ),
+            deadline_policy=deadline_policy,
+        )
+        self._arm_model = normalized_model
+        self._simulate_time = bool(simulate_time)
+        self._speed = float(speed)
+        self._joint_names = ARM_MODELS[normalized_model]
+        self._lock = RLock()
+        self._joint_positions_rad: dict[str, float] = {j: 0.0 for j in self._joint_names}
+        self._safe_stopped = False
+
+    @property
+    def arm_model(self) -> str:
+        return self._arm_model
+
+    @property
+    def simulate_time(self) -> bool:
+        return self._simulate_time
+
+    @property
+    def speed(self) -> float:
+        return self._speed
+
+    @property
+    def dof(self) -> int:
+        return len(self._joint_names)
+
+    @property
+    def joint_names(self) -> tuple[str, ...]:
+        return self._joint_names
+
+    @property
+    def safe_stopped(self) -> bool:
+        with self._lock:
+            return self._safe_stopped
+
+    def get_joint_positions(self) -> dict[str, float]:
+        with self._lock:
+            return dict(self._joint_positions_rad)
+
+    def move_to_joint_positions(self, targets: dict[str, float]) -> dict[str, float]:
+        if self.state is not LifecycleState.RUNNING:
+            raise SimPresetError(
+                f"SimArm {self.identity!s} cannot accept commands while {self.state.value}"
+            )
+        for name, val in targets.items():
+            if name not in self._joint_positions_rad:
+                raise SimPresetError(f"unknown joint {name!r} for arm model {self._arm_model!r}")
+            if not isfinite(val):
+                raise SimPresetLimitError(f"joint target for {name!r} must be finite")
+        with self._lock:
+            self._safe_stopped = False
+            for name, val in targets.items():
+                self._joint_positions_rad[name] = float(val)
+            return dict(self._joint_positions_rad)
+
+    async def safe_stop(self) -> None:
+        with self._lock:
+            self._safe_stopped = True
+
+
 def create_sim_gripper(definition: ComponentDefinition) -> SimGripper:
     """Factory creating a SimGripper from a validated ComponentDefinition."""
     min_ap = _as_finite_float(definition.settings, "min_aperture_m", 0.0)
     max_ap = _as_finite_float(definition.settings, "max_aperture_m", 0.08)
     max_force = _as_finite_float(definition.settings, "max_force_n", 40.0)
+    grab_delay_ms = _as_finite_float(definition.settings, "grab_delay_ms", 250.0)
     init_ap = _as_finite_float(definition.settings, "initial_aperture_m", max_ap)
     return SimGripper(
         definition.id,
         min_aperture_m=min_ap,
         max_aperture_m=max_ap,
         max_force_n=max_force,
+        grab_delay_ms=grab_delay_ms,
         initial_aperture_m=init_ap,
+    )
+
+
+def create_sim_arm(definition: ComponentDefinition) -> SimArm:
+    """Factory creating a SimArm from a validated ComponentDefinition."""
+    raw_model = definition.settings.get(
+        "arm-model",
+        definition.settings.get("arm_model", "discobolus-a6"),
+    )
+    if not isinstance(raw_model, str):
+        raise SimPresetError("setting 'arm-model' must be a string")
+    raw_sim_time = definition.settings.get(
+        "simulate-time",
+        definition.settings.get("simulate_time", True),
+    )
+    if not isinstance(raw_sim_time, bool):
+        raise SimPresetError("setting 'simulate-time' must be a boolean")
+    speed = _as_finite_float(definition.settings, "speed", 1.5)
+    return SimArm(
+        definition.id,
+        arm_model=raw_model,
+        simulate_time=raw_sim_time,
+        speed=speed,
     )

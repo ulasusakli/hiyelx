@@ -129,7 +129,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", {
-        name: "R&D Lab Team — 1 active of 2 machines",
+        name: "R&D Lab Team — 2 active of 3 machines",
       }),
     ).toBeInTheDocument();
 
@@ -162,8 +162,8 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
         name: "Assembly Robotics Team — 1 active of 1 machines",
       }),
     );
-    expect(screen.getByText("Apex 6-DOF Assembly Cell #04")).toBeInTheDocument();
-    expect(screen.queryByText("Canonical AMR Rover #01")).not.toBeInTheDocument();
+    expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
+    expect(screen.queryByText("HIYELX Nike R2 · AMR #01")).not.toBeInTheDocument();
 
     // 5. Open clean 3-field New Machine modal (Workspace + Location + Machine Name ONLY)
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
@@ -196,7 +196,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
   it("operates the Sim-First Connection Topology Canvas with HIYELX Pulse/Forge branding, auto sim:// hostnames, hidden sim timing, and inline Sub/Remote Part management", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
     expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
     expect(screen.getByLabelText("Connection preflight status")).toHaveTextContent(
       /hiyelx\.yaml v3 Valid/,
@@ -272,7 +272,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
     fireEvent.click(screen.getByRole("button", { name: "Remote Part" }));
     const targetMachineSelect = screen.getByLabelText("Target Machine") as HTMLSelectElement;
-    expect(targetMachineSelect.textContent).toContain("Canonical AMR Rover #01");
+    expect(targetMachineSelect.textContent).toContain("HIYELX Nike R2 · AMR #01");
     fireEvent.click(screen.getByRole("button", { name: "Link Remote Part" }));
     expect(screen.getByRole("button", { name: "Detach Remote Part" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Detach Remote Part" }));
@@ -282,7 +282,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     render(<StudioApp />);
 
     // Open Apex 6-DOF Assembly Cell #04 -> opens Connection Mode first
-    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
     expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
 
     // Switch to Builder via unified 3-tab switcher
@@ -302,64 +302,58 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(screen.getByText("Industrial Arms")).toBeInTheDocument();
 
-    // 2. Open modern Component Catalog Modal -> filter Community / HIYELX Official
-    fireEvent.click(screen.getByRole("button", { name: "Add Component" }));
-    expect(screen.getByRole("dialog", { name: "Component Catalog Modal" })).toBeInTheDocument();
+    // 2. Open unified HIYELX Registry Modal -> filter Community (@hiyelx Verified)
+    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/ }));
+    expect(screen.getByRole("dialog", { name: "HIYELX Registry Modal" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Community \(/ }));
+    fireEvent.click(screen.getByRole("button", { name: /HIYELX Precision Servo \(HD-S\)/ }));
     expect(
-      screen.getByRole("heading", { level: 3, name: "Slamtec RPLIDAR A2M8 (Community)" }),
+      screen.getByRole("heading", { level: 3, name: "HIYELX Precision Servo (HD-S)" }),
     ).toBeInTheDocument();
-    expect(screen.getAllByText(/OpenRobotics Community/).length).toBeGreaterThanOrEqual(1);
-
-    fireEvent.click(screen.getByRole("button", { name: /HIYELX Official \(/ }));
-    expect(
-      screen.getByRole("heading", { level: 3, name: "HIYELX UR5e 6-DOF Industrial Arm" }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByText(/HIYELX Core Team/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("2026-11-18")).toBeInTheDocument();
-    expect(screen.getByText("HAL Arm Interface (hiyelx.arm.v1)")).toBeInTheDocument();
+    expect(screen.getAllByText(/@hiyelx · Verified/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/HX-ACT-HDS100/).length).toBeGreaterThanOrEqual(1);
 
     fireEvent.change(screen.getByLabelText("New component ID"), {
-      target: { value: "ur5e_main_arm" },
+      target: { value: "aux_wrist_servo" },
     });
     const initialJson = screen.getByLabelText(
       "Initial component JSON configuration",
     ) as HTMLTextAreaElement;
-    expect(initialJson.value).toContain('"arm-model": "ur5e"');
-    expect(initialJson.value).toContain('"simulate-time": true');
-    expect(initialJson.value).toContain('"speed": 1.5');
+    expect(initialJson.value).toContain('"min_angle_deg": -150');
+    expect(initialJson.value).toContain('"max_speed_deg_per_s": 220');
+    expect(initialJson.value).toContain('"max_torque_nm": 3.5');
 
     fireEvent.click(screen.getByRole("button", { name: "Add Component to Machine" }));
-    expect(screen.queryByRole("dialog", { name: "Component Catalog Modal" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "HIYELX Registry Modal" })).not.toBeInTheDocument();
 
     // Flowchart node stays clean (no delete icon on the flowchart card itself)
     expect(
-      screen.queryByRole("button", { name: "Delete component ur5e_main_arm from flowchart" }),
+      screen.queryByRole("button", { name: "Delete component aux_wrist_servo from flowchart" }),
     ).not.toBeInTheDocument();
 
     // 3. Spacious Component Drawer: check Publisher Documentation & Examples tab -> 1-click Load Example
     fireEvent.click(screen.getByRole("tab", { name: /Documentation & Examples/ }));
     const docsPanel = screen.getByLabelText("Component publisher documentation");
-    expect(docsPanel).toHaveTextContent("HIYELX Core Team");
-    expect(docsPanel).toHaveTextContent("High-Throughput Palletizing");
+    expect(docsPanel).toHaveTextContent("hiyelx");
+    expect(docsPanel).toHaveTextContent("HIYELX Discobolus A6 Industrial Shoulder");
     const loadExampleBtns = screen.getAllByRole("button", { name: "Load Example" });
     fireEvent.click(loadExampleBtns[1]!);
 
     // Loaded into JSON editor -> apply JSON config
     const jsonEditor = screen.getByLabelText("Component JSON config editor") as HTMLTextAreaElement;
-    expect(jsonEditor.value).toContain('"speed": 2.4');
+    expect(jsonEditor.value).toContain('"max_torque_nm": 42');
     fireEvent.click(screen.getByRole("button", { name: "Apply JSON Config" }));
     expect(screen.getByRole("status")).toHaveTextContent(
-      'Updated JSON configuration for "ur5e_main_arm"',
+      'Updated JSON configuration for "aux_wrist_servo"',
     );
 
     // 4. Direct Flowchart Port-to-Port Linking + Hide/Show Active Links + Undo/Redo
     fireEvent.click(screen.getByRole("button", { name: "Start link from joint_1" }));
     expect(screen.getByLabelText("Interactive flowchart linking bar")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Connect input port of ur5e_main_arm" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect input port of aux_wrist_servo" }));
     expect(screen.getByLabelText("Active flowchart links")).toHaveTextContent(
-      "joint_1 → ur5e_main_arm",
+      "joint_1 → aux_wrist_servo",
     );
 
     // Hide & Show Active Links on Flowchart
@@ -371,11 +365,11 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     // Undo & Redo flowchart link action
     fireEvent.click(screen.getByRole("button", { name: "Undo flowchart action" }));
     expect(screen.getByLabelText("Active flowchart links")).not.toHaveTextContent(
-      "joint_1 → ur5e_main_arm",
+      "joint_1 → aux_wrist_servo",
     );
     fireEvent.click(screen.getByRole("button", { name: "Redo flowchart action" }));
     expect(screen.getByLabelText("Active flowchart links")).toHaveTextContent(
-      "joint_1 → ur5e_main_arm",
+      "joint_1 → aux_wrist_servo",
     );
 
     // 5. Decluttered Builder sidebar: Automation collapsed by default, NO duplicate Advanced/Sub-Parts/Remote Parts/Motion →
@@ -424,14 +418,12 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Link Remote Part" }));
     expect(screen.getByRole("button", { name: "Inspect Remote Part Cell Conveyor PLC" })).toBeInTheDocument();
 
-    // 6. Save robot.yaml -> open Motion via top navbar -> verify HIYELX Robotics 6-DOF synced live!
+    // 6. Save robot.yaml -> open Motion via top navbar -> verify Active Machine synced live with 7-DOF!
     fireEvent.click(screen.getByRole("button", { name: "Save robot.yaml" }));
     expect(screen.getByRole("button", { name: "Saved" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
-    expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toHaveTextContent(
-      /HIYELX Robotics · .*6-DOF Active YAML/,
-    );
+    expect(screen.getByLabelText("Active robot machine")).toHaveTextContent(/7-DOF/);
 
     // 7. Return to Configure -> Code Mode Repository Tree (hiyelx.yaml, hiyelx.json, robot.yaml, graph.yaml, machine_sdk.py)
     fireEvent.click(screen.getByRole("button", { name: "Configure" }));
@@ -439,8 +431,8 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByRole("tree", { name: "Machine file organization tree" })).toBeInTheDocument();
 
     const robotEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
-    expect(robotEditor.value).toContain("ur5e_main_arm");
-    expect(robotEditor.value).toContain("speed: 2.4");
+    expect(robotEditor.value).toContain("aux_wrist_servo");
+    expect(robotEditor.value).toContain("max_torque_nm: 42");
 
     fireEvent.click(screen.getByRole("button", { name: /hiyelx\.yaml/ }));
     const codePreview = screen.getByLabelText("Machine configuration code preview");
@@ -461,10 +453,10 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
 
     // 8. Delete component cleanly from inside its opened Component Detail Drawer
     fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
-    fireEvent.click(screen.getByRole("button", { name: "Select flowchart component ur5e_main_arm" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete component ur5e_main_arm" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select flowchart component aux_wrist_servo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete component aux_wrist_servo" }));
     expect(
-      screen.queryByRole("button", { name: "Select flowchart component ur5e_main_arm" }),
+      screen.queryByRole("button", { name: "Select flowchart component aux_wrist_servo" }),
     ).not.toBeInTheDocument();
   });
 
@@ -521,85 +513,91 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(defaultsPreview).toHaveTextContent('"offline_local_first": true');
   });
 
-  it("installs community ABB IRB 120 Template with Favorites, configures Working Environment (3 modes), and plans Sample Motion Routes under HIYELX Robotics branding", () => {
+  it("installs @hiyelx Verified Community Robot Template with Favorites, configures Working Environment (3 modes), and plans Sample Motion Routes under HIYELX Robotics branding", () => {
     render(<StudioApp />);
 
     // Open Apex 6-DOF Assembly Cell #04 -> Robot Builder
-    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
     fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
 
-    // 1. Open Templates -> inspect ABB IRB 120 ID, toggle ★ Favorite, apply to machine
-    fireEvent.click(screen.getByRole("button", { name: "Templates" }));
-    expect(screen.getByRole("dialog", { name: "Component Catalog Modal" })).toBeInTheDocument();
-    expect(screen.getByText("Template ID: tpl-abb-irb120-6dof")).toBeInTheDocument();
-    expect(
-      screen.getByText(/Simulation Twin: HIYELX Robotics · 6-DOF Articulated Twin/),
-    ).toBeInTheDocument();
+    // 1. Open Unified HIYELX Registry -> Robot Designs tab -> inspect @hiyelx Verified Discobolus A6, toggle ★ Favorite, apply to machine
+    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/ }));
+    expect(screen.getByRole("dialog", { name: "HIYELX Registry Modal" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Robot Designs/ }));
+    expect(screen.getAllByText(/community\/hiyelx\/discobolus-a6@1\.0\.0/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole("heading", { level: 3, name: "HIYELX Discobolus A6" })).toBeInTheDocument();
 
-    // Toggle favorite on KUKA template and verify Favorites filter works
-    fireEvent.click(screen.getByRole("button", { name: "Toggle favorite template tpl-kuka-kr6-welding" }));
+    // Toggle favorite on HIYELX Apollo G2 optical gimbal and verify Favorites filter works
+    fireEvent.click(
+      screen.getByRole("button", { name: "Toggle favorite template tpl-hiyelx-apollo-g2" }),
+    );
     fireEvent.click(screen.getByRole("button", { name: /★ Favorites \(/ }));
-    expect(screen.getByText("ID: tpl-kuka-kr6-welding")).toBeInTheDocument();
+    expect(screen.getAllByText(/HIYELX Apollo G2/).length).toBeGreaterThanOrEqual(1);
 
-    // Apply ABB IRB 120 template to machine
+    // Apply verified @hiyelx Discobolus A6 template from Community to machine
     fireEvent.click(screen.getByRole("button", { name: /Community \(/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Apply Template to Machine" }));
-    expect(screen.getByRole("status")).toHaveTextContent("tpl-abb-irb120-6dof");
-    expect(screen.getByRole("button", { name: "Select flowchart component abb_irb120_arm" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Apply Robot Design" }));
+    expect(screen.getByRole("status")).toHaveTextContent(/Discobolus A6|tpl-hiyelx-discobolus-a6/);
+    expect(screen.getByRole("button", { name: "Select flowchart component joint_1" })).toBeInTheDocument();
 
-    // 2. Open Working Environment in Builder -> test all 3 modes (Add Component / Assisted Setup / Write Code)
+    // 2. Open Working Environment v2 in Builder -> test Build, Templates, and YAML tabs
     fireEvent.click(screen.getByRole("button", { name: /Working Environment/ }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
 
-    // Add Component mode: apply Dual-Line 2x2 Palletizing template & add a box product
-    fireEvent.click(
-      screen.getByRole("button", { name: "Apply environment template Dual-Line 2×2 Heavy Palletizing Cell" }),
-    );
-    expect(screen.getAllByText("Infeed Sorting Belt").length).toBeGreaterThanOrEqual(1);
+    // Build mode: add a semantic place zone & box product & cylinder obstacle
+    fireEvent.click(screen.getByRole("button", { name: "Add place zone" }));
     fireEvent.click(screen.getByRole("button", { name: "Add box product" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add cylinder obstacle" }));
 
-    // Assisted Setup mode
-    fireEvent.click(screen.getByRole("tab", { name: "Assisted Setup" }));
-    expect(screen.getByText("High-Speed Conveyor Sorting Cell")).toBeInTheDocument();
+    // Templates mode: apply AMR Navigation Arena, then switch back to Industrial Pick & Sort Cell
+    fireEvent.click(screen.getByRole("tab", { name: "Templates" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Apply environment template AMR Navigation Arena" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Apply environment template Industrial Pick & Sort Cell" }),
+    );
 
-    // Write Code mode: edit environment/environment.yaml & apply
-    fireEvent.click(screen.getByRole("tab", { name: "Write Code" }));
+    // YAML mode: inspect v2 environment/environment.yaml & apply
+    fireEvent.click(screen.getByRole("tab", { name: /YAML v2/ }));
     const envYamlEditor = screen.getByLabelText("Working environment YAML editor") as HTMLTextAreaElement;
     expect(envYamlEditor.value).toContain("kind: hiyelx.working_environment");
-    fireEvent.click(screen.getByRole("button", { name: "Apply Environment YAML" }));
+    expect(envYamlEditor.value).toContain("zones:");
+    fireEvent.click(screen.getByRole("button", { name: "Apply environment.yaml" }));
 
-    // 3. Verify environment/environment.yaml in Code Repository Tree
+    // 3. Verify robot.yaml design_ref and environment/environment.yaml in Code Repository Tree
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
+    expect((screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement).value).toContain(
+      "design_ref: community/hiyelx/discobolus-a6@1.0.0",
+    );
     fireEvent.click(screen.getByRole("button", { name: /environment\.yaml/ }));
     expect(screen.getByLabelText("Machine configuration code preview")).toHaveTextContent(
       "kind: hiyelx.working_environment",
     );
 
-    // 4. Save -> open Motion -> verify HIYELX Robotics twin branding (no ABB leak!), Sample Motion Routes & Environment tab
+    // 4. Save -> open Motion -> verify Active Machine binding (no redundant dropdown) & Smart Routines
     fireEvent.click(screen.getByRole("button", { name: "Save robot.yaml" }));
     fireEvent.click(screen.getByRole("button", { name: "Motion" }));
     const motionLab = screen.getByLabelText("Kinematics and Motion Laboratory");
-    expect(motionLab).toHaveTextContent(/HIYELX Robotics · .*6-DOF Active YAML/);
-    const modelSelect = screen.getByLabelText("Select kinematic model") as HTMLSelectElement;
-    expect(modelSelect.selectedOptions[0]?.textContent).toContain("HIYELX Robotics");
-    expect(modelSelect.selectedOptions[0]?.textContent).not.toMatch(/ABB|IRB120/i);
+    expect(screen.queryByLabelText("Select kinematic model")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Active robot machine")).toHaveTextContent(/6-DOF/);
+    expect(motionLab.textContent).not.toMatch(/ABB|IRB120/i);
 
-    // Trigger 2x2 Palletizing template from Templates menu -> plans 50 Hz trajectory immediately
-    fireEvent.click(screen.getByRole("button", { name: "Motion templates" }));
-    fireEvent.click(screen.getByRole("button", { name: /2×2 Palletizing/ }));
-    expect(motionLab).toHaveTextContent(/50 Hz Trajectory Ready/);
-    expect(motionLab).toHaveTextContent(/6 steps/);
+    // Trigger Multi-Zone Sort routine from archetype-aware Routines menu -> plans 50 Hz trajectory immediately
+    fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
+    fireEvent.click(screen.getByRole("button", { name: /Multi-Zone Sort/i }));
+    expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
     // Jump from Motion's Working Cell summary directly into Builder -> Working Environment Studio
     expect(screen.getByLabelText("Motion working cell summary")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Edit Cell in Builder/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Builder Cell/ }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
   });
 
   it("supports professional Builder Flowchart zoom & direct edge deletion, structured Drawer Joint/Link controls, and full Automation Services/Triggers/Jobs CRUD", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
     fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
 
     // 1. Flowchart Zoom controls + Direct Canvas Edge Deletion
@@ -665,12 +663,12 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       screen.queryByRole("button", { name: "Delete folder End Effectors" }),
     ).not.toBeInTheDocument();
 
-    // 2c. Apple-style top-left Close button on Add Component modal
-    fireEvent.click(screen.getByRole("button", { name: "Add Component" }));
-    expect(screen.getByRole("dialog", { name: "Component Catalog Modal" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close Component Catalog" }));
+    // 2c. Apple-style top-left Close button on unified HIYELX Registry modal
+    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/ }));
+    expect(screen.getByRole("dialog", { name: "HIYELX Registry Modal" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close HIYELX Registry" }));
     expect(
-      screen.queryByRole("dialog", { name: "Component Catalog Modal" }),
+      screen.queryByRole("dialog", { name: "HIYELX Registry Modal" }),
     ).not.toBeInTheDocument();
 
     // 3. Automation Full CRUD: Services (Create Custom -> Edit -> Delete)
@@ -775,7 +773,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
   it("renders a consistent 4-section Configuration drawer order (Parameters -> JSON -> Connections -> Tree Folder) with 2-way sync for both joints and sensors", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
     fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
 
     // 1. Inspect a joint component (joint_2)
@@ -841,7 +839,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
   it("operates the simplified 3-group Code IDE workspace with Find, Revert, live Diff counters, Status Bar, and Edit Scene jump", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Apex 6-DOF Assembly Cell #04" }));
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
 
     // 1. Verify clean 3-group sidebar (Source · Editable, Generated · Read-Only, Review)

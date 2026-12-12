@@ -41,9 +41,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { StudioApiClient } from "@hiyelx/api-client";
+import type { LibraryDesignDetail, StudioApiClient } from "@hiyelx/api-client";
 import {
   type BackendMode,
+  type ComponentFrame,
   type ConfigValidationDiagnostic,
   type PhysicsEngine,
   type RobotConfig,
@@ -73,6 +74,8 @@ import {
   type Workspace,
 } from "@hiyelx/workspace-engine";
 import {
+  findEnvironmentTemplate,
+  getSceneZones,
   serializeEnvironmentYaml,
   type SharedSimulationScene,
 } from "../simulation/sceneTypes.ts";
@@ -84,6 +87,7 @@ import {
 } from "./CodeWorkspacePanel.tsx";
 import { ComponentCatalogModal, type AddComponentModalPayload, type CatalogModalTab } from "./ComponentCatalogModal.tsx";
 import { ComponentConnectionsPanel } from "./ComponentConnectionsPanel.tsx";
+import { ComponentFramePanel } from "./ComponentFramePanel.tsx";
 import { ComponentParametersPanel } from "./ComponentParametersPanel.tsx";
 import {
   ConnectionNodeInspector,
@@ -93,11 +97,11 @@ import {
   ConnectionTopologyCanvas,
   type ConnectionNodeSelection,
 } from "./ConnectionTopologyCanvas.tsx";
+import { PythonConnectPanel } from "./PythonConnectPanel.tsx";
 import {
   resolveHiyelxSimEngine,
   type ForgeKernelStatus,
 } from "./simulationEngines.ts";
-import { DesignLibraryPanel } from "./DesignLibraryPanel.tsx";
 import { WorkingEnvironmentPanel } from "./WorkingEnvironmentPanel.tsx";
 
 export type MachineConfigMode = "connection" | "builder" | "code";
@@ -106,7 +110,6 @@ type ComponentDrawerTab = "json" | "docs";
 type BuilderInspectorPanel =
   | { readonly kind: "component"; readonly componentId: string }
   | { readonly kind: "environment" }
-  | { readonly kind: "designs" }
   | { readonly kind: "services" }
   | { readonly kind: "triggers" }
   | { readonly kind: "jobs" };
@@ -116,6 +119,11 @@ interface FlowchartPositionedNode {
   readonly model: string;
   readonly category: string;
   readonly dependsOn: readonly string[];
+  readonly bindTo?: {
+    readonly joint?: string | null;
+    readonly mount?: string | null;
+  };
+  readonly frame?: ComponentFrame | null;
   readonly settings: Readonly<Record<string, unknown>>;
   readonly folderName: string | null;
   readonly level: number;
@@ -185,6 +193,8 @@ function computeComponentFlowchartLayout(
         model: comp.model,
         category: comp.category,
         dependsOn: comp.depends_on,
+        ...(comp.bind_to ? { bindTo: comp.bind_to } : {}),
+        ...(comp.frame ? { frame: comp.frame } : {}),
         settings: comp.settings,
         folderName: fId ? (folderById.get(fId) ?? null) : null,
         level: lvl,
@@ -225,6 +235,8 @@ export function MachineConfigurationStudio({
   environmentScene,
   onChangeEnvironmentScene,
   favoriteTemplateIds = [],
+  customDesigns = [],
+  onRegisterDesign,
   onToggleFavoriteTemplate,
   onApplyRobotTemplate,
   diagnostics,
@@ -233,6 +245,7 @@ export function MachineConfigurationStudio({
   connectedOrigin,
   connectionError,
   apiClient = null,
+  localApiKeyHint = null,
   forgeKernelStatus = null,
   canUndo,
   canRedo,
@@ -244,6 +257,7 @@ export function MachineConfigurationStudio({
   onUpdateRobotMetadata,
   onAddComponentFromModal,
   onUpdateComponentSettings,
+  onUpdateComponentFrame,
   onToggleComponentDependency,
   onRemoveComponent,
   onConnectEdge,
@@ -268,7 +282,13 @@ export function MachineConfigurationStudio({
   onRemovePart,
 }: {
   readonly initialMode?: MachineConfigMode;
-  readonly initialBuilderPanel?: "environment" | null;
+  readonly initialBuilderPanel?:
+    | "connection"
+    | "environment"
+    | "designs"
+    | "components"
+    | { readonly kind: "component"; readonly componentId: string }
+    | null;
   readonly onClearInitialBuilderPanel?: () => void;
   readonly workspace: Workspace;
   readonly location: LocationNode | null;
@@ -285,6 +305,8 @@ export function MachineConfigurationStudio({
   readonly environmentScene: SharedSimulationScene;
   readonly onChangeEnvironmentScene: (next: SharedSimulationScene) => void;
   readonly favoriteTemplateIds?: readonly string[];
+  readonly customDesigns?: readonly LibraryDesignDetail[];
+  readonly onRegisterDesign?: (design: LibraryDesignDetail) => void;
   readonly onToggleFavoriteTemplate?: (templateId: string) => void;
   readonly onApplyRobotTemplate?: (template: RobotTemplateSpec) => void;
   readonly diagnostics: readonly ConfigValidationDiagnostic[];
@@ -293,6 +315,7 @@ export function MachineConfigurationStudio({
   readonly connectedOrigin: string | null;
   readonly connectionError: string | null;
   readonly apiClient?: StudioApiClient | null;
+  readonly localApiKeyHint?: string | null;
   readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -312,6 +335,10 @@ export function MachineConfigurationStudio({
   readonly onUpdateComponentSettings: (
     componentId: string,
     settings: Record<string, unknown>,
+  ) => void;
+  readonly onUpdateComponentFrame?: (
+    componentId: string,
+    nextFrame: ComponentFrame,
   ) => void;
   readonly onToggleComponentDependency: (componentId: string, dependencyId: string) => void;
   readonly onRemoveComponent: (componentId: string) => void;
@@ -369,10 +396,16 @@ export function MachineConfigurationStudio({
   readonly onOpenSimulation?: () => void;
 }) {
   const [activeMode, setActiveMode] = useState<MachineConfigMode>(
-    initialBuilderPanel === "environment" ? "builder" : initialMode,
+    initialBuilderPanel === "connection"
+      ? "connection"
+      : initialBuilderPanel === "environment" || initialBuilderPanel === "designs"
+        ? "builder"
+        : initialMode,
   );
-  const [catalogOpen, setCatalogOpen] = useState(false);
-  const [catalogInitialTab, setCatalogInitialTab] = useState<CatalogModalTab>("components");
+  const [catalogOpen, setCatalogOpen] = useState(initialBuilderPanel === "designs");
+  const [catalogInitialTab, setCatalogInitialTab] = useState<CatalogModalTab>(
+    initialBuilderPanel === "designs" ? "designs" : "components",
+  );
   const [catalogDefaultFolderId, setCatalogDefaultFolderId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -386,9 +419,33 @@ export function MachineConfigurationStudio({
   }, [initialMode]);
 
   useEffect(() => {
-    if (initialBuilderPanel === "environment") {
+    if (initialBuilderPanel === "connection") {
+      setActiveMode("connection");
+      onClearInitialBuilderPanel?.();
+    } else if (initialBuilderPanel === "environment") {
       setActiveMode("builder");
       setInspector({ kind: "environment" });
+      onClearInitialBuilderPanel?.();
+    } else if (initialBuilderPanel === "designs") {
+      setActiveMode("builder");
+      setCatalogDefaultFolderId(null);
+      setCatalogInitialTab("designs");
+      setCatalogOpen(true);
+      onClearInitialBuilderPanel?.();
+    } else if (initialBuilderPanel === "components") {
+      setActiveMode("builder");
+      setCatalogDefaultFolderId(null);
+      setCatalogInitialTab("components");
+      setCatalogOpen(true);
+      onClearInitialBuilderPanel?.();
+    } else if (
+      initialBuilderPanel &&
+      typeof initialBuilderPanel === "object" &&
+      initialBuilderPanel.kind === "component"
+    ) {
+      setActiveMode("builder");
+      setInspector({ kind: "component", componentId: initialBuilderPanel.componentId });
+      setComponentDrawerTab("json");
       onClearInitialBuilderPanel?.();
     }
   }, [initialBuilderPanel, onClearInitialBuilderPanel]);
@@ -900,35 +957,20 @@ export function MachineConfigurationStudio({
             aria-label="Robot Builder Component Tree"
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            {/* Clean Primary Action Row: + Add Component & Templates */}
+            {/* Single Unified Primary Action: Open HIYELX Registry (HAL Components + Robot Designs / URDF) */}
             <div className="border-b border-slate-100 p-3">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCatalogDefaultFolderId(null);
-                    setCatalogInitialTab("components");
-                    setCatalogOpen(true);
-                  }}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-blue-700"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Add Component
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCatalogDefaultFolderId(null);
-                    setCatalogInitialTab("templates");
-                    setCatalogOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[11px] font-semibold text-slate-700 transition hover:border-blue-300 hover:text-blue-700"
-                  title="Browse Robot Templates & Favorites"
-                >
-                  <Star className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-                  Templates
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCatalogDefaultFolderId(null);
+                  setCatalogInitialTab("components");
+                  setCatalogOpen(true);
+                }}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-[11.5px] font-semibold text-white shadow-2xs transition hover:bg-blue-700"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                Add Component / Registry
+              </button>
             </div>
 
             {/* Machine-Rooted Tree Hierarchy (VS Code-style inline folders & Drag-and-Drop!) */}
@@ -1382,7 +1424,7 @@ export function MachineConfigurationStudio({
                       )}
                     </div>
 
-                    {/* Branch 2: Working Environment (External Cell: Conveyors, Products, Obstacles) */}
+                    {/* Branch 2: Working Environment v2 (Zones, Workpieces, Obstacles, Conveyors) */}
                     <div>
                       <button
                         type="button"
@@ -1398,30 +1440,33 @@ export function MachineConfigurationStudio({
                           Working Environment
                         </span>
                         <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-600">
-                          {environmentScene.conveyors.length}c · {environmentScene.workpieces.length}p
+                          {getSceneZones(environmentScene).length}z ·{" "}
+                          {environmentScene.workpieces.length}p ·{" "}
+                          {environmentScene.obstacles.length}o
                         </span>
                       </button>
                     </div>
 
-                    {/* Branch 2b: Single-Source Robot Design Library (Local / Workspace / Community) */}
+                    {/* Active Robot Design Pill -> Opens Unified HIYELX Registry (Robot Designs tab) */}
                     <div>
                       <button
                         type="button"
-                        onClick={() => setInspector({ kind: "designs" })}
-                        className={`flex w-full items-center justify-between rounded-xl border px-2.5 py-2 text-left transition ${
-                          inspector?.kind === "designs"
-                            ? "border-indigo-300 bg-indigo-50 font-semibold text-indigo-800"
-                            : "border-slate-200/80 bg-slate-50/70 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/40"
-                        }`}
+                        onClick={() => {
+                          setCatalogDefaultFolderId(null);
+                          setCatalogInitialTab("designs");
+                          setCatalogOpen(true);
+                        }}
+                        className="flex w-full items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-left text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/40"
+                        title="Switch Robot Design, import URDF/ZIP, or calibrate joints in HIYELX Registry"
                       >
                         <span className="inline-flex items-center gap-2 text-[11px] font-semibold">
-                          <Link2 className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                          Robot Design Library
+                          <Link2 className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                          Robot Design
                         </span>
-                        <span className="max-w-[92px] truncate rounded bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-600">
+                        <span className="max-w-[104px] truncate rounded bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-600">
                           {robotConfig?.robot.design_ref
                             ? robotConfig.robot.design_ref.split("/").pop()
-                            : "URDF"}
+                            : "Unbound"}
                         </span>
                       </button>
                     </div>
@@ -1657,6 +1702,16 @@ export function MachineConfigurationStudio({
                   </span>
                 </div>
               </div>
+
+              {/* Guided Python Environment + Machine Address + Local API Key + Live Machine Ping */}
+              <PythonConnectPanel
+                machine={machine}
+                robotConfig={robotConfig}
+                connectedOrigin={connectedOrigin}
+                apiClient={apiClient}
+                localApiKeyHint={localApiKeyHint}
+                onStatusMessage={setStatusBanner}
+              />
             </div>
           </div>
         )}
@@ -1841,10 +1896,22 @@ export function MachineConfigurationStudio({
                       Build {machine.name} from scratch
                     </h3>
                     <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                      Add verified HIYELX Official, Simulation, or Community components from the
-                      registry, or start from a Robot Template.
+                      Open the unified HIYELX Registry to pick a verified Robot Design, import a
+                      custom URDF/ZIP, or add individual HAL components.
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCatalogDefaultFolderId(null);
+                          setCatalogInitialTab("designs");
+                          setCatalogOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700"
+                      >
+                        <Star className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                        Browse Robot Designs
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1852,22 +1919,10 @@ export function MachineConfigurationStudio({
                           setCatalogInitialTab("components");
                           setCatalogOpen(true);
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700"
-                      >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        Add Component
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCatalogDefaultFolderId(null);
-                          setCatalogInitialTab("templates");
-                          setCatalogOpen(true);
-                        }}
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
                       >
-                        <Star className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-                        Browse Templates
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        Add HAL Component
                       </button>
                     </div>
                   </div>
@@ -2227,10 +2282,40 @@ export function MachineConfigurationStudio({
                                     {settingsPreview}
                                   </p>
                                 )}
-                                <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                                <div className="flex flex-wrap items-center justify-between gap-1 text-[9.5px]">
                                   <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600 uppercase">
                                     {node.category}
                                   </span>
+                                  {node.frame && (
+                                    <span
+                                      title={`Frame parent: ${node.frame.parent} (${node.frame.translation.x}, ${node.frame.translation.y}, ${node.frame.translation.z} mm)`}
+                                      className={`truncate rounded px-1.5 py-0.5 font-mono ${
+                                        node.frame.parent !== "world"
+                                          ? "bg-indigo-100 font-semibold text-indigo-800"
+                                          : "bg-slate-100 text-slate-600"
+                                      }`}
+                                    >
+                                      {node.frame.parent === "world"
+                                        ? "frame:world"
+                                        : `→ ${node.frame.parent}${node.frame.translation.z !== 0 ? ` z:${node.frame.translation.z}mm` : ""}`}
+                                    </span>
+                                  )}
+                                  {node.bindTo?.mount && (
+                                    <span
+                                      title={`Mounted on URDF port ${node.bindTo.mount}`}
+                                      className="truncate rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-emerald-700"
+                                    >
+                                      mount:{node.bindTo.mount}
+                                    </span>
+                                  )}
+                                  {!node.bindTo?.mount && node.bindTo?.joint && (
+                                    <span
+                                      title={`Bound to URDF joint ${node.bindTo.joint}`}
+                                      className="truncate rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-indigo-700"
+                                    >
+                                      joint:{node.bindTo.joint}
+                                    </span>
+                                  )}
                                   {node.folderName && (
                                     <span className="truncate rounded bg-amber-50 px-1.5 py-0.5 text-amber-700">
                                       {node.folderName}
@@ -2304,13 +2389,23 @@ export function MachineConfigurationStudio({
                             />
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h3 className="truncate font-mono text-sm font-bold text-slate-950">
                                 {selectedComponent.id}
                               </h3>
                               <span className="rounded-md bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
                                 {selectedComponent.model}
                               </span>
+                              {selectedComponent.bind_to?.mount && (
+                                <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
+                                  mount:{selectedComponent.bind_to.mount}
+                                </span>
+                              )}
+                              {selectedComponent.bind_to?.joint && (
+                                <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
+                                  joint:{selectedComponent.bind_to.joint}
+                                </span>
+                              )}
                             </div>
                             <p className="mt-0.5 truncate text-[11px] text-slate-500">
                               {selectedComponentProfile
@@ -2505,7 +2600,19 @@ export function MachineConfigurationStudio({
                             </div>
                           </div>
 
-                          {/* 03 · CONNECTIONS & LINKS */}
+                          {/* 03 · FRAME & COLLISION GEOMETRY (FORM / JSON — DRIVES 3D SCENE & PLANNER) */}
+                          <ComponentFramePanel
+                            component={selectedComponent}
+                            allComponents={components}
+                            onUpdateFrame={(nextFrame) => {
+                              onUpdateComponentFrame?.(selectedComponent.id, nextFrame);
+                              setStatusBanner(
+                                `Updated Frame for "${selectedComponent.id}" → parent: ${nextFrame.parent} (${nextFrame.translation.x}, ${nextFrame.translation.y}, ${nextFrame.translation.z} mm).`,
+                              );
+                            }}
+                          />
+
+                          {/* 04 · CONNECTIONS & LINKS */}
                           <ComponentConnectionsPanel
                             component={selectedComponent}
                             allComponents={components}
@@ -2770,21 +2877,6 @@ export function MachineConfigurationStudio({
                         />
                       )}
 
-                      {inspector.kind === "designs" && (
-                        <DesignLibraryPanel
-                          workspace={workspace}
-                          apiClient={apiClient}
-                          activeDesignRef={robotConfig?.robot.design_ref ?? null}
-                          currentRobotConfig={robotConfig}
-                          onApplyBoundRobotYaml={(nextYaml, designRef) => {
-                            onYamlChange(nextYaml);
-                            setStatusBanner(`Bound Robot Design ${designRef} into robot.yaml.`);
-                          }}
-                          onClose={() => setInspector(null)}
-                          onStatusMessage={setStatusBanner}
-                        />
-                      )}
-
                       {(inspector.kind === "services" ||
                         inspector.kind === "triggers" ||
                         inspector.kind === "jobs") && (
@@ -2852,7 +2944,7 @@ export function MachineConfigurationStudio({
         )}
       </div>
 
-      {/* Modern Component Catalog, Robot Templates & Publisher Profile Modal */}
+      {/* Unified HIYELX Registry Modal (HAL Components + Verified Robot Designs + URDF Import & Calibration) */}
       <ComponentCatalogModal
         open={catalogOpen}
         initialTab={catalogInitialTab}
@@ -2860,15 +2952,35 @@ export function MachineConfigurationStudio({
         folders={folders}
         defaultFolderId={catalogDefaultFolderId}
         favoriteTemplateIds={favoriteTemplateIds}
+        workspace={workspace}
+        apiClient={apiClient}
+        activeDesignRef={robotConfig?.robot.design_ref ?? null}
+        currentRobotConfig={robotConfig}
+        customDesigns={customDesigns}
+        {...(onRegisterDesign ? { onRegisterDesign } : {})}
         {...(onToggleFavoriteTemplate ? { onToggleFavoriteTemplate } : {})}
-        onApplyRobotTemplate={(template) => {
+        onApplyRobotTemplate={(template, options) => {
           onApplyRobotTemplate?.(template);
+          if (options?.applyRecommendedEnvironment) {
+            const envTpl = findEnvironmentTemplate(template.recommendedEnvTemplateId);
+            if (envTpl) {
+              onChangeEnvironmentScene(envTpl.buildScene());
+            }
+          }
           setActiveMode("builder");
           setInspector(null);
           setStatusBanner(
-            `Applied template "${template.name}" (${template.id}) — Simulation runs as ${template.simDisplayName}.`,
+            `Applied "${template.name}" (${template.designRef ?? template.id}) — Simulation runs as ${template.simDisplayName}.`,
           );
         }}
+        onApplyBoundRobotYaml={(nextYaml, designRef, design) => {
+          if (design) onRegisterDesign?.(design);
+          onYamlChange(nextYaml);
+          setActiveMode("builder");
+          setInspector(null);
+          setStatusBanner(`Bound Robot Design ${designRef} into robot.yaml.`);
+        }}
+        onStatusMessage={setStatusBanner}
         onClose={() => setCatalogOpen(false)}
         onAddComponent={(payload) => {
           onAddComponentFromModal(payload);

@@ -87,6 +87,8 @@ class LoadedRobotDesign:
             "visibility": self.manifest.visibility,
             "owner_workspace_id": self.manifest.owner_workspace_id,
             "author": self.manifest.author,
+            "publisher": self.manifest.publisher_slug,
+            "tags": list(self.manifest.tags),
             "license": self.manifest.license,
             "sha256": self.sha256_digest,
             "root_link": self.tree.root_link,

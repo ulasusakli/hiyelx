@@ -96,7 +96,7 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
     language: "Python",
     editable: false,
     description:
-      "Local-first async Python script driving RuntimeManager & HiyelxMotionService offline.",
+      "Read-only local-first Python SDK snippet (from hiyelx import Machine) ready for VS Code, Cursor, or terminal.",
   },
   diff: {
     id: "diff",

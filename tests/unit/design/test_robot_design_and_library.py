@@ -20,12 +20,16 @@ from hiyelx.config.v2 import (
 from hiyelx.design import (
     DesignPackageError,
     UrdfTree,
+    generate_bound_robot_config,
     import_urdf_design,
     load_robot_design,
+    seed_verified_hiyelx_designs,
     validate_bindings_against_design,
     validate_robot_design,
+    verify_robot_design_binding,
     write_so101_reference_design,
 )
+from hiyelx.kinematics import MultiLimbKinematics
 from hiyelx.kinematics.types import URDFParseError
 from hiyelx.library import (
     CompositeLibrary,
@@ -253,7 +257,7 @@ def test_scoped_library_visibility_isolation_fork_and_static_registry(tmp_path: 
         run_forge_smoke=is_mujoco_available(),
         registry_entry_out=reg_entry_path,
     )
-    assert comm_design.manifest.qualified_ref == "community/so101-arm@1.0.0"
+    assert comm_design.manifest.qualified_ref == "community/hiyelx/so101-arm@1.0.0"
     assert reg_entry_path.is_file()
     assert comm_entry["verified"] is True
 
@@ -261,13 +265,13 @@ def test_scoped_library_visibility_isolation_fork_and_static_registry(tmp_path: 
     ctx_acme_lab = LibraryAccessContext(workspace_id="ws-acme", location_ids=("team-lab",))
     acme_refs = {e.ref for e in local_lib.list_entries(ctx_acme_lab)}
     assert "workspace/ws-acme/so101-arm@1.0.0" in acme_refs
-    assert "community/so101-arm@1.0.0" in acme_refs
+    assert "community/hiyelx/so101-arm@1.0.0" in acme_refs
 
     # Isolation check 2: ws-acme in another team ('team-prod') CANNOT see team-lab private design
     ctx_acme_prod = LibraryAccessContext(workspace_id="ws-acme", location_ids=("team-prod",))
     prod_refs = {e.ref for e in local_lib.list_entries(ctx_acme_prod)}
     assert "workspace/ws-acme/so101-arm@1.0.0" not in prod_refs
-    assert "community/so101-arm@1.0.0" in prod_refs
+    assert "community/hiyelx/so101-arm@1.0.0" in prod_refs
 
     # Isolation check 3: rival workspace ws-other gets LibraryAccessDeniedError on direct resolve
     ctx_other = LibraryAccessContext(workspace_id="ws-other", location_ids=("team-lab",))
@@ -276,16 +280,22 @@ def test_scoped_library_visibility_isolation_fork_and_static_registry(tmp_path: 
     with pytest.raises(LibraryAccessDeniedError):
         local_lib.resolve_design("workspace/ws-acme/so101-arm@1.0.0", ctx_other)
 
-    # Fork community design into ws-other private workspace
+    # Legacy 2-segment community/<id>@<version> resolves cleanly for backwards compatibility
+    legacy_resolved = local_lib.resolve_design("community/so101-arm@1.0.0", ctx_other)
+    assert legacy_resolved is not None
+    assert legacy_resolved.manifest.qualified_ref == "community/hiyelx/so101-arm@1.0.0"
+
+    # Fork community design into ws-other private workspace (author transitions cleanly to ws-other)
     forked = local_lib.fork_design(
-        "community/so101-arm@1.0.0",
+        "community/hiyelx/so101-arm@1.0.0",
         ctx_other,
         target_visibility="workspace",
         target_workspace_id="ws-other",
         new_id="so101-custom",
     )
     assert forked.manifest.qualified_ref == "workspace/ws-other/so101-custom@1.0.0"
-    assert forked.manifest.forked_from == "community/so101-arm@1.0.0"
+    assert forked.manifest.forked_from == "community/hiyelx/so101-arm@1.0.0"
+    assert forked.manifest.author == "ws-other"
 
     # StaticRegistryProvider + CompositeLibrary merge cleanly
     index_file = tmp_path / "index.json"
@@ -380,7 +390,7 @@ def test_cli_design_workflow_end_to_end(
         == 0
     )
     pub_comm = json.loads(capsys.readouterr().out)
-    assert pub_comm["ref"] == "community/so101-arm@1.0.0"
+    assert pub_comm["ref"] == "community/hiyelx/so101-arm@1.0.0"
     assert reg_out.is_file()
 
     # 4. list with isolation
@@ -412,3 +422,78 @@ def test_cli_design_workflow_end_to_end(
     assert imp_doc["visual_mesh_count"] == 1
     assert imp_doc["collision_override_count"] == 1
     assert load_robot_design(imp_out).manifest.id == "bimanual_cell"
+
+
+def test_all_five_verified_hiyelx_community_designs_validate_bind_and_clear(
+    tmp_path: Path,
+) -> None:
+    lib_root = tmp_path / "library"
+    seeded = seed_verified_hiyelx_designs(lib_root, overwrite=False)
+    assert len(seeded) == 5
+
+    by_ref = {d.manifest.qualified_ref: d for d in seeded}
+    expected_joints = {
+        "community/hiyelx/discobolus-a6@1.0.0": 6,
+        "community/hiyelx/kouros-s5@1.0.0": 6,
+        "community/hiyelx/laocoon-b8@1.0.0": 8,
+        "community/hiyelx/nike-r2@1.0.0": 2,
+        "community/hiyelx/apollo-g2@1.0.0": 2,
+    }
+    assert set(by_ref.keys()) == set(expected_joints.keys())
+
+    for ref, expected_dof in expected_joints.items():
+        design = by_ref[ref]
+        assert design.manifest.visibility == "community"
+        assert design.manifest.publisher_slug == "hiyelx"
+        assert len(design.tree.actuated_joints) == expected_dof
+
+        report = validate_robot_design(
+            design.root_dir,
+            run_forge_smoke=is_mujoco_available(),
+        )
+        assert report.valid is True, f"{ref} validation failed: {report.errors}"
+        assert report.errors == ()
+        if is_mujoco_available():
+            assert report.forge_smoke_passed is True, f"{ref} Forge smoke failed"
+
+        cfg = generate_bound_robot_config(design)
+        bind_report = verify_robot_design_binding(cfg, design)
+        assert bind_report.valid is True, f"{ref} binding failed: {bind_report.errors}"
+        assert bind_report.unbound_actuated_joints == ()
+        assert len(bind_report.bound_joints) == expected_dof
+
+        ml = MultiLimbKinematics.from_design(design)
+        clear = ml.compute_cross_branch_clearance(ml.default_joint_positions())
+        assert clear.colliding is False, f"{ref} collided at rest: {clear}"
+        assert clear.min_clearance_m > 0.03
+
+    # Verify floating base on Nike R2 Rover and 2-axis gimbal group role on Apollo G2
+    assert by_ref["community/hiyelx/nike-r2@1.0.0"].manifest.floating_base is True
+    assert (
+        by_ref["community/hiyelx/apollo-g2@1.0.0"].manifest.kinematic_groups["gimbal"].role
+        == "gimbal"
+    )
+
+    # Verify cross-arm self-collision triggers directly on the redesigned 2x4-DOF Laocoon B8
+    bimanual = by_ref["community/hiyelx/laocoon-b8@1.0.0"]
+    ml_bi = MultiLimbKinematics.from_design(bimanual, min_self_collision_clearance_m=0.02)
+    hit = ml_bi.compute_cross_branch_clearance(
+        {
+            "left_shoulder_yaw": -1.25,
+            "left_shoulder_pitch": 1.25,
+            "left_elbow_pitch": 0.35,
+            "left_wrist_pitch": 0.15,
+            "right_shoulder_yaw": 1.25,
+            "right_shoulder_pitch": 1.25,
+            "right_elbow_pitch": 0.35,
+            "right_wrist_pitch": 0.15,
+        }
+    )
+    assert hit.colliding is True
+    assert hit.closest_pair is not None
+    assert any(link.startswith("left_") for link in hit.closest_pair)
+    assert any(link.startswith("right_") for link in hit.closest_pair)
+
+    # Idempotent re-seed without overwrite keeps all 5 packages intact
+    reseeded = seed_verified_hiyelx_designs(lib_root, overwrite=False)
+    assert {d.manifest.qualified_ref for d in reseeded} == set(expected_joints.keys())

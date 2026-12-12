@@ -7,13 +7,16 @@ from typing import TYPE_CHECKING
 from hiyelx.core.capabilities import ComponentCapability
 from hiyelx.core.types import ComponentCategory
 from hiyelx.presets.sim.actuators import (
+    ARM_MODELS,
     SERVO_PROFILES,
+    SimArm,
     SimBLDC,
     SimGripper,
     SimPresetError,
     SimPresetLimitError,
     SimServo,
     SimServoProfile,
+    create_sim_arm,
     create_sim_bldc,
     create_sim_gripper,
     create_sim_servo,
@@ -56,6 +59,17 @@ def register_sim_presets(registry: ComponentRegistry) -> None:
         create_sim_bldc,
     )
     registry.register(
+        "sim.arm",
+        ComponentCategory.ACTUATOR,
+        (
+            ComponentCapability.CAN_SET_POSITION,
+            ComponentCapability.CAN_SET_VELOCITY,
+            ComponentCapability.HAS_ANGULAR_POSITION,
+            ComponentCapability.HAS_ANGULAR_VELOCITY,
+        ),
+        create_sim_arm,
+    )
+    registry.register(
         "sim.gripper",
         ComponentCategory.ACTUATOR,
         (
@@ -93,7 +107,9 @@ def register_sim_presets(registry: ComponentRegistry) -> None:
 
 
 __all__ = [
+    "ARM_MODELS",
     "SERVO_PROFILES",
+    "SimArm",
     "SimBLDC",
     "SimEncoder",
     "SimGripper",
@@ -103,6 +119,7 @@ __all__ = [
     "SimRangeSensor",
     "SimServo",
     "SimServoProfile",
+    "create_sim_arm",
     "create_sim_bldc",
     "create_sim_encoder",
     "create_sim_gripper",

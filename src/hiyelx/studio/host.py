@@ -48,6 +48,7 @@ from hiyelx.studio.application import (
     list_history_runs,
     list_sessions,
 )
+from hiyelx.studio.machine_bridge import LiveMachineControlStore, MachineBridgeError
 from hiyelx.studio.replay import ReplayRunSummary, ReplayTimeline
 from hiyelx.studio.telemetry import (
     DEFAULT_TELEMETRY_BUFFER_LIMIT,
@@ -274,6 +275,7 @@ class StudioHost:
         self._port: int | None = None
         self._capability: str | None = None
         self._forge_sessions = ForgeSessionManager(library_root=self._library_root)
+        self._machine_control = LiveMachineControlStore()
 
     @property
     def address(self) -> tuple[str, int]:
@@ -499,6 +501,16 @@ class StudioHost:
                 return _error_response("request_rejected")
             return self._policy_shield_rpc_response(request.body)
 
+        if request.target == "/api/v1/machine/command":
+            if request.method != "POST":
+                return _error_response(
+                    "method_not_allowed",
+                    extra_headers=(("Allow", "POST"),),
+                )
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            return self._machine_command_rpc_response(request.body)
+
         if request.target == "/api/v1/library/designs":
             if request.method == "POST":
                 if not self._valid_capability(request.headers):
@@ -553,6 +565,7 @@ class StudioHost:
             "/api/v1/history/runs",
             "/api/v1/motion/plans",
             "/api/v1/simulation/capabilities",
+            "/api/v1/machine/state",
         }
         prefix = "/api/v1/sessions/"
         suffix = "/preview"
@@ -615,6 +628,10 @@ class StudioHost:
         if request.target == "/api/v1/simulation/capabilities":
             return _json_response(
                 build_simulation_capabilities_document(schema_version=STUDIO_SCHEMA_VERSION)
+            )
+        if request.target == "/api/v1/machine/state":
+            return _json_response(
+                self._machine_control.snapshot(schema_version=STUDIO_SCHEMA_VERSION)
             )
         if motion_plan_id is not None:
             if _MOTION_PLAN_ID_PATTERN.fullmatch(motion_plan_id) is None:
@@ -730,6 +747,28 @@ class StudioHost:
                 schema_version=STUDIO_SCHEMA_VERSION,
             )
         except PolicyBridgeError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
+
+    def _machine_command_rpc_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = self._machine_control.handle_command(
+                cast(Mapping[str, object], decoded),
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except MachineBridgeError as error:
             if error.code in _ERRORS:
                 return _error_response(error.code)
             return _error_response("invalid_request")
@@ -1144,6 +1183,7 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 "/api/v1/motion/plan",
                 "/api/v1/policy/shield",
                 "/api/v1/library/designs",
+                "/api/v1/machine/command",
             }:
                 raise _RequestInvalid
             max_body_bytes = (

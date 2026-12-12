@@ -544,6 +544,8 @@ export const hostMotionPlanResponseSchema = z.object({
   frame_count: z.number().int().optional(),
   sample_rate_hz: z.number().optional(),
   joint_names: z.array(z.string()).optional(),
+  target_frame: z.string().optional(),
+  frame_obstacles_count: z.number().int().nonnegative().optional(),
   diagnostics: z
     .object({
       planner_algorithm: z.string(),
@@ -605,6 +607,7 @@ export type HostMotionPlanResponse = z.infer<typeof hostMotionPlanResponseSchema
 export interface HostMotionPlanRequest {
   readonly robot_yaml?: string;
   readonly template?: string;
+  readonly target_frame?: string;
   readonly profile: "toppra" | "s_curve" | "smooth" | "trapezoidal";
   readonly max_speed: number;
   readonly seed: number;
@@ -701,6 +704,8 @@ export const libraryDesignSummarySchema = z.object({
   visibility: libraryVisibilitySchema,
   owner_workspace_id: z.string().nullable(),
   author: z.string(),
+  publisher: z.string().optional(),
+  tags: z.array(z.string()).optional(),
   license: z.string(),
   sha256: z.string(),
   verified: z.boolean().optional(),
@@ -812,6 +817,85 @@ export type LibraryDesignDetailResponse = z.infer<typeof libraryDesignDetailResp
 export type BindingVerificationReport = z.infer<typeof bindingVerificationReportSchema>;
 export type LibraryScaffoldConfigResponse = z.infer<typeof libraryScaffoldConfigResponseSchema>;
 
+export const liveMachineResourceSchema = z
+  .object({
+    id: z.string().min(1),
+    model: z.string().min(1),
+    category: z.string().min(1),
+    parent: z.string().min(1),
+  })
+  .strict();
+
+export const liveMachineStateSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    machine_id: z.string().min(1),
+    machine_name: z.string().min(1),
+    revision: z.number().int().nonnegative(),
+    command_revision: z.number().int().nonnegative(),
+    resources: z.array(liveMachineResourceSchema),
+    joint_names: z.array(z.string().min(1)),
+    joint_positions_rad: z.record(z.string(), z.number().finite()),
+    joint_positions_deg: z.record(z.string(), z.number().finite()),
+    gripper_apertures_m: z.record(z.string(), z.number().finite()),
+    safe_stopped: z.boolean(),
+    last_command: z.string().nullable(),
+    last_source: z.string().min(1),
+    target_frames: z.array(z.string().min(1)).optional(),
+    updated_at_utc: z.string().min(1),
+  })
+  .strict();
+
+export type LiveMachineResource = z.infer<typeof liveMachineResourceSchema>;
+export type LiveMachineState = z.infer<typeof liveMachineStateSchema>;
+
+export type LiveMachineCommandPayload =
+  | {
+      readonly action: "sync_config";
+      readonly machine_id: string;
+      readonly machine_name?: string;
+      readonly robot_yaml?: string;
+      readonly resources: readonly LiveMachineResource[];
+      readonly joint_names?: readonly string[];
+      readonly joint_positions_rad?: Readonly<Record<string, number>>;
+      readonly gripper_apertures_m?: Readonly<Record<string, number>>;
+    }
+  | {
+      readonly action: "move_joints";
+      readonly component?: string;
+      readonly units?: "deg" | "rad";
+      readonly values: readonly number[] | Readonly<Record<string, number>>;
+      readonly label?: string;
+    }
+  | {
+      readonly action: "move_to_frame";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly frame?: string;
+      readonly roll?: number;
+      readonly pitch?: number;
+      readonly yaw?: number;
+      readonly label?: string;
+    }
+  | {
+      readonly action: "zero";
+      readonly component?: string;
+    }
+  | {
+      readonly action: "set_gripper";
+      readonly component?: string;
+      readonly mode: "open" | "close" | "aperture";
+      readonly aperture_m?: number;
+    }
+  | {
+      readonly action: "safe_stop";
+      readonly reason?: string;
+    }
+  | {
+      readonly action: "clear_safe_stop";
+    };
+
 export interface StudioApiClientOptions {
   readonly origin: string;
   readonly capability: string;
@@ -851,6 +935,14 @@ export class StudioApiClient {
     this.origin = assertLoopbackOrigin(options.origin);
     this.capability = assertCapabilityToken(options.capability);
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  }
+
+  /**
+   * Returns the active in-memory 256-bit Studio Host capability token so local
+   * Python SDK tooling (`api-key.json`) can connect to the same loopback host.
+   */
+  getCapabilityToken(): string {
+    return this.capability;
   }
 
   private async getJson<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
@@ -953,6 +1045,81 @@ export class StudioApiClient {
       simulationCapabilitiesResponseSchema,
       signal,
     );
+  }
+
+  /**
+   * Reads the live local loopback machine state shared with external Python SDK clients.
+   */
+  async fetchMachineState(signal?: AbortSignal): Promise<LiveMachineState> {
+    return this.getJson("/api/v1/machine/state", liveMachineStateSchema, signal);
+  }
+
+  /**
+   * Sends a validated command or config sync envelope to `POST /api/v1/machine/command`.
+   */
+  async sendMachineCommand(
+    payload: LiveMachineCommandPayload,
+    signal?: AbortSignal,
+  ): Promise<LiveMachineState> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/machine/command`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach local Studio Host machine control bridge.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host machine bridge returned non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = liveMachineStateSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host machine state failed strict schema validation.",
+      );
+    }
+    return parsed.data;
   }
 
   async sendForgeCommand(

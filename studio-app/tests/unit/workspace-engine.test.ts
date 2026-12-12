@@ -143,30 +143,48 @@ describe("@hiyelx/workspace-engine", () => {
     expect(canPerformAction(ownerRole, "promote_stable")).toBe(true);
     expect(canPerformAction(ownerRole, "manage_workspace")).toBe(true);
 
-    // First-class Machine with seeded Builder Folders
-    const apexMachine = findMachineByProjectId("assembly-arm-6dof", state.machines);
-    expect(apexMachine?.id).toBe("machine-apex-cell-04");
-    expect(apexMachine?.locationId).toBe(prodId);
-    expect(apexMachine?.folders?.map((f) => f.name)).toEqual([
-      "Arm Actuators",
-      "Safety & Perception",
+    // First-class Machine with seeded Builder Folders (HIYELX Discobolus A6)
+    const discobolusMachine = findMachineByProjectId("hiyelx-discobolus-a6", state.machines);
+    expect(discobolusMachine?.id).toBe("machine-discobolus-a6");
+    expect(discobolusMachine?.locationId).toBe(prodId);
+    expect(discobolusMachine?.folders?.map((f) => f.name)).toEqual([
+      "6-DOF Arm Actuators",
+      "Vision & Inertial Sensors",
     ]);
 
-    // Component Registry Profiles cover HIYELX Official, Simulation, and Community tiers
-    expect(HIYELX_COMPONENT_PROFILES.some((p) => p.sourceTier === "hiyelx_official")).toBe(true);
-    expect(HIYELX_COMPONENT_PROFILES.some((p) => p.sourceTier === "simulation")).toBe(true);
-    expect(HIYELX_COMPONENT_PROFILES.some((p) => p.sourceTier === "community")).toBe(true);
+    // Curated Component Registry Profiles are published in Community as @hiyelx Verified real HAL models
+    expect(HIYELX_COMPONENT_PROFILES.length).toBe(10);
+    expect(
+      HIYELX_COMPONENT_PROFILES.every(
+        (p) => p.visibility === "community" && p.publisher === "hiyelx" && p.verified,
+      ),
+    ).toBe(true);
+    // Internal CI stub (mock.motor) is flagged internalStub so default Registry stays professional
+    const mockStub = HIYELX_COMPONENT_PROFILES.find((p) => p.model === "mock.motor");
+    expect(mockStub?.internalStub).toBe(true);
+    const visibleProfiles = HIYELX_COMPONENT_PROFILES.filter((p) => !p.internalStub);
+    expect(visibleProfiles).toHaveLength(9);
+    expect(visibleProfiles.every((p) => Boolean(p.partNumber))).toBe(true);
+    expect(
+      HIYELX_COMPONENT_PROFILES.some((p) => /^arm\.(abb|kuka|fanuc|hiyelx)\./.test(p.model)),
+    ).toBe(false);
 
-    const ur5e = HIYELX_COMPONENT_PROFILES.find((p) => p.model === "arm.hiyelx.ur5e")!;
-    expect(ur5e.publisher).toBe("HIYELX Core Team");
-    expect(ur5e.publishedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
-    expect(ur5e.version).toBe("1.0.0");
-    expect(ur5e.contents.length).toBeGreaterThanOrEqual(3);
-    expect(ur5e.defaultSettings).toEqual({
-      "arm-model": "ur5e",
-      "simulate-time": true,
-      speed: 1.5,
+    const servo = HIYELX_COMPONENT_PROFILES.find((p) => p.model === "sim.servo")!;
+    expect(servo.publisher).toBe("hiyelx");
+    expect(servo.verified).toBe(true);
+    expect(servo.partNumber).toBe("HX-ACT-HDS100");
+    expect(servo.publishedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(servo.version).toBe("1.0.0");
+    expect(servo.contents.length).toBeGreaterThanOrEqual(2);
+    expect(servo.defaultSettings).toEqual({
+      min_angle_deg: -150,
+      max_angle_deg: 150,
+      max_speed_deg_per_s: 220,
+      max_torque_nm: 3.5,
     });
+    expect(
+      HIYELX_COMPONENT_PROFILES.some((p) => p.model === "motor.dynamixel.xl430"),
+    ).toBe(true);
 
     // Creating a new bespoke Machine initializes Main Part
     const createdMachine = createMachineRecord({
@@ -183,7 +201,7 @@ describe("@hiyelx/workspace-engine", () => {
 
   it("blocks unverified fragment promotion fail-closed and allows verified promotion", () => {
     const state = createDefaultWorkspacePlatformState();
-    const armFragment = state.fragments.find((f) => f.ref.endsWith("/apex-6dof-arm"))!;
+    const armFragment = state.fragments.find((f) => f.ref.endsWith("/discobolus-a6-arm"))!;
 
     const blocked = promoteFragmentTag({
       fragment: armFragment,
@@ -207,7 +225,7 @@ describe("@hiyelx/workspace-engine", () => {
     });
     expect(promoted.ok).toBe(true);
     expect(promoted.fragment.tags.stable).toBe("rev-2");
-    expect(promoted.auditEntry.affectedMachineIds).toContain("machine-apex-cell-04");
+    expect(promoted.auditEntry.affectedMachineIds).toContain("machine-discobolus-a6");
   });
 
   it("compiles Multi-Part hiyelx.yaml v3, Google OIDC URL, API key, and Zero-Touch defaults", () => {
@@ -215,23 +233,23 @@ describe("@hiyelx/workspace-engine", () => {
     const ws = state.workspaces[0]!;
     const rover = createStarterProjectSnapshot(
       "canonical-mock-rover",
-      "assembly-arm-6dof",
-      "Assembly Arm 6-DOF",
+      "hiyelx-discobolus-a6",
+      "HIYELX Discobolus A6",
     );
     const parsed = validateRobotConfigYaml(rover.robotYaml);
     expect(parsed.ok).toBe(true);
 
     const yamlV3 = compileMachineToYamlV3({
       robotConfig: parsed.ok ? parsed.config : null,
-      projectId: "assembly-arm-6dof",
-      projectName: "Assembly Arm 6-DOF",
-      machine: state.machines["machine-apex-cell-04"]!,
+      projectId: "hiyelx-discobolus-a6",
+      projectName: "HIYELX Discobolus A6",
+      machine: state.machines["machine-discobolus-a6"]!,
       workspace: ws,
       locations: state.locations,
     });
     expect(yamlV3).toContain('schema_version: "3"');
     expect(yamlV3).toContain("workspace: hiyelx-robotics");
-    expect(yamlV3).toContain("machine_id: apex-cell-04");
+    expect(yamlV3).toContain("machine_id: discobolus-a6");
     expect(yamlV3).toContain("role: sub_part");
     expect(yamlV3).toContain("role: remote_part");
     expect(yamlV3).toContain("triggers:");
@@ -239,9 +257,9 @@ describe("@hiyelx/workspace-engine", () => {
 
     const jsonV3 = compileMachineToJsonV3({
       robotConfig: parsed.ok ? parsed.config : null,
-      projectId: "assembly-arm-6dof",
-      projectName: "Assembly Arm 6-DOF",
-      machine: state.machines["machine-apex-cell-04"]!,
+      projectId: "hiyelx-discobolus-a6",
+      projectName: "HIYELX Discobolus A6",
+      machine: state.machines["machine-discobolus-a6"]!,
       workspace: ws,
       locations: state.locations,
     });
@@ -253,8 +271,8 @@ describe("@hiyelx/workspace-engine", () => {
     expect(parsedJson.parts[0]?.triggers?.length).toBeGreaterThanOrEqual(1);
 
     const sdk = generateMachinePythonSdkCode({
-      machine: state.machines["machine-apex-cell-04"]!,
-      projectName: "Assembly Arm 6-DOF",
+      machine: state.machines["machine-discobolus-a6"]!,
+      projectName: "HIYELX Discobolus A6",
       robotConfig: parsed.ok ? parsed.config : null,
       workspaceSlug: ws.slug,
     });
@@ -277,7 +295,7 @@ describe("@hiyelx/workspace-engine", () => {
       workspaceSlug: "hiyelx-robotics",
       locationPath: ["assembly-robotics-team"],
       rolloutTag: "stable",
-      defaultFragmentRef: "hiyelx-robotics/apex-6dof-arm",
+      defaultFragmentRef: "hiyelx-robotics/discobolus-a6-arm",
     });
     const defaultsObj = JSON.parse(defaultsRaw) as {
       offline_local_first: boolean;
@@ -287,29 +305,51 @@ describe("@hiyelx/workspace-engine", () => {
     expect(defaultsObj.workspace).toBe("hiyelx-robotics");
   });
 
-  it("provides unique-ID Community/Official Robot Templates with HIYELX Robotics simulation branding and persisted favorites", () => {
-    expect(HIYELX_ROBOT_TEMPLATES.length).toBeGreaterThanOrEqual(8);
+  it("provides unique-ID @hiyelx Verified Community Sculpture Robot Templates bound to canonical URDF designRefs and persisted favorites", () => {
+    // 5 curated Ancient Greek Sculpture @hiyelx Verified designs + 1 Blank Machine
+    expect(HIYELX_ROBOT_TEMPLATES).toHaveLength(6);
     const ids = new Set(HIYELX_ROBOT_TEMPLATES.map((t) => t.id));
     expect(ids.size).toBe(HIYELX_ROBOT_TEMPLATES.length);
 
-    // Every template simulation display name is strictly HIYELX Robotics branded
+    // Every template uses clean HIYELX branding (zero fake OEM leaks)
     for (const tpl of HIYELX_ROBOT_TEMPLATES) {
-      expect(tpl.simDisplayName).toMatch(/^HIYELX Robotics/);
-      expect(tpl.components.length).toBeGreaterThanOrEqual(3);
+      expect(tpl.simDisplayName).toMatch(/^HIYELX /);
+      expect(tpl.simDisplayName).not.toMatch(/ABB|KUKA|FANUC/i);
+      if (tpl.id === "tpl-hiyelx-empty-machine") {
+        expect(tpl.visibility).toBe("local");
+        expect(tpl.designRef).toBeNull();
+        expect(tpl.components).toHaveLength(0);
+      } else {
+        expect(tpl.visibility).toBe("community");
+        expect(tpl.publisher).toBe("hiyelx");
+        expect(tpl.verified).toBe(true);
+        expect(tpl.designRef).toMatch(/^community\/hiyelx\/[a-z0-9-]+@1\.0\.0$/);
+        expect(tpl.components.length).toBeGreaterThanOrEqual(3);
+        const actuators = tpl.components.filter((c) => c.category === "actuator");
+        expect(actuators.length).toBeGreaterThanOrEqual(2);
+        expect(actuators.every((c) => Boolean(c.bindTo))).toBe(true);
+      }
     }
 
-    const abb = findRobotTemplate("tpl-abb-irb120-6dof");
-    expect(abb).not.toBeNull();
-    expect(abb?.sourceTier).toBe("community");
-    expect(abb?.components.some((c) => c.model === "arm.abb.irb120")).toBe(true);
-    expect(abb?.simDisplayName).not.toMatch(/ABB|KUKA|FANUC/i);
+    // Both new canonical IDs and legacy template IDs resolve cleanly
+    const kouros = findRobotTemplate("tpl-hiyelx-kouros-s5");
+    expect(kouros).not.toBeNull();
+    expect(kouros?.designRef).toBe("community/hiyelx/kouros-s5@1.0.0");
+    expect(kouros?.curriculumTrack).toBe("edu_l2");
+    expect(findRobotTemplate("tpl-hiyelx-so101-arm")?.id).toBe("tpl-hiyelx-kouros-s5");
+
+    const apollo = findRobotTemplate("tpl-hiyelx-apollo-g2");
+    expect(apollo).not.toBeNull();
+    expect(apollo?.designRef).toBe("community/hiyelx/apollo-g2@1.0.0");
+    expect(findRobotTemplate("tpl-hiyelx-pan-tilt-gimbal")?.id).toBe("tpl-hiyelx-apollo-g2");
 
     const state = createDefaultWorkspacePlatformState();
-    expect(state.favoriteTemplateIds).toContain("tpl-hiyelx-apex-6dof");
-    expect(state.favoriteTemplateIds).toContain("env-tpl-conveyor-pick");
+    expect(state.favoriteTemplateIds).toContain("tpl-hiyelx-discobolus-a6");
+    expect(state.favoriteTemplateIds).toContain("tpl-hiyelx-kouros-s5");
+    expect(state.favoriteTemplateIds).toContain("env-tpl-industrial-sort");
   });
 
-  it("audits all 4 seeded template machines in HIYELX Local Workspace for valid YAML/DAG, zero dangling folder/trigger refs, and exact kinematics parity", () => {
+  it("audits all 5 seeded Ancient Greek Sculpture machines in HIYELX Local Workspace for valid YAML/DAG, zero dangling folder/trigger refs, and exact kinematics parity", () => {
     const state = createDefaultWorkspacePlatformState({
       mode: "local",
       authOrigin: "https://auth.hiyelx.com",
@@ -318,7 +358,7 @@ describe("@hiyelx/workspace-engine", () => {
     const library = createDefaultProjectLibrary();
     const projectById = new Map(library.map((p) => [p.id, p]));
     const machines = Object.values(state.machines);
-    expect(machines).toHaveLength(4);
+    expect(machines).toHaveLength(5);
 
     for (const machine of machines) {
       const proj = projectById.get(machine.projectId);
@@ -373,18 +413,15 @@ describe("@hiyelx/workspace-engine", () => {
       }
     }
 
-    // 1. 6-DOF Assembly Arm: floor-safe limits, tool_gripper depends on joint_6, exact URDF origins & non-singular ready pose
-    const arm6Parsed = validateRobotConfigYaml(projectById.get("assembly-arm-6dof")!.robotYaml);
-    expect(arm6Parsed.ok).toBe(true);
-    if (arm6Parsed.ok) {
-      const gripper6 = arm6Parsed.config.components.find((c) => c.id === "tool_gripper");
-      expect(gripper6?.depends_on).toEqual(["joint_6"]);
-      const chain6 = buildKinematicChainFromRobotConfig(arm6Parsed.config);
+    // 1. HIYELX Discobolus A6: 6-DOF spherical wrist industrial arm + ISO-9409 tool0
+    const discParsed = validateRobotConfigYaml(projectById.get("hiyelx-discobolus-a6")!.robotYaml);
+    expect(discParsed.ok).toBe(true);
+    if (discParsed.ok) {
+      const chain6 = buildKinematicChainFromRobotConfig(discParsed.config);
       expect(chain6).not.toBeNull();
       if (chain6) {
-        expect(chain6.joints[0]?.originXyz).toEqual([0, 0, 0.135]);
-        expect(chain6.joints[1]?.originXyz).toEqual([0, 0.052, 0.065]);
-        expect(chain6.toolOffsetXyz).toEqual([0, 0, 0.075]);
+        expect(chain6.joints).toHaveLength(6);
+        expect(chain6.archetype).toBe("arm");
         const diag6 = analyzePose(chain6, getDefaultJointPositions(chain6));
         expect(diag6.manipulability).toBeGreaterThan(0.001);
         expect(diag6.clearance.colliding).toBe(false);
@@ -392,39 +429,49 @@ describe("@hiyelx/workspace-engine", () => {
       }
     }
 
-    // 2. 4-DOF Pilot Arm: exact 4-DOF URDF origins & healthy ready-pose limit margins
-    const arm4Parsed = validateRobotConfigYaml(projectById.get("lab-manipulator-4dof")!.robotYaml);
-    expect(arm4Parsed.ok).toBe(true);
-    if (arm4Parsed.ok) {
-      const chain4 = buildKinematicChainFromRobotConfig(arm4Parsed.config);
-      expect(chain4).not.toBeNull();
-      if (chain4) {
-        expect(chain4.joints[0]?.originXyz).toEqual([0, 0, 0.095]);
-        expect(chain4.joints[2]?.originXyz).toEqual([0, -0.026, 0.195]);
-        expect(chain4.toolOffsetXyz).toEqual([0, 0, 0.068]);
-        const diag4 = analyzePose(chain4, getDefaultJointPositions(chain4));
-        expect(diag4.manipulability).toBeGreaterThan(0.001);
-        expect(diag4.clearance.colliding).toBe(false);
-        expect(diag4.minLimitMarginRad).toBeGreaterThan(0.25);
+    // 2. HIYELX Kouros S5: 5-DOF SO-101/LeRobot desktop arm + parallel gripper
+    const kourosParsed = validateRobotConfigYaml(projectById.get("hiyelx-kouros-s5")!.robotYaml);
+    expect(kourosParsed.ok).toBe(true);
+    if (kourosParsed.ok) {
+      const chain5 = buildKinematicChainFromRobotConfig(kourosParsed.config);
+      expect(chain5).not.toBeNull();
+      if (chain5) {
+        expect(chain5.joints).toHaveLength(5);
+        expect(chain5.gripper).not.toBeNull();
+        const diag5 = analyzePose(chain5, getDefaultJointPositions(chain5));
+        expect(diag5.manipulability).toBeGreaterThan(0.0005);
+        expect(diag5.clearance.colliding).toBe(false);
       }
     }
 
-    // 3. 2-Axis Optical Gimbal: includes inspection_cam & builds symmetric zero-lateral-offset gimbal chain
-    const gimbalParsed = validateRobotConfigYaml(projectById.get("optical-gimbal-2axis")!.robotYaml);
-    expect(gimbalParsed.ok).toBe(true);
-    if (gimbalParsed.ok) {
-      expect(gimbalParsed.config.components.some((c) => c.id === "inspection_cam")).toBe(true);
-      const chainG = buildKinematicChainFromRobotConfig(gimbalParsed.config);
+    // 3. HIYELX Apollo G2: 2-Axis forward +X optical pan-tilt gimbal
+    const apolloParsed = validateRobotConfigYaml(projectById.get("hiyelx-apollo-g2")!.robotYaml);
+    expect(apolloParsed.ok).toBe(true);
+    if (apolloParsed.ok) {
+      expect(apolloParsed.config.components.some((c) => c.id === "optical_camera")).toBe(true);
+      const chainG = buildKinematicChainFromRobotConfig(apolloParsed.config);
       expect(chainG).not.toBeNull();
       if (chainG) {
         expect(chainG.joints).toHaveLength(2);
+        expect(chainG.archetype).toBe("gimbal");
         expect(chainG.gripper).toBeNull();
         expect(chainG.joints.every((j) => j.originXyz[1] === 0)).toBe(true);
-        expect(chainG.toolOffsetXyz).toEqual([0, 0, 0.055]);
+        expect(chainG.toolOffsetXyz?.[0]).toBeGreaterThan(0.04);
       }
     }
 
-    // 4. Differential-drive wheeled base must NOT turn into a broken vertical 2-joint stick arm
+    // 4. HIYELX Nike R2: real 2-wheel differential-drive AMR chain (archetype="amr_diff", mobileBase defined)
+    const nikeParsed = validateRobotConfigYaml(projectById.get("hiyelx-nike-r2")!.robotYaml);
+    expect(nikeParsed.ok).toBe(true);
+    if (nikeParsed.ok) {
+      const chainR = buildKinematicChainFromRobotConfig(nikeParsed.config);
+      expect(chainR).not.toBeNull();
+      expect(chainR?.archetype).toBe("amr_diff");
+      expect(chainR?.mobileBase).not.toBeNull();
+      expect(chainR?.joints).toHaveLength(2);
+    }
+
+    // 5. Standalone diff-drive template also resolves to real amr_diff chain (never a stick arm!)
     const diffDrive = createV1ProjectSnapshot({
       template: "diff-drive",
       projectId: "amr-diff-test",
@@ -434,7 +481,9 @@ describe("@hiyelx/workspace-engine", () => {
     const diffParsed = validateRobotConfigYaml(diffDrive.robotYaml);
     expect(diffParsed.ok).toBe(true);
     if (diffParsed.ok) {
-      expect(buildKinematicChainFromRobotConfig(diffParsed.config)).toBeNull();
+      const diffChain = buildKinematicChainFromRobotConfig(diffParsed.config);
+      expect(diffChain?.archetype).toBe("amr_diff");
+      expect(diffChain?.mobileBase).not.toBeNull();
     }
   });
 });

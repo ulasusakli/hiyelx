@@ -8,6 +8,7 @@ import {
   Compass,
   History,
   PlaySquare,
+  Plug,
   Save,
   Sliders,
   Stethoscope,
@@ -17,15 +18,20 @@ import {
   StudioApiClient,
   StudioApiError,
   parseStudioLaunchUrl,
+  type LibraryDesignDetail,
+  type LiveMachineState,
   type ReplayRunSummary,
   type ReplayTimeline,
 } from "@hiyelx/api-client";
+import { buildKinematicChainFromRobotConfig } from "@hiyelx/kinematics-engine";
 import {
   BUILTIN_COMPONENT_CATALOG,
+  createDefaultComponentFrame,
   patchRobotConfigYamlRoundTrip,
   validateRobotConfigYaml,
   type BackendMode,
   type BuiltInModelSpec,
+  type ComponentFrame,
   type PhysicsEngine,
   type RobotConfig,
 } from "@hiyelx/config-engine";
@@ -104,10 +110,19 @@ import { AuthGateView } from "../../../../features/auth/AuthGateView.tsx";
 import { ProfileDrawer } from "../../../../features/auth/ProfileDrawer.tsx";
 import type { AddComponentModalPayload } from "../../../../features/configuration/ComponentCatalogModal.tsx";
 import {
+  loadCustomRobotDesigns,
+  resolveRobotDesignForConfig,
+  saveCustomRobotDesigns,
+  upsertCustomRobotDesign,
+} from "../../../../features/configuration/designCatalogStore.ts";
+import {
   MachineConfigurationStudio,
   type MachineConfigMode,
 } from "../../../../features/configuration/MachineConfigurationStudio.tsx";
-import type { ForgeKernelStatus } from "../../../../features/configuration/simulationEngines.ts";
+import {
+  resolveHiyelxSimEngine,
+  type ForgeKernelStatus,
+} from "../../../../features/configuration/simulationEngines.ts";
 import { DeploymentsView } from "../../../../features/deploy/DeploymentsView.tsx";
 import { DevEnvView } from "../../../../features/dev-env/DevEnvView.tsx";
 import { DiagnosticsView } from "../../../../features/diagnostics/DiagnosticsView.tsx";
@@ -194,6 +209,56 @@ function nodeKindForCategory(category: BuiltInModelSpec["category"]): StudioNode
   return "sensor";
 }
 
+const ENVIRONMENTS_STORAGE_KEY = "hiyelx.studio.environments.v2";
+
+function createDefaultEnvironmentsByProject(): Readonly<Record<string, SharedSimulationScene>> {
+  return {
+    "hiyelx-discobolus-a6":
+      findEnvironmentTemplate("env-tpl-industrial-sort")?.buildScene(0.78) ??
+      createDefaultSharedScene(0.78),
+    "hiyelx-kouros-s5":
+      findEnvironmentTemplate("env-tpl-industrial-sort")?.buildScene(0.46) ??
+      createDefaultSharedScene(0.46),
+    "hiyelx-laocoon-b8":
+      findEnvironmentTemplate("env-tpl-bimanual-workbench")?.buildScene(0.56) ??
+      createDefaultSharedScene(0.56),
+    "hiyelx-nike-r2":
+      findEnvironmentTemplate("env-tpl-amr-arena")?.buildScene(1.2) ??
+      createDefaultSharedScene(1.2),
+    "hiyelx-apollo-g2":
+      findEnvironmentTemplate("env-tpl-optical-range")?.buildScene(0.42) ??
+      createDefaultSharedScene(0.42),
+  };
+}
+
+function loadEnvironmentsByProject(): Readonly<Record<string, SharedSimulationScene>> {
+  const defaults = createDefaultEnvironmentsByProject();
+  try {
+    if (typeof window === "undefined") return defaults;
+    const raw = window.localStorage.getItem(ENVIRONMENTS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaults;
+    return {
+      ...defaults,
+      ...(parsed as Record<string, SharedSimulationScene>),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveEnvironmentsByProject(
+  scenes: Readonly<Record<string, SharedSimulationScene>>,
+): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(ENVIRONMENTS_STORAGE_KEY, JSON.stringify(scenes));
+  } catch {
+    // Ignore storage quota / private mode failures cleanly.
+  }
+}
+
 function StudioWorkbench() {
   // Persistent local project library (localStorage backed, zero terminal required)
   const [projects, setProjects] = useState<readonly StoredStudioProject[]>(() =>
@@ -201,7 +266,7 @@ function StudioWorkbench() {
   );
   const initialProject = useMemo(
     () =>
-      projects.find((p) => p.id === "hiyelx-rover-01") ??
+      projects.find((p) => p.id === "hiyelx-discobolus-a6") ??
       projects[0]!,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -223,40 +288,86 @@ function StudioWorkbench() {
     return createStarterWorkflow(parsed.ok ? parsed.config : null);
   });
 
-  // Per-Machine Working Environment (Conveyors, Products, Obstacles, Drop Zone) & Motion -> Simulate Handoff
-  // Each seeded template machine starts with a realistic workcell matched to its physical robot type.
+  // Per-Machine Working Environment v2 (Semantic Zones, Multi-Shape Obstacles, Workpieces, Conveyors)
+  // Persisted locally per machine id so each machine owns its independent environment.
   const [environmentsByProject, setEnvironmentsByProject] = useState<
     Readonly<Record<string, SharedSimulationScene>>
-  >(() => ({
-    "assembly-arm-6dof":
-      findEnvironmentTemplate("env-tpl-conveyor-pick")?.buildScene(0.8) ??
-      createDefaultSharedScene(0.8),
-    "lab-manipulator-4dof":
-      findEnvironmentTemplate("env-tpl-dual-palletize")?.buildScene(0.57) ??
-      createDefaultSharedScene(0.57),
-    "hiyelx-rover-01": createDefaultSharedScene(0.57),
-    "optical-gimbal-2axis":
-      findEnvironmentTemplate("env-tpl-vision-bench")?.buildScene(0.32) ??
-      createDefaultSharedScene(0.32),
-  }));
-  const sharedScene: SharedSimulationScene = useMemo(
-    () => environmentsByProject[activeProjectId] ?? createDefaultSharedScene(),
-    [activeProjectId, environmentsByProject],
-  );
+  >(() => loadEnvironmentsByProject());
+  const sharedScene: SharedSimulationScene = useMemo(() => {
+    const existing = environmentsByProject[activeProjectId];
+    if (existing) return existing;
+    if (
+      manifest.project.template === "blank" ||
+      manifest.project.template === "blank-robot" ||
+      manifest.project.template === "custom"
+    ) {
+      return (
+        findEnvironmentTemplate("env-tpl-clean-bench")?.buildScene() ??
+        createDefaultSharedScene()
+      );
+    }
+    return createDefaultSharedScene();
+  }, [activeProjectId, environmentsByProject, manifest.project.template]);
   function setSharedScene(next: SharedSimulationScene) {
     setEnvironmentsByProject((prev) => ({
       ...prev,
       [activeProjectId]: next,
     }));
   }
-  const [motionHandoff, setMotionHandoff] = useState<SharedMotionHandoff | null>(null);
+
+  // Workspace-scoped custom / imported Robot Designs (persisted in localStorage)
+  const [customDesigns, setCustomDesigns] = useState<readonly LibraryDesignDetail[]>(() =>
+    loadCustomRobotDesigns(),
+  );
+  function handleRegisterCustomDesign(design: LibraryDesignDetail) {
+    setCustomDesigns((prev) => upsertCustomRobotDesign(prev, design));
+  }
+
+  // Per-Machine Motion Handoffs so switching machines preserves each machine's planned program
+  const [motionHandoffsByProject, setMotionHandoffsByProject] = useState<
+    Readonly<Record<string, SharedMotionHandoff | null>>
+  >({});
+  const motionHandoff = motionHandoffsByProject[activeProjectId] ?? null;
+  function setMotionHandoffForActive(handoff: SharedMotionHandoff | null) {
+    setMotionHandoffsByProject((prev) => ({
+      ...prev,
+      [activeProjectId]: handoff,
+    }));
+  }
   const [realToSimHandoff, setRealToSimHandoff] = useState<RealToSimHandoff | null>(null);
   // Incremented on Save so Motion Lab & 3D Simulation immediately re-sync with saved robot.yaml
   const [savedConfigRevision, setSavedConfigRevision] = useState<number>(0);
-  const [builderPanelRequest, setBuilderPanelRequest] = useState<"environment" | null>(null);
+  const [builderPanelRequest, setBuilderPanelRequest] = useState<
+    | "connection"
+    | "environment"
+    | "designs"
+    | "components"
+    | { readonly kind: "component"; readonly componentId: string }
+    | null
+  >(null);
+
+  function handleOpenPythonConnect() {
+    setBuilderPanelRequest("connection");
+    setActiveView("configurator");
+  }
 
   function handleOpenBuilderEnvironment() {
     setBuilderPanelRequest("environment");
+    setActiveView("configurator");
+  }
+
+  function handleOpenBuilderDesigns() {
+    setBuilderPanelRequest("designs");
+    setActiveView("configurator");
+  }
+
+  function handleOpenBuilderComponents() {
+    setBuilderPanelRequest("components");
+    setActiveView("configurator");
+  }
+
+  function handleOpenBuilderComponent(componentId: string) {
+    setBuilderPanelRequest({ kind: "component", componentId });
     setActiveView("configurator");
   }
 
@@ -292,6 +403,14 @@ function StudioWorkbench() {
     saveWorkspacePlatformState(workspaceState);
   }, [workspaceState]);
 
+  useEffect(() => {
+    saveEnvironmentsByProject(environmentsByProject);
+  }, [environmentsByProject]);
+
+  useEffect(() => {
+    saveCustomRobotDesigns(customDesigns);
+  }, [customDesigns]);
+
   // Bounded telemetry ring buffer + live 127.0.0.1 SSE connection state.
   const telemetryBufferRef = useRef(new TelemetryRingBuffer<TelemetryFrame>(120));
   const gapDetectorRef = useRef(new SequenceGapDetector());
@@ -304,6 +423,8 @@ function StudioWorkbench() {
   const [droppedFrames, setDroppedFrames] = useState(0);
   const [missingSequences, setMissingSequences] = useState(0);
   const [connectedOrigin, setConnectedOrigin] = useState<string | null>(null);
+  const [activeCapabilityToken, setActiveCapabilityToken] = useState<string | null>(null);
+  const [liveExternalState, setLiveExternalState] = useState<LiveMachineState | null>(null);
   const [liveSessions, setLiveSessions] = useState<readonly string[]>([]);
   const [selectedLiveSession, setSelectedLiveSession] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -345,6 +466,67 @@ function StudioWorkbench() {
 
   const validation = useMemo(() => validateRobotConfigYaml(workingRobotYaml), [workingRobotYaml]);
   const dagValidation = useMemo(() => validateDependencyDag(graph), [graph]);
+
+  // Sync active machine resources & joint names to local StudioHost so external Python SDK scripts
+  // (`from hiyelx import Machine`) immediately discover live components and drive the 3D Scene.
+  useEffect(() => {
+    const client = apiClientRef.current;
+    if (!client || !connectedOrigin || !validation.ok) return;
+    const config = validation.config;
+    const resolvedDesign = resolveRobotDesignForConfig(config, customDesigns);
+    const activeChain = buildKinematicChainFromRobotConfig(config, resolvedDesign);
+    const jointNames = activeChain
+      ? activeChain.joints.map((j) => j.name)
+      : undefined;
+    const resources = config.components.map((c) => ({
+      id: c.id,
+      model: c.model,
+      category: c.category ?? "actuator",
+      parent: c.frame?.parent ?? "world",
+    }));
+    void client
+      .sendMachineCommand({
+        action: "sync_config",
+        machine_id: activeProjectId,
+        machine_name: config.robot.name || manifest.project.name,
+        robot_yaml: workingRobotYaml,
+        resources,
+        ...(jointNames && jointNames.length > 0 ? { joint_names: jointNames } : {}),
+      })
+      .catch(() => {
+        // Older hosts without the v1.23 machine bridge stay functional.
+      });
+  }, [activeProjectId, connectedOrigin, customDesigns, manifest.project.name, validation, workingRobotYaml]);
+
+  // Poll local loopback StudioHost for live external Python SDK commands (250 ms) and push
+  // changes into Motion / Simulation 3D Scenes strictly when command_revision advances.
+  useEffect(() => {
+    const client = apiClientRef.current;
+    if (!client || !connectedOrigin) return;
+    let cancelled = false;
+    let lastCommandRev = -1;
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        const snapshot = await client.fetchMachineState();
+        if (cancelled) return;
+        if (snapshot.command_revision !== lastCommandRev) {
+          lastCommandRev = snapshot.command_revision;
+          setLiveExternalState(snapshot);
+        }
+      } catch {
+        // Ignore transient disconnect or older host without /api/v1/machine/state.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [connectedOrigin]);
   const currentGraphYaml = useMemo(() => serializeRobotGraphYaml(graph), [graph]);
   const isDirty = workingRobotYaml !== savedRobotYaml || currentGraphYaml !== savedGraphYaml;
   const canSave = validation.ok && dagValidation.ok && isDirty;
@@ -880,6 +1062,18 @@ function StudioWorkbench() {
         machines: nextMachines,
       };
     });
+    setEnvironmentsByProject((prev) => {
+      if (!(target.projectId in prev)) return prev;
+      const next = { ...prev };
+      delete next[target.projectId];
+      return next;
+    });
+    setMotionHandoffsByProject((prev) => {
+      if (!(target.projectId in prev)) return prev;
+      const next = { ...prev };
+      delete next[target.projectId];
+      return next;
+    });
   }
 
   function handleAddPart(part: MachinePart) {
@@ -1290,11 +1484,17 @@ function StudioWorkbench() {
       category: comp.category,
       model: comp.model,
       depends_on: [...comp.dependsOn],
+      ...(comp.bindTo ? { bind_to: { ...comp.bindTo } } : {}),
       settings: { ...comp.settings },
     }));
+    const { design_ref: _prevDesignRef, ...restRobot } = validation.config.robot;
+    const nextRobot = template.designRef
+      ? { ...restRobot, design_ref: template.designRef }
+      : restRobot;
     applyConfigUpdate(
       {
         ...validation.config,
+        robot: nextRobot,
         components: installedComponents,
       },
       true,
@@ -1462,7 +1662,6 @@ function StudioWorkbench() {
     const parsed = validateRobotConfigYaml(project.robotYaml);
     setWorkflow(createStarterWorkflow(parsed.ok ? parsed.config : null));
     setSelectedNodeId(null);
-    setMotionHandoff(null);
     setUndoStack([]);
     setRedoStack([]);
     setActiveProfile(project.manifest.workspace.default_profile);
@@ -1644,6 +1843,11 @@ function StudioWorkbench() {
       readonly dependsOn?: readonly string[];
       readonly initialSettings?: Record<string, unknown>;
       readonly folderId?: string | null;
+      readonly frame?: ComponentFrame;
+      readonly bindTo?: {
+        readonly joint?: string;
+        readonly mount?: string;
+      };
     },
   ) {
     if (!validation.ok) return;
@@ -1718,6 +1922,16 @@ function StudioWorkbench() {
       handleAssignComponentFolder(candidateId, options.folderId);
     }
 
+    const resolvedBindTo =
+      options?.bindTo && (options.bindTo.joint || options.bindTo.mount)
+        ? {
+            ...(options.bindTo.joint ? { joint: options.bindTo.joint } : {}),
+            ...(options.bindTo.mount ? { mount: options.bindTo.mount } : {}),
+          }
+        : undefined;
+
+    const resolvedFrame = options?.frame ?? createDefaultComponentFrame("world");
+
     applyConfigUpdate({
       ...validation.config,
       components: [
@@ -1727,6 +1941,8 @@ function StudioWorkbench() {
           category: spec.category,
           model: spec.model,
           depends_on: validDeps,
+          ...(resolvedBindTo ? { bind_to: resolvedBindTo } : {}),
+          frame: resolvedFrame,
           settings: { ...(options?.initialSettings ?? spec.defaultSettings) },
         },
       ],
@@ -1739,6 +1955,8 @@ function StudioWorkbench() {
       dependsOn: payload.dependsOn,
       initialSettings: payload.initialSettings,
       folderId: payload.folderId,
+      ...(payload.frame ? { frame: payload.frame } : {}),
+      ...(payload.bindTo ? { bindTo: payload.bindTo } : {}),
     });
   }
 
@@ -1752,6 +1970,17 @@ function StudioWorkbench() {
       ...validation.config,
       components: validation.config.components.map((comp) =>
         comp.id === componentId ? { ...comp, settings: { ...nextSettings } } : comp,
+      ),
+    });
+  }
+
+  function handleUpdateComponentFrame(componentId: string, nextFrame: ComponentFrame) {
+    if (!validation.ok) return;
+    pushBuilderUndoSnapshot();
+    applyConfigUpdate({
+      ...validation.config,
+      components: validation.config.components.map((comp) =>
+        comp.id === componentId ? { ...comp, frame: nextFrame } : comp,
       ),
     });
   }
@@ -1797,6 +2026,9 @@ function StudioWorkbench() {
         .map((c) => ({
           ...c,
           depends_on: c.depends_on.filter((dep) => dep !== componentId),
+          ...(c.frame && c.frame.parent === componentId
+            ? { frame: { ...c.frame, parent: "world" } }
+            : {}),
         })),
     };
     if (selectedNodeId === componentId) {
@@ -1885,7 +2117,7 @@ function StudioWorkbench() {
     const updatedGraphYaml = serializeRobotGraphYaml(graph);
     setSavedGraphYaml(updatedGraphYaml);
     setSavedConfigRevision((prev) => prev + 1);
-    setMotionHandoff(null);
+    setMotionHandoffForActive(null);
     if (validation.ok) {
       setWorkflow(createStarterWorkflow(validation.config));
     }
@@ -2014,6 +2246,7 @@ function StudioWorkbench() {
     });
     apiClientRef.current = client;
     setConnectedOrigin(parsed.origin);
+    setActiveCapabilityToken(parsed.capability);
     setStreamStatus("connecting");
 
     try {
@@ -2099,6 +2332,8 @@ function StudioWorkbench() {
     streamAbortRef.current = null;
     apiClientRef.current = null;
     setConnectedOrigin(null);
+    setActiveCapabilityToken(null);
+    setLiveExternalState(null);
     setLiveSessions([]);
     setSelectedLiveSession(null);
     setForgeKernelStatus(null);
@@ -2356,10 +2591,27 @@ function StudioWorkbench() {
           </nav>
         )}
 
-        {/* Right: Minimal Status + Save + Commands + User Profile */}
+        {/* Right: Python SDK Shortcut + Minimal Status + Save + Commands + User Profile */}
         <div className="flex items-center gap-2">
           {!inFleetConsole ? (
             <>
+              <button
+                type="button"
+                onClick={handleOpenPythonConnect}
+                aria-label="Open Python SDK Connect"
+                title="Connect Python (hiyelx.Machine) to this machine"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shadow-2xs transition ${
+                  connectedOrigin
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"
+                }`}
+              >
+                <Plug
+                  className={`h-3.5 w-3.5 ${connectedOrigin ? "text-emerald-600" : "text-blue-600"}`}
+                  aria-hidden="true"
+                />
+                {connectedOrigin ? "SDK Live" : "Python SDK"}
+              </button>
               <StatusBadge tone={validation.ok && dagValidation.ok ? "success" : "error"}>
                 {validation.ok && dagValidation.ok ? "Config valid" : "Validation error"}
               </StatusBadge>
@@ -2376,7 +2628,7 @@ function StudioWorkbench() {
           ) : (
             <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1 font-mono text-[10.5px] font-medium text-emerald-700 md:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              Engine Ready · 50 Hz
+              HIYELX Pulse · 50 Hz
             </span>
           )}
 
@@ -2436,7 +2688,7 @@ function StudioWorkbench() {
             {validation.ok && (
               <>
                 <span>·</span>
-                <span>{validation.config.physics_engine}</span>
+                <span>{resolveHiyelxSimEngine(validation.config.physics_engine).brandName}</span>
               </>
             )}
           </div>
@@ -2559,6 +2811,8 @@ function StudioWorkbench() {
             environmentScene={sharedScene}
             onChangeEnvironmentScene={setSharedScene}
             favoriteTemplateIds={workspaceState.favoriteTemplateIds ?? []}
+            customDesigns={customDesigns}
+            onRegisterDesign={handleRegisterCustomDesign}
             onToggleFavoriteTemplate={handleToggleFavoriteTemplate}
             onApplyRobotTemplate={handleApplyRobotTemplate}
             diagnostics={validation.diagnostics}
@@ -2567,6 +2821,7 @@ function StudioWorkbench() {
             connectedOrigin={connectedOrigin}
             connectionError={connectionError}
             apiClient={apiClientRef.current}
+            localApiKeyHint={activeCapabilityToken}
             forgeKernelStatus={forgeKernelStatus}
             canUndo={undoStack.length > 0}
             canRedo={redoStack.length > 0}
@@ -2580,6 +2835,7 @@ function StudioWorkbench() {
             onUpdateRobotMetadata={handleUpdateRobotMetadata}
             onAddComponentFromModal={handleAddComponentFromModal}
             onUpdateComponentSettings={handleUpdateComponentSettings}
+            onUpdateComponentFrame={handleUpdateComponentFrame}
             onToggleComponentDependency={handleToggleComponentDependency}
             onRemoveComponent={handleRemoveComponent}
             onConnectEdge={handleConnectEdge}
@@ -2614,13 +2870,19 @@ function StudioWorkbench() {
             initialTemplate={manifest.project.template}
             robotConfig={validation.ok ? validation.config : null}
             robotYaml={workingRobotYaml}
+            customDesigns={customDesigns}
+            machineName={activeMachineRecord.name}
             apiClient={apiClientRef.current}
+            liveExternalState={liveExternalState}
             configRevision={savedConfigRevision}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
             onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
+            onOpenBuilderDesigns={handleOpenBuilderDesigns}
+            onOpenBuilderComponents={handleOpenBuilderComponents}
+            onEditComponentFrame={handleOpenBuilderComponent}
             onSendToSimulation={(handoff) => {
-              setMotionHandoff(handoff);
+              setMotionHandoffForActive(handoff);
               setActiveView("simulation");
             }}
           />
@@ -2631,9 +2893,12 @@ function StudioWorkbench() {
             projectTemplate={manifest.project.template}
             robotConfig={validation.ok ? validation.config : null}
             robotYaml={workingRobotYaml}
+            customDesigns={customDesigns}
+            machineName={activeMachineRecord.name}
             configRevision={savedConfigRevision}
             physicsEngine={validation.ok ? validation.config.physics_engine : "kinematic"}
             apiClient={apiClientRef.current}
+            liveExternalState={liveExternalState}
             forgeKernelStatus={forgeKernelStatus}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
@@ -2642,6 +2907,9 @@ function StudioWorkbench() {
             onDismissRealToSim={() => setRealToSimHandoff(null)}
             onOpenMotion={() => setActiveView("kinematics")}
             onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
+            onOpenBuilderDesigns={handleOpenBuilderDesigns}
+            onOpenBuilderComponents={handleOpenBuilderComponents}
+            onEditComponentFrame={handleOpenBuilderComponent}
             onChangePhysicsEngine={(engine: PhysicsEngine) => {
               if (!validation.ok) return;
               applyConfigUpdate({ ...validation.config, physics_engine: engine });

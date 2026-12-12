@@ -12,14 +12,22 @@ from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.kinematics.types import JointLimit, JointSpec, JointTarget
 from hiyelx.kinematics.urdf import KinematicChain
 from hiyelx.motion.contracts import (
+    AttachedGeometry,
     MotionActionKind,
     MotionConstraints,
     MotionStepSpec,
     ObstacleGeometry,
     WorldState,
 )
+from hiyelx.motion.frames import (
+    FrameTreeError,
+    extract_attached_frame_geometries,
+    extract_frame_obstacles,
+    resolve_target_frame_chain,
+)
 from hiyelx.motion.service import HiyelxMotionService, ServiceProfile
 from hiyelx.motion.types import MotionPlanningError
+from hiyelx.presets.sim.actuators import ARM_MODELS
 
 MAX_MOTION_STEPS = 32
 MAX_MOTION_OBSTACLES = 32
@@ -182,12 +190,52 @@ def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
         (
             c
             for c in config.components
-            if c.category.value == "actuator" and c.model.startswith("arm.")
+            if c.category.value == "actuator"
+            and (c.model == "sim.arm" or c.model.startswith("arm."))
         ),
         None,
     )
     if arm_comp is not None:
-        return _chain_from_preset("6-dof-arm", config.robot.id)
+        raw_model = arm_comp.settings.get(
+            "arm-model",
+            arm_comp.settings.get("arm_model", "discobolus-a6"),
+        )
+        model_key = (
+            raw_model.strip().lower() if isinstance(raw_model, str) else "discobolus-a6"
+        )
+        joint_names = ARM_MODELS.get(model_key, ARM_MODELS["discobolus-a6"])
+        speed_scale = max(0.2, min(3.0, _read_float(arm_comp.settings, "speed", 1.5)))
+        vel_scale = speed_scale / 1.5
+        base_6dof = _chain_from_preset("6-dof-arm", config.robot.id)
+        specs: list[JointSpec] = []
+        for idx, jname in enumerate(joint_names):
+            ref = base_6dof.joints[idx] if idx < len(base_6dof.joints) else base_6dof.joints[-1]
+            specs.append(
+                JointSpec(
+                    name=jname,
+                    parent_link="base_link" if idx == 0 else f"link_{idx}",
+                    child_link="ee_link" if idx == len(joint_names) - 1 else f"link_{idx + 1}",
+                    origin_xyz=ref.origin_xyz,
+                    origin_rpy=ref.origin_rpy,
+                    axis_xyz=ref.axis_xyz,
+                    limit=JointLimit(
+                        lower_rad=ref.limit.lower_rad,
+                        upper_rad=ref.limit.upper_rad,
+                        max_velocity_rad_s=round(ref.limit.max_velocity_rad_s * vel_scale, 4),
+                        max_acceleration_rad_s2=round(
+                            ref.limit.max_acceleration_rad_s2 * vel_scale, 4
+                        ),
+                        max_effort_nm=ref.limit.max_effort_nm,
+                    ),
+                )
+            )
+        return KinematicChain(
+            robot_name=config.robot.id,
+            base_link="base_link",
+            end_effector_link="ee_link",
+            joints=tuple(specs),
+            tool_offset_xyz=base_6dof.tool_offset_xyz,
+        )
 
     joint_comps = [
         c
@@ -264,13 +312,38 @@ def plan_motion_from_studio_payload(
     """Plan a multi-step 50 Hz trajectory with Python ``HiyelxMotionService``."""
     robot_yaml_raw = payload.get("robot_yaml")
     template_raw = payload.get("template")
+    target_frame_raw = payload.get("target_frame")
+    requested_target_frame = (
+        target_frame_raw.strip()
+        if isinstance(target_frame_raw, str) and target_frame_raw.strip()
+        else None
+    )
+    parsed_config: RobotConfig | None = None
+    resolved_target_frame = requested_target_frame or "tool0"
+    frame_obstacles: tuple[ObstacleGeometry, ...] = ()
+    attached_geometries: tuple[AttachedGeometry, ...] = ()
     if isinstance(robot_yaml_raw, str) and robot_yaml_raw.strip():
         try:
-            config = load_robot_config_from_str(robot_yaml_raw)
+            parsed_config = load_robot_config_from_str(robot_yaml_raw)
         except Exception as error:
             raise MotionBridgeError(f"invalid robot_yaml: {error}") from error
-        chain = _chain_from_robot_config(config)
-        robot_id = config.robot.id
+        base_chain = _chain_from_robot_config(parsed_config)
+        try:
+            frame_target = resolve_target_frame_chain(
+                parsed_config,
+                base_chain,
+                requested_target_frame,
+            )
+        except FrameTreeError as error:
+            raise MotionBridgeError(str(error)) from error
+        chain = frame_target.chain
+        resolved_target_frame = frame_target.target_frame
+        frame_obstacles = extract_frame_obstacles(parsed_config)
+        attached_geometries = extract_attached_frame_geometries(
+            parsed_config,
+            target_frame=resolved_target_frame,
+        )
+        robot_id = parsed_config.robot.id
     else:
         template = (
             template_raw
@@ -388,6 +461,13 @@ def plan_motion_from_studio_payload(
             )
         )
 
+    existing_obstacle_names = {obs.name for obs in obstacles}
+    merged_obstacles = list(obstacles)
+    for f_obs in frame_obstacles:
+        if f_obs.name not in existing_obstacle_names:
+            merged_obstacles.append(f_obs)
+            existing_obstacle_names.add(f_obs.name)
+
     solver = HIYELXSolver(chain)
     service = HiyelxMotionService(solver, robot_id=robot_id)
     constraints = MotionConstraints(
@@ -395,7 +475,10 @@ def plan_motion_from_studio_payload(
         seed=seed,
         enable_chomp_smoothing=True,
     )
-    world_state = WorldState(obstacles=tuple(obstacles))
+    world_state = WorldState(
+        obstacles=tuple(merged_obstacles),
+        attached_geometries=attached_geometries,
+    )
 
     try:
         snapshot = service.plan_sequence(
@@ -460,6 +543,8 @@ def plan_motion_from_studio_payload(
         "frame_count": len(traj.points),
         "sample_rate_hz": traj.sample_rate_hz,
         "joint_names": list(traj.joint_names),
+        "target_frame": resolved_target_frame,
+        "frame_obstacles_count": len(frame_obstacles),
         "diagnostics": {
             "planner_algorithm": diag.planner_algorithm,
             "parameterizer": diag.parameterizer,

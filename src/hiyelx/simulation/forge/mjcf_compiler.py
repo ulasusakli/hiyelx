@@ -21,6 +21,8 @@ from hiyelx.core.types import ComponentCategory
 from hiyelx.design.models import CollisionPrimitiveOverride, MountFrameSpec
 from hiyelx.design.urdf_tree import UrdfGeometry, UrdfJoint, UrdfLink
 from hiyelx.kinematics.urdf import KinematicChain
+from hiyelx.motion.frames import extract_frame_obstacles
+from hiyelx.motion.studio_bridge import chain_from_robot_config
 from hiyelx.simulation.backend import (
     DynamicBodySpec,
     SceneConveyor,
@@ -34,7 +36,7 @@ if TYPE_CHECKING:
 ForgeArchetype = Literal["arm", "diff_drive", "generic"]
 ForgeJointKind = Literal["hinge", "gripper", "wheel"]
 
-_ACTUATOR_MODELS = frozenset({"sim.servo", "sim.bldc", "sim.gripper", "mock.motor"})
+_ACTUATOR_MODELS = frozenset({"sim.arm", "sim.servo", "sim.bldc", "sim.gripper", "mock.motor"})
 _MUJOCO_MESH_SUFFIXES = frozenset({".stl", ".obj"})
 _MAX_SINGLE_MESH_BYTES = 10 * 1024 * 1024
 
@@ -993,45 +995,81 @@ def compile_robot_to_mjcf(
             )
     else:
         arm_actuators = [c for c in actuators if c.model != "sim.gripper"]
-        gripper_comps = [c for c in actuators if c.model == "sim.gripper"]
+        gripper_comps = [
+            c
+            for c in actuators
+            if c.model == "sim.gripper" and (c.frame is None or c.frame.parent != "world")
+        ]
         comp_by_id = {c.id.value: c for c in arm_actuators}
+        is_integrated_arm = len(arm_actuators) == 1 and (
+            arm_actuators[0].model == "sim.arm" or arm_actuators[0].model.startswith("arm.")
+        )
+        effective_chain = (
+            kinematic_chain
+            if kinematic_chain is not None
+            else (chain_from_robot_config(config) if is_integrated_arm else None)
+        )
 
         open_tags: list[str] = []
         close_count = 0
 
         # Use exact 1:1 URDF KinematicChain transforms when available and compatible.
         use_urdf_chain = (
-            kinematic_chain is not None
-            and len(kinematic_chain.joints) > 0
-            and len(kinematic_chain.joints) == len(arm_actuators)
+            effective_chain is not None
+            and len(effective_chain.joints) > 0
+            and (len(effective_chain.joints) == len(arm_actuators) or is_integrated_arm)
         )
 
-        if use_urdf_chain and kinematic_chain is not None:
+        if use_urdf_chain and effective_chain is not None:
             urdf_parity_active = True
+            base_pos_str = "0 0 0"
+            if is_integrated_arm and arm_actuators[0].frame is not None:
+                bt = arm_actuators[0].frame.translation
+                base_pos_str = f"{bt.x * 0.001:.6f} {bt.y * 0.001:.6f} {bt.z * 0.001:.6f}"
             open_tags.append(
-                '    <body name="base_link" pos="0 0 0">\n'
+                f'    <body name="base_link" pos="{base_pos_str}">\n'
                 '      <geom name="base_pedestal" type="cylinder" pos="0 0 0.02" '
                 'size="0.075 0.02" mass="4.0" contype="0" conaffinity="0" rgba="0.16 0.20 0.28 1"/>'
             )
             close_count += 1
 
-            chain_joints = kinematic_chain.joints
+            chain_joints = effective_chain.joints
             urdf_specs: list[CompiledForgeJoint] = []
             for idx, urdf_j in enumerate(chain_joints):
-                comp = comp_by_id.get(urdf_j.name) or arm_actuators[idx]
-                safe = _sanitize_name(comp.id.value)
-                urdf_specs.append(
-                    _build_joint_spec(
-                        comp,
-                        f"j_{safe}",
-                        f"act_{safe}",
-                        "hinge",
-                        urdf_lower=urdf_j.limit.lower_rad,
-                        urdf_upper=urdf_j.limit.upper_rad,
-                        urdf_max_vel=urdf_j.limit.max_velocity_rad_s,
-                        urdf_max_effort=urdf_j.limit.max_effort_nm,
-                    )
+                comp = (
+                    arm_actuators[0]
+                    if is_integrated_arm
+                    else (comp_by_id.get(urdf_j.name) or arm_actuators[idx])
                 )
+                joint_label = urdf_j.name if is_integrated_arm else comp.id.value
+                safe = _sanitize_name(joint_label)
+                spec = _build_joint_spec(
+                    comp,
+                    f"j_{safe}",
+                    f"act_{safe}",
+                    "hinge",
+                    urdf_lower=urdf_j.limit.lower_rad,
+                    urdf_upper=urdf_j.limit.upper_rad,
+                    urdf_max_vel=urdf_j.limit.max_velocity_rad_s,
+                    urdf_max_effort=urdf_j.limit.max_effort_nm,
+                )
+                if is_integrated_arm:
+                    spec = CompiledForgeJoint(
+                        component_id=urdf_j.name,
+                        mj_joint_name=spec.mj_joint_name,
+                        mj_actuator_name=spec.mj_actuator_name,
+                        kind=spec.kind,
+                        min_rad=spec.min_rad,
+                        max_rad=spec.max_rad,
+                        max_vel_rad_s=spec.max_vel_rad_s,
+                        max_torque_nm=spec.max_torque_nm,
+                        initial_rad=spec.initial_rad,
+                        kp=spec.kp,
+                        kd=spec.kd,
+                        bound_joint=urdf_j.name,
+                        calibration=spec.calibration,
+                    )
+                urdf_specs.append(spec)
             avg_trq = sum(s.max_torque_nm for s in urdf_specs) / max(1, len(urdf_specs))
             base_link_mass = max(0.05, min(1.1, avg_trq * 0.055))
             armature_val = max(0.002, min(0.025, avg_trq * 0.0012))
@@ -1051,7 +1089,7 @@ def compile_robot_to_mjcf(
                 next_span = (
                     chain_joints[idx + 1].origin_xyz
                     if idx + 1 < len(chain_joints)
-                    else kinematic_chain.tool_offset_xyz
+                    else effective_chain.tool_offset_xyz
                 )
                 radius = max(0.014, 0.030 - idx * 0.0022)
                 mass = max(0.035, base_link_mass * (1.0 - idx * 0.10))
@@ -1069,7 +1107,7 @@ def compile_robot_to_mjcf(
                 )
                 close_count += 1
 
-            tip_offset_xyz = kinematic_chain.tool_offset_xyz
+            tip_offset_xyz = effective_chain.tool_offset_xyz
             tip_indent = "  " * (len(chain_joints) + 3)
         else:
             open_tags.append(
@@ -1168,8 +1206,13 @@ def compile_robot_to_mjcf(
                 'friction="1.8 0.03 0.008" solimp="0.95 0.99 0.001" solref="0.008 1.0" '
                 'rgba="0.12 0.68 0.52 1"'
             )
+            palm_pos = "0 0 0.012"
+            if gcomp.frame is not None:
+                gt = gcomp.frame.translation
+                palm_pos = f"{gt.x * 0.001:.6f} {gt.y * 0.001:.6f} {gt.z * 0.001:.6f}"
             open_tags.append(
-                f'{tip_indent}  <body name="gripper_palm" pos="0 0 0.012">\n'
+                f'{tip_indent}  <body name="gripper_palm" pos="{palm_pos}">\n'
+                f'{tip_indent}    <site name="frame_{gsafe}" pos="0 0 0"/>\n'
                 f'{tip_indent}    <geom name="gripper_palm_geom" type="box" '
                 f'size="0.022 0.048 0.010" mass="{palm_mass:.4f}" rgba="0.25 0.28 0.34 1"/>\n'
                 f'{tip_indent}    <body name="gripper_finger_left" pos="0 0.006 0.042">\n'
@@ -1191,8 +1234,28 @@ def compile_robot_to_mjcf(
             open_tags.append(f'{"  " * (depth + 1)}</body>')
         robot_body_lines.append("\n".join(open_tags))
 
-    # Static obstacles, conveyors, and dynamic free bodies.
-    obstacle_lines = [_format_obstacle_xml(obs) for obs in obstacles]
+    # Static obstacles (scene obstacles + world-attached component frame.geometry volumes).
+    existing_obs_ids = {obs.id for obs in obstacles}
+    merged_scene_obstacles = list(obstacles)
+    for f_obs in extract_frame_obstacles(config):
+        obs_id = f"frame_geom_{_sanitize_name(f_obs.name.removeprefix('frame:'))}"
+        if obs_id in existing_obs_ids:
+            continue
+        existing_obs_ids.add(obs_id)
+        size_xyz = (
+            f_obs.size_xyz_m
+            if f_obs.shape == "box"
+            else (f_obs.radius_m * 2.0, f_obs.radius_m * 2.0, f_obs.radius_m * 2.0)
+        )
+        merged_scene_obstacles.append(
+            SceneObstacle(
+                id=obs_id,
+                label=f_obs.name,
+                position_xyz=f_obs.position,
+                size_xyz=size_xyz,
+            )
+        )
+    obstacle_lines = [_format_obstacle_xml(obs) for obs in merged_scene_obstacles]
     compiled_conveyors: list[CompiledForgeConveyor] = []
     conveyor_lines: list[str] = []
     for conv in conveyors:

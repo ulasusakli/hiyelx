@@ -146,27 +146,46 @@ async def test_studio_host_library_seed_fork_publish_and_scaffold_config(tmp_pat
         assert st_seed == 200
         seed_doc = json.loads(body_seed)
         seeded_refs = {d["ref"] for d in seed_doc["designs"]}
-        assert "community/so101-arm@1.0.0" in seeded_refs
-        assert "community/hiyelx-bimanual-starter@1.0.0" in seeded_refs
+        assert {
+            "community/hiyelx/discobolus-a6@1.0.0",
+            "community/hiyelx/kouros-s5@1.0.0",
+            "community/hiyelx/laocoon-b8@1.0.0",
+            "community/hiyelx/nike-r2@1.0.0",
+            "community/hiyelx/apollo-g2@1.0.0",
+        } <= seeded_refs
 
-        # 2. Fork SO-101 from community into private workspace ws_lab
+        # Legacy alias ref resolves seamlessly to canonical sculpture design
+        st_alias, body_alias = await _post_json(
+            host,
+            "/api/v1/library/designs",
+            token,
+            {
+                "action": "detail",
+                "ref": "community/hiyelx/bimanual-starter@1.0.0",
+                "workspace_id": "ws_lab",
+            },
+        )
+        assert st_alias == 200
+        assert json.loads(body_alias)["design"]["ref"] == "community/hiyelx/laocoon-b8@1.0.0"
+
+        # 2. Fork Kouros S5 from @hiyelx community into private workspace ws_lab
         st_fork, body_fork = await _post_json(
             host,
             "/api/v1/library/designs",
             token,
             {
                 "action": "fork",
-                "ref": "community/so101-arm@1.0.0",
+                "ref": "community/hiyelx/kouros-s5@1.0.0",
                 "workspace_id": "ws_lab",
                 "target_visibility": "workspace",
                 "target_workspace_id": "ws_lab",
-                "new_id": "so101-bench",
+                "new_id": "kouros-bench",
             },
         )
         assert st_fork == 200
         fork_doc = json.loads(body_fork)
-        assert fork_doc["design"]["ref"] == "workspace/ws_lab/so101-bench@1.0.0"
-        assert fork_doc["design"]["forked_from"] == "community/so101-arm@1.0.0"
+        assert fork_doc["design"]["ref"] == "workspace/ws_lab/kouros-bench@1.0.0"
+        assert fork_doc["design"]["forked_from"] == "community/hiyelx/kouros-s5@1.0.0"
 
         # 3. Cross-workspace access denied on forked private design
         st_denied, _ = await _post_json(
@@ -175,20 +194,20 @@ async def test_studio_host_library_seed_fork_publish_and_scaffold_config(tmp_pat
             token,
             {
                 "action": "detail",
-                "ref": "workspace/ws_lab/so101-bench@1.0.0",
+                "ref": "workspace/ws_lab/kouros-bench@1.0.0",
                 "workspace_id": "ws_other",
             },
         )
         assert st_denied == 403
 
-        # 4. Publish forked design to community (with 20-step Forge smoke when MuJoCo installed)
+        # 4. Publish forked design to community under ws_lab's own publisher namespace
         st_pub, body_pub = await _post_json(
             host,
             "/api/v1/library/designs",
             token,
             {
                 "action": "publish",
-                "ref": "workspace/ws_lab/so101-bench@1.0.0",
+                "ref": "workspace/ws_lab/kouros-bench@1.0.0",
                 "workspace_id": "ws_lab",
                 "target_visibility": "community",
                 "run_forge_smoke": is_mujoco_available(),
@@ -196,7 +215,7 @@ async def test_studio_host_library_seed_fork_publish_and_scaffold_config(tmp_pat
         )
         assert st_pub == 200
         pub_doc = json.loads(body_pub)
-        assert pub_doc["design"]["ref"] == "community/so101-bench@1.0.0"
+        assert pub_doc["design"]["ref"] == "community/ws_lab/kouros-bench@1.0.0"
         assert pub_doc["registry_entry"]["verified"] is True
 
         # 5. Scaffold bound hardware hiyelx.yaml with per-joint physical calibration
@@ -206,7 +225,7 @@ async def test_studio_host_library_seed_fork_publish_and_scaffold_config(tmp_pat
             token,
             {
                 "action": "scaffold_config",
-                "ref": "workspace/ws_lab/so101-bench@1.0.0",
+                "ref": "workspace/ws_lab/kouros-bench@1.0.0",
                 "workspace_id": "ws_lab",
                 "backend": "hardware",
                 "physics_engine": "mujoco",
@@ -224,7 +243,7 @@ async def test_studio_host_library_seed_fork_publish_and_scaffold_config(tmp_pat
         scaf_doc = json.loads(body_scaf)
         assert scaf_doc["verification"]["valid"] is True
         reloaded = load_robot_config_from_str(scaf_doc["robot_yaml"])
-        assert reloaded.robot.design_ref == "workspace/ws_lab/so101-bench@1.0.0"
+        assert reloaded.robot.design_ref == "workspace/ws_lab/kouros-bench@1.0.0"
         pan = next(c for c in reloaded.components if c.id.value == "shoulder_pan")
         assert pan.calibration is not None
         assert pan.calibration.direction == -1

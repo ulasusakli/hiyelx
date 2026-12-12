@@ -55,7 +55,7 @@ const BIMANUAL_YAML = [
   "robot:",
   "  id: bimanual-starter",
   "  name: HIYELX Bimanual Starter",
-  "  design_ref: community/hiyelx-bimanual-starter@1.0.0",
+  "  design_ref: community/hiyelx/bimanual-starter@1.0.0",
   "components:",
   "  - id: left_shoulder_pitch",
   "    category: actuator",
