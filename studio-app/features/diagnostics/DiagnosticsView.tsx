@@ -47,8 +47,25 @@ export function DiagnosticsView({
   return (
     <section
       aria-label="Diagnostics and Debugging"
-      className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200/80 bg-[#f6f8fb] text-slate-900 lg:grid-cols-12 lg:divide-x lg:divide-y-0"
+      className="flex min-h-0 flex-1 flex-col bg-[#f6f8fb] text-slate-900"
     >
+      <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-6 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <AlertOctagon className="h-4 w-4 text-blue-600" aria-hidden="true" />
+          <span className="text-xs font-semibold text-slate-900">Diagnostics</span>
+          <span className="text-slate-300">·</span>
+          <span className="font-mono text-[11px] text-slate-500">
+            {logs.length} event{logs.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        <StatusBadge tone={activeFaults.length > 0 ? "error" : "success"}>
+          {activeFaults.length > 0
+            ? `${activeFaults.length} active fault${activeFaults.length === 1 ? "" : "s"}`
+            : "No active faults"}
+        </StatusBadge>
+      </div>
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200/80 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
       <div className="flex min-h-0 flex-col bg-white lg:col-span-7">
         <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-200/80 bg-slate-50/80 p-3.5">
           <div className="relative min-w-[180px] flex-1">
@@ -194,6 +211,7 @@ export function DiagnosticsView({
             ))}
           </div>
         )}
+      </div>
       </div>
     </section>
   );

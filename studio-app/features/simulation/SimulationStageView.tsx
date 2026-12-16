@@ -1807,20 +1807,19 @@ function SimulationStageWorkspace({
           fetchMeshBuffer={fetchLibraryMesh}
         />
 
-        {/* Floating Top-Left Context Pill + Logical Back-Link to Motion Planning */}
-        <div className="pointer-events-none absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2">
-          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-200/90 bg-white/92 px-3 py-1.5 shadow-xs backdrop-blur-xl">
-            <span className="rounded-md bg-emerald-600 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider text-white uppercase">
-              3 · Physics Twin
+        {/* Floating Top-Left Machine Context Pill + Motion Back-Link */}
+        <div className="pointer-events-none absolute top-3.5 left-3.5 z-10 flex flex-wrap items-center gap-2">
+          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-xs backdrop-blur-xl">
+            <span className="max-w-[180px] truncate text-[11.5px] font-semibold text-slate-950">
+              {robotConfig?.robot.name ?? chain.label}
             </span>
-            <span className="font-semibold tracking-[0.04em] text-slate-900">HIYELX Robotics</span>
-            <span className="text-slate-300">/</span>
-            <span className="font-medium text-slate-700">{CAMERA_LABELS[camera].full}</span>
             <span className="text-slate-300">·</span>
-            <span className="text-slate-600">{ENGINE_LABELS[physicsEngine]}</span>
+            <span className="text-[11px] font-medium text-slate-600">
+              {ENGINE_LABELS[physicsEngine]}
+            </span>
             <span className="text-slate-300">·</span>
             <span className="font-mono text-[10.5px] text-slate-500">
-              {chain.joints.length}-DOF · R {maxReachM.toFixed(2)}m
+              {chain.joints.length}-DOF · {CAMERA_LABELS[camera].full}
             </span>
           </div>
 
@@ -1828,7 +1827,7 @@ function SimulationStageWorkspace({
             <button
               type="button"
               onClick={onOpenMotion}
-              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/92 px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-xs backdrop-blur-xl transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/92 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-xl transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               Edit Motion Plan
@@ -1880,13 +1879,13 @@ function SimulationStageWorkspace({
           </div>
         )}
 
-        {/* Floating Top-Right Safety Status, Read-Only Lock, Safe Stop & Inspector Toggle */}
+        {/* Unified Top-Right Safety Status, Read-Only Lock, Safe Stop & Inspector Bar */}
         <div
-          className={`absolute top-4 z-10 flex items-center gap-2 transition-all ${
-            inspectorOpen ? "right-[368px]" : "right-4"
+          className={`absolute top-3.5 z-10 flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white/92 p-1 shadow-xs backdrop-blur-xl transition-all ${
+            inspectorOpen ? "right-[368px]" : "right-3.5"
           }`}
         >
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/92 px-3 py-1 font-mono text-[10.5px] font-medium text-slate-700 shadow-xs backdrop-blur-xl">
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-50 px-2.5 py-1 font-mono text-[10.5px] font-medium text-slate-700">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 safeStopped
@@ -1899,13 +1898,15 @@ function SimulationStageWorkspace({
             {safeStopped ? "SAFE-STOP ACTIVE" : running ? "50 Hz · Running" : "50 Hz · Ready"}
           </span>
 
+          <div className="h-4 w-px bg-slate-200" aria-hidden="true" />
+
           <button
             type="button"
             onClick={() => setReadOnlyLocked((locked) => !locked)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-medium shadow-xs backdrop-blur-xl transition ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
               readOnlyLocked
-                ? "border-slate-200 bg-white/92 text-slate-700 hover:border-slate-300 hover:bg-white"
-                : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                ? "text-slate-700 hover:bg-slate-100"
+                : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
             }`}
           >
             {readOnlyLocked ? (
@@ -1928,21 +1929,23 @@ function SimulationStageWorkspace({
                 ? handleResetSimulation()
                 : triggerSafeStop("Operator triggered emergency safe_stop()")
             }
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-semibold shadow-xs backdrop-blur-xl transition ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
               safeStopped
-                ? "border-rose-600 bg-rose-600 text-white hover:bg-rose-700"
-                : "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white"
+                ? "bg-rose-600 text-white hover:bg-rose-700"
+                : "bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white"
             }`}
           >
             <AlertOctagon className="h-3.5 w-3.5" aria-hidden="true" />
             {safeStopped ? "Reset Sim" : "Safe Stop"}
           </button>
 
+          <div className="h-4 w-px bg-slate-200" aria-hidden="true" />
+
           <button
             type="button"
             aria-label={inspectorOpen ? "Collapse simulation inspector" : "Expand simulation inspector"}
             onClick={() => setInspectorOpen((v) => !v)}
-            className="grid h-8 w-8 place-items-center rounded-xl border border-slate-200/90 bg-white/92 text-slate-600 shadow-xs backdrop-blur-xl transition hover:bg-white hover:text-slate-950"
+            className="grid h-7 w-7 place-items-center rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-950"
           >
             {inspectorOpen ? (
               <PanelRightClose className="h-4 w-4" aria-hidden="true" />
@@ -2185,9 +2188,9 @@ function SimulationStageWorkspace({
                         Dynamic Conveyor Pick — Live Belt Intercept
                       </option>
                       <option value="pick_and_place">Pick &amp; Place — Target A → B · 50 Hz</option>
-                      <option value="limit_sweep">Hız Sınır Testi — Max RPM / Tork zarfı</option>
-                      <option value="obstacle_scan">Engel Tarama — Clearance ≥ 25 mm</option>
-                      <option value="fault_stress">Stress &amp; Fault — Otomatik safe_stop()</option>
+                      <option value="limit_sweep">Speed &amp; Torque Envelope Sweep</option>
+                      <option value="obstacle_scan">Obstacle Clearance Scan (≥ 25 mm)</option>
+                      <option value="fault_stress">Stress &amp; Fault — Auto safe_stop()</option>
                     </select>
                   </div>
 

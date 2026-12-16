@@ -79,12 +79,12 @@ export function MonitorView({
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-[11px] font-semibold tracking-wider text-blue-600 uppercase">
-              Live Telemetry Monitor · Local SSE
-            </p>
-            <h2 className="mt-0.5 text-lg font-semibold tracking-tight text-slate-900">
-              Bounded Time-Series &amp; Runtime Health
+            <h2 className="text-lg font-semibold tracking-tight text-slate-950">
+              Live Telemetry
             </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Real-time local SSE stream and bounded time-series health.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

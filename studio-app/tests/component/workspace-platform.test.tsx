@@ -1,6 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  createDefaultWorkspacePlatformState,
+  resolveStudioRuntimeEnv,
+  saveWorkspacePlatformState,
+} from "@hiyelx/workspace-engine";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
 
@@ -20,31 +25,62 @@ afterEach(() => {
 });
 
 describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations (Teams), Bespoke Machines & 3-Mode Machine Configuration Studio", () => {
-  it("supports editable neutral Local Account, API Keys, Google Sign-In, and Email Account Registration on auth.hiyelx.com", () => {
+  it("operates the simplified 2-tab Profile & Preferences drawer (HIYELX Pulse/Forge branding, zero dead cloud API keys or debug preview buttons)", () => {
     render(<StudioApp />);
 
     // Local mode opens with a neutral user-editable account (no hardcoded founder identity)
     expect(screen.getByText("Local Engineer")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
-    expect(
-      screen.getByRole("dialog", { name: "HIYELX User Profile and Security" }),
-    ).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "HIYELX User Profile and Preferences" });
+    expect(dialog).toBeInTheDocument();
+
+    // 2 clean tabs only: Profile & Preferences
+    const tabs = within(dialog).getByRole("tablist", { name: "Profile settings sections" });
+    expect(within(tabs).getByRole("tab", { name: "Profile" })).toHaveAttribute("aria-selected", "true");
+    expect(within(tabs).getByRole("tab", { name: "Preferences" })).toBeInTheDocument();
+
+    // Dead v2.0 cloud API keys & debug preview buttons are gone
+    expect(within(dialog).queryByText(/Scoped API Keys/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Generate Key/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Preview auth\.hiyelx\.com/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Preview First-Run Onboarding/i })).not.toBeInTheDocument();
 
     // Every local user can customize their own Name & Email locally
-    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Deniz Kaya" } });
-    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "deniz@lab.local" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Profile" }));
-    expect(screen.getByRole("status")).toHaveTextContent("Profile saved locally");
+    fireEvent.change(within(dialog).getByLabelText("Full Name"), { target: { value: "Deniz Kaya" } });
+    fireEvent.change(within(dialog).getByLabelText("Email"), { target: { value: "deniz@lab.local" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Profile" }));
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Profile saved locally");
     expect(screen.getAllByText("Deniz Kaya").length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.change(screen.getByLabelText("New API key name"), {
-      target: { value: "Bursa CI Deploy Key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Generate Key" }));
-    expect(screen.getByText("Bursa CI Deploy Key")).toBeInTheDocument();
+    // Switch to Preferences tab -> HIYELX Pulse (50 Hz) & HIYELX Forge (500 Hz), no raw MuJoCo/PyBullet labels
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Preferences" }));
+    const engineGroup = within(dialog).getByRole("radiogroup", { name: "Default simulation engine" });
+    expect(engineGroup).toHaveTextContent("HIYELX Pulse");
+    expect(engineGroup).toHaveTextContent("50 Hz");
+    expect(engineGroup).toHaveTextContent("HIYELX Forge");
+    expect(engineGroup).toHaveTextContent("500 Hz");
+    expect(dialog).not.toHaveTextContent("PyBullet");
+    expect(dialog).not.toHaveTextContent("MuJoCo Rigid-Body");
 
-    fireEvent.click(screen.getByRole("button", { name: /Preview auth\.hiyelx\.com/ }));
+    const forgeRadio = within(engineGroup).getByRole("radio", { name: /HIYELX Forge/i });
+    fireEvent.click(forgeRadio);
+    expect(forgeRadio).toHaveAttribute("aria-checked", "true");
+
+    const motionSelect = within(dialog).getByLabelText("Default motion profile") as HTMLSelectElement;
+    fireEvent.change(motionSelect, { target: { value: "s_curve" } });
+    expect(motionSelect.value).toBe("s_curve");
+    expect(within(dialog).getByRole("status")).toHaveTextContent("Saved");
+  });
+
+  it("supports Google Sign-In and Email Account Registration when cloud session is unauthenticated", () => {
+    const base = createDefaultWorkspacePlatformState(resolveStudioRuntimeEnv());
+    saveWorkspacePlatformState({
+      ...base,
+      session: { ...base.session, authenticated: false, profile: null },
+    });
+
+    render(<StudioApp />);
     expect(screen.getByLabelText("HIYELX Authentication Gate")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeInTheDocument();
 
@@ -60,25 +96,39 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
 
     expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
     expect(screen.getByText("Selin Yılmaz")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
-    fireEvent.click(screen.getByRole("button", { name: /Preview auth\.hiyelx\.com/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Continue with Google/ }));
-    expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
   });
 
-  it("operates Workspace Settings: General, Locations (Teams), Billing, Members (1/1 Pre-Seed), and My Workspaces", () => {
+  it("operates simplified 3-tab Workspace Settings (General, Teams / Locations, Workspaces) without fake Billing, locked Members, or cloud Data Region", () => {
     render(<StudioApp />);
 
-    // Decluttered UI: no top navbar Settings, no sidebar +New workspace, no Fragments Library, no Open Machine/Simulate card buttons
+    // Decluttered UI: no top navbar Settings, no sidebar +New workspace, no Fragments Library, no pulsing runtime card
     expect(screen.queryByRole("button", { name: "Open Workspace Settings" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Fragments Library/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open Machine" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Simulate" })).not.toBeInTheDocument();
-    expect(screen.getByText("Local-First Runtime Active")).toBeInTheDocument();
+    expect(screen.queryByText("Local-First Runtime Active")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Workspace Settings/ }));
-    expect(screen.getByLabelText("HIYELX Workspace Settings")).toBeInTheDocument();
+    const settings = screen.getByLabelText("HIYELX Workspace Settings");
+    expect(settings).toBeInTheDocument();
+
+    // Exactly 3 real working tabs; no Payments & Billing or Members & Invites tabs
+    const tablist = within(settings).getByRole("tablist", { name: "Workspace settings sections" });
+    expect(within(tablist).getByRole("tab", { name: /General/ })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: /Teams \/ Locations/ })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: /Workspaces/ })).toBeInTheDocument();
+    expect(within(tablist).queryByRole("tab", { name: /Payments & Billing/ })).not.toBeInTheDocument();
+    expect(within(tablist).queryByRole("tab", { name: /Members & Invites/ })).not.toBeInTheDocument();
+
+    // Honest Local-First Pre-Seed Edition info card & no inactive cloud Data Region selector
+    expect(within(settings).getByLabelText("Local-First Pre-Seed Edition")).toBeInTheDocument();
+    expect(within(settings).queryByLabelText("General data region")).not.toBeInTheDocument();
+
+    // HIYELX Pulse / Forge engine branding (no raw MuJoCo/PyBullet labels)
+    const engineSelect = within(settings).getByLabelText("Workspace default simulation engine");
+    expect(engineSelect).toHaveTextContent("HIYELX Pulse · 50 Hz");
+    expect(engineSelect).toHaveTextContent("HIYELX Forge · 500 Hz");
+    expect(engineSelect).not.toHaveTextContent("PyBullet");
 
     fireEvent.change(screen.getByLabelText("Workspace Name"), {
       target: { value: "HIYELX Bursa HQ" },
@@ -87,33 +137,24 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByRole("status")).toHaveTextContent("Workspace settings saved");
     expect(screen.getAllByText("HIYELX Bursa HQ").length).toBeGreaterThanOrEqual(1);
 
-    fireEvent.click(screen.getByRole("tab", { name: /Payments & Billing/ }));
-    expect(screen.getByText("Pre-Seed Local Developer")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Company / Organization Legal Name"), {
-      target: { value: "HIYELX Physical AI A.S." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save Billing Profile" }));
-    expect(screen.getByRole("status")).toHaveTextContent("Billing details saved");
-
-    fireEvent.click(screen.getByRole("tab", { name: /Members & Invites/ }));
-    expect(screen.getByText("1 / 1 Seat Active")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Invite \(Post-Seed\)/ })).toBeDisabled();
-
-    fireEvent.click(screen.getByRole("tab", { name: /My Workspaces/ }));
+    fireEvent.click(within(tablist).getByRole("tab", { name: /Workspaces/ }));
     fireEvent.click(screen.getByRole("button", { name: "Create Workspace" }));
-    expect(screen.getByRole("dialog", { name: "Create Workspace" })).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Workspace Name"), {
+    const createDialog = screen.getByRole("dialog", { name: "Create Workspace" });
+    expect(createDialog).toBeInTheDocument();
+    expect(within(createDialog).queryByLabelText("Workspace data region")).not.toBeInTheDocument();
+    expect(within(createDialog).queryByLabelText("Workspace plan tier")).not.toBeInTheDocument();
+
+    fireEvent.change(within(createDialog).getByLabelText("Workspace Name"), {
       target: { value: "Istanbul R&D Cell" },
     });
-    const createButtons = screen.getAllByRole("button", { name: "Create Workspace" });
-    fireEvent.click(createButtons[createButtons.length - 1]!);
-    expect(screen.getByText("My Workspaces (2)")).toBeInTheDocument();
+    fireEvent.click(within(createDialog).getByRole("button", { name: "Create Workspace" }));
+    expect(screen.getByText("Workspaces (2)")).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { level: 3, name: "Istanbul R&D Cell" }),
     ).toBeInTheDocument();
   });
 
-  it("manages flat Locations (Teams) inside Workspace Settings, shows active/total counts in sidebar, and opens clickable machine cards", () => {
+  it("manages flat Teams / Locations inside Workspace Settings, shows active/total counts in sidebar, and opens clickable machine cards", () => {
     render(<StudioApp />);
 
     // Sidebar Locations are clean read-only navigation (no inline Add/Edit/Delete buttons in sidebar)
@@ -133,9 +174,9 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       }),
     ).toBeInTheDocument();
 
-    // 1. Manage Locations (Teams) inside Workspace Settings -> Locations (Teams)
+    // 1. Manage Teams / Locations inside Workspace Settings
     fireEvent.click(screen.getByRole("button", { name: /Workspace Settings/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /Locations \(Teams\)/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Teams \/ Locations/ }));
     expect(screen.queryByLabelText("Parent location")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Location name"), {
       target: { value: "Welding Team B" },
@@ -179,24 +220,33 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     });
     fireEvent.click(screen.getByRole("button", { name: /Create Machine/ }));
 
-    // Opens directly into Machine Configuration Studio -> Connection Topology Canvas
+    // Opens directly into Machine Configuration Studio -> Builder (Components & Frames default!)
     expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
+    expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
+
+    // Clean 2-tab primary switcher (Builder · Code); Connection lives in top-level Connect tab
+    const modeSwitcher = screen.getByRole("tablist", { name: "Machine configuration mode switcher" });
+    expect(within(modeSwitcher).getByRole("tab", { name: "Builder" })).toHaveAttribute("aria-selected", "true");
+    expect(within(modeSwitcher).getByRole("tab", { name: "Code" })).toBeInTheDocument();
+    expect(within(modeSwitcher).queryByRole("tab", { name: "Connection" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Configuration mode rail")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Machine Multi-Part Tree Bar")).not.toBeInTheDocument();
+
+    // Secondary Parts & Topology toggle opens Multi-Part Topology without duplicate PythonConnectPanel
+    fireEvent.click(screen.getByRole("button", { name: /Parts & Topology/ }));
     expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
     expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Connect Python to Your Machine")).not.toBeInTheDocument();
     expect(screen.getByText("HIYELX Cloud")).toBeInTheDocument();
     expect(screen.getByText("Not Active")).toBeInTheDocument();
     expect(screen.getByText("Direct Local Link")).toBeInTheDocument();
-
-    // Single unified 3-tab switcher (Connection · Builder · Code); duplicate right rail removed
-    expect(screen.getByRole("tablist", { name: "Machine configuration mode switcher" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Configuration mode rail")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Machine Multi-Part Tree Bar")).not.toBeInTheDocument();
   });
 
   it("operates the Sim-First Connection Topology Canvas with HIYELX Pulse/Forge branding, auto sim:// hostnames, hidden sim timing, and inline Sub/Remote Part management", () => {
     render(<StudioApp />);
 
     fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
+    fireEvent.click(screen.getByRole("button", { name: /Parts & Topology/ }));
     expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
     expect(screen.getByLabelText("Connection preflight status")).toHaveTextContent(
       /hiyelx\.yaml v3 Valid/,
@@ -281,12 +331,8 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
   it("operates Robot Builder tree, direct port-to-port linking, Undo/Redo, Hide Links, spacious JSON + Publisher README drawer, Code file tree, and live Motion sync on Save", () => {
     render(<StudioApp />);
 
-    // Open Apex 6-DOF Assembly Cell #04 -> opens Connection Mode first
+    // Open Discobolus A6 -> lands directly in Builder (Components & Frames)
     fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
-    expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
-
-    // Switch to Builder via unified 3-tab switcher
-    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
     expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
     expect(screen.getByRole("tree", { name: "Machine organization tree" })).toBeInTheDocument();
     expect(screen.getByLabelText("Component Architecture Flowchart")).toBeInTheDocument();
@@ -398,8 +444,8 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "+ Schedule Job" }));
     expect(screen.getByText("Hourly Encoder Check")).toBeInTheDocument();
 
-    // Attach Sub-Part & Remote Part cleanly inside Connection tab (single responsibility!)
-    fireEvent.click(screen.getByRole("tab", { name: "Connection" }));
+    // Attach Sub-Part & Remote Part cleanly inside Parts & Topology toggle (single responsibility!)
+    fireEvent.click(screen.getByRole("button", { name: /Parts & Topology/ }));
     fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
     fireEvent.change(screen.getByLabelText("Part Name"), {
       target: { value: "Force MCU Node" },
@@ -460,15 +506,15 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     ).not.toBeInTheDocument();
   });
 
-  it("runs clean First-Run Onboarding (Workspace -> Location/Team -> Bespoke Machine) while local mode opens HIYELX Local Workspace", () => {
+  it("runs clean First-Run Onboarding (Workspace -> Location/Team -> Bespoke Machine) when onboardingRequired is active", () => {
+    const base = createDefaultWorkspacePlatformState(resolveStudioRuntimeEnv());
+    saveWorkspacePlatformState({
+      ...base,
+      onboardingRequired: true,
+    });
+
     render(<StudioApp />);
 
-    expect(
-      screen.getByRole("heading", { level: 1, name: /HIYELX Local Workspace/ }),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
-    fireEvent.click(screen.getByRole("button", { name: "Preview First-Run Onboarding" }));
     expect(screen.getByLabelText("HIYELX First-Run Workspace Onboarding")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Workspace Name"), {
@@ -489,14 +535,16 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: /Create Machine & Configure/ }));
 
     expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
-    expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
+    expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
     expect(screen.getAllByText("Bespoke Welder 01").length).toBeGreaterThanOrEqual(1);
   });
 
-  it("enforces fail-closed Pre-Flight + 3D Sim gate on Deployments & Zero-Touch defaults directly from sidebar", () => {
+  it("enforces fail-closed Pre-Flight + 3D Sim gate on Deployments & Zero-Touch defaults via Command Palette", () => {
     render(<StudioApp />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Deployments/ }));
+    expect(screen.queryByRole("button", { name: /^Deployments$/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Open Deployments/ }));
     expect(
       screen.getByLabelText("HIYELX Canary Deployments and Zero-Touch Provisioning"),
     ).toBeInTheDocument();

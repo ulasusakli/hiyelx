@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Building2, Globe, Layers, X } from "lucide-react";
+import { Building2, Layers, X } from "lucide-react";
 import {
   slugifyName,
   type DataRegion,
@@ -24,15 +24,13 @@ export function WorkspaceOnboardingModal({
   readonly onCreateWorkspace: (input: CreateWorkspaceInput) => void;
 }) {
   const [name, setName] = useState("");
-  const [dataRegion, setDataRegion] = useState<DataRegion>("local-only");
-  const [planTier, setPlanTier] = useState<WorkspacePlanTier>("local");
   const [locationTemplate, setLocationTemplate] = useState<"factory-floor" | "rd-lab">(
-    "factory-floor",
+    "rd-lab",
   );
 
   if (!open) return null;
 
-  const slug = slugifyName(name || "my-robotics-fleet");
+  const slug = slugifyName(name || "my-robotics-workspace");
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -41,8 +39,8 @@ export function WorkspaceOnboardingModal({
     onCreateWorkspace({
       name: cleanName,
       slug: slugifyName(cleanName),
-      dataRegion,
-      planTier,
+      dataRegion: "local-only",
+      planTier: "local",
       locationTemplate,
     });
     setName("");
@@ -55,7 +53,7 @@ export function WorkspaceOnboardingModal({
         role="dialog"
         aria-modal="true"
         aria-label="Create Workspace"
-        className="w-full max-w-[520px] overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+        className="w-full max-w-[460px] overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -63,9 +61,9 @@ export function WorkspaceOnboardingModal({
               <Building2 className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-950">Create HIYELX Workspace</h2>
-              <p className="font-mono text-[10.5px] text-slate-400">
-                Organization · RBAC · Nested Locations · Fragments
+              <h2 className="text-sm font-semibold text-slate-950">Create Workspace</h2>
+              <p className="text-[11px] text-slate-500">
+                Organize teams and machines locally
               </p>
             </div>
           </div>
@@ -90,81 +88,47 @@ export function WorkspaceOnboardingModal({
               required
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="e.g. Anatolia Robotics Factory"
+              placeholder="e.g. Istanbul R&D Cell"
               className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
             />
-            <p className="mt-1.5 font-mono text-[10.5px] text-slate-500">
-              URL: <span className="text-blue-600">https://app.hiyelx.com/w/{slug}</span>
+            <p className="mt-1.5 font-mono text-[10.5px] text-slate-400">
+              Slug: <span className="text-slate-600">/{slug}</span>
             </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="text-xs font-semibold text-slate-700">
-              <span className="inline-flex items-center gap-1">
-                <Globe className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                Data Region
-              </span>
-              <select
-                aria-label="Workspace data region"
-                value={dataRegion}
-                onChange={(event) => setDataRegion(event.target.value as DataRegion)}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-normal text-slate-900"
-              >
-                <option value="local-only">Local-Only (Air-Gapped)</option>
-                <option value="eu-central">EU-Central (Frankfurt)</option>
-                <option value="us-east">US-East (Virginia)</option>
-              </select>
-            </label>
-
-            <label className="text-xs font-semibold text-slate-700">
-              Workspace Tier
-              <select
-                aria-label="Workspace plan tier"
-                value={planTier}
-                onChange={(event) => setPlanTier(event.target.value as WorkspacePlanTier)}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-normal text-slate-900"
-              >
-                <option value="local">Local Developer (Free)</option>
-                <option value="starter">Starter Fleet</option>
-                <option value="pro">Pro Operations</option>
-                <option value="enterprise">Enterprise Multi-Site</option>
-              </select>
-            </label>
           </div>
 
           <div>
             <p className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
               <Layers className="h-3 w-3 text-slate-400" aria-hidden="true" />
-              Initial Location Tree Template (up to 3 levels)
+              Initial Team Layout
             </p>
             <div className="mt-2 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLocationTemplate("factory-floor")}
-                className={`rounded-2xl border p-3 text-left transition ${
-                  locationTemplate === "factory-floor"
-                    ? "border-blue-500 bg-blue-50/60"
-                    : "border-slate-200 bg-white hover:border-slate-300"
-                }`}
-              >
-                <p className="text-xs font-semibold text-slate-900">Factory Floor (3-Level)</p>
-                <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                  Production › Bursa Factory › Assembly Cell A · Staging › Pilot Line · R&D Lab
-                </p>
-              </button>
-
               <button
                 type="button"
                 onClick={() => setLocationTemplate("rd-lab")}
                 className={`rounded-2xl border p-3 text-left transition ${
                   locationTemplate === "rd-lab"
-                    ? "border-blue-500 bg-blue-50/60"
+                    ? "border-blue-500 bg-blue-50/50"
                     : "border-slate-200 bg-white hover:border-slate-300"
                 }`}
               >
-                <p className="text-xs font-semibold text-slate-900">R&D Simulation Lab</p>
+                <p className="text-xs font-semibold text-slate-900">R&amp;D Lab</p>
                 <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                  R&D Lab › Simulation Bench 01 — fast prototyping without production gates.
+                  Single clean lab team for fast prototyping and simulation.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLocationTemplate("factory-floor")}
+                className={`rounded-2xl border p-3 text-left transition ${
+                  locationTemplate === "factory-floor"
+                    ? "border-blue-500 bg-blue-50/50"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
+              >
+                <p className="text-xs font-semibold text-slate-900">Multi-Team Cell</p>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                  Separate teams for assembly cells, pilot line, and testing.
                 </p>
               </button>
             </div>

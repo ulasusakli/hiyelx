@@ -97,7 +97,6 @@ import {
   ConnectionTopologyCanvas,
   type ConnectionNodeSelection,
 } from "./ConnectionTopologyCanvas.tsx";
-import { PythonConnectPanel } from "./PythonConnectPanel.tsx";
 import {
   resolveHiyelxSimEngine,
   type ForgeKernelStatus,
@@ -218,7 +217,7 @@ function computeComponentFlowchartLayout(
 }
 
 export function MachineConfigurationStudio({
-  initialMode = "connection",
+  initialMode = "builder",
   initialBuilderPanel = null,
   onClearInitialBuilderPanel,
   workspace,
@@ -280,6 +279,7 @@ export function MachineConfigurationStudio({
   onAddPart,
   onUpdatePart,
   onRemovePart,
+  onOpenConnect,
 }: {
   readonly initialMode?: MachineConfigMode;
   readonly initialBuilderPanel?:
@@ -394,7 +394,9 @@ export function MachineConfigurationStudio({
   readonly onRemovePart: (partId: string) => void;
   readonly onOpenMotion?: () => void;
   readonly onOpenSimulation?: () => void;
+  readonly onOpenConnect?: () => void;
 }) {
+  void localApiKeyHint;
   const [activeMode, setActiveMode] = useState<MachineConfigMode>(
     initialBuilderPanel === "connection"
       ? "connection"
@@ -865,39 +867,15 @@ export function MachineConfigurationStudio({
         aria-label="Configuration Sidebar"
         className="flex w-[296px] shrink-0 flex-col border-r border-slate-200/80 bg-white"
       >
-        {/* Clean Sidebar Mode Header */}
-        <div className="border-b border-slate-100 px-4 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="font-mono text-[9.5px] font-semibold tracking-wider text-blue-600 uppercase">
-                {activeMode === "connection"
-                  ? "Mode 1 · Connection"
-                  : activeMode === "builder"
-                    ? "Mode 2 · Robot Builder"
-                    : "Mode 3 · Code"}
-              </p>
-              <h2 className="truncate text-xs font-semibold text-slate-950">{machine.name}</h2>
-            </div>
-            <span
-              className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
-                connectedOrigin
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-slate-200 bg-slate-50 text-slate-500"
-              }`}
-            >
-              {connectedOrigin ? "ONLINE" : "LOCAL"}
-            </span>
-          </div>
-
-          {/* Single Unified 3-Mode Tab Switcher (Connection · Builder · Code) */}
+        {/* Clean 2-Mode Primary Switcher (Builder · Code) — Connect lives in top-level nav */}
+        <div className="border-b border-slate-100 px-3.5 py-3">
           <div
             role="tablist"
             aria-label="Machine configuration mode switcher"
-            className="mt-2.5 grid grid-cols-3 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5"
+            className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5"
           >
             {(
               [
-                { id: "connection" as const, label: "Connection", icon: Plug },
                 { id: "builder" as const, label: "Builder", icon: Network },
                 { id: "code" as const, label: "Code", icon: Code2 },
               ] as const
@@ -911,13 +889,16 @@ export function MachineConfigurationStudio({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveMode(tab.id)}
-                  className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
                     active
                       ? "bg-white text-slate-950 shadow-2xs"
                       : "text-slate-500 hover:text-slate-900"
                   }`}
                 >
-                  <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${active ? "text-blue-600" : "text-slate-400"}`}
+                    aria-hidden="true"
+                  />
                   {tab.label}
                 </button>
               );
@@ -1548,7 +1529,7 @@ export function MachineConfigurationStudio({
           </div>
         )}
 
-        {/* LEFT SIDEBAR BODY — MODE 3: SIMPLIFIED 3-GROUP CODE EXPLORER */}
+        {/* LEFT SIDEBAR BODY — CODE EXPLORER */}
         {activeMode === "code" && (
           <CodeSidebar
             machineSlug={machine.slug}
@@ -1561,6 +1542,39 @@ export function MachineConfigurationStudio({
             diagnostics={diagnostics}
           />
         )}
+
+        {/* Secondary Advanced Toggle: Multi-Part Topology & Runtime Node Settings */}
+        <div className="mt-auto border-t border-slate-100 p-2.5">
+          <button
+            type="button"
+            aria-pressed={activeMode === "connection"}
+            onClick={() =>
+              setActiveMode((prev) => (prev === "connection" ? "builder" : "connection"))
+            }
+            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-[11.5px] font-medium transition ${
+              activeMode === "connection"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Plug
+                className={`h-3.5 w-3.5 ${activeMode === "connection" ? "text-blue-400" : "text-slate-400"}`}
+                aria-hidden="true"
+              />
+              Parts &amp; Topology
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 font-mono text-[9.5px] ${
+                activeMode === "connection"
+                  ? "bg-white/15 text-slate-200"
+                  : "bg-slate-100 text-slate-500"
+              }`}
+            >
+              {machine.parts.length} {machine.parts.length === 1 ? "part" : "parts"}
+            </span>
+          </button>
+        </div>
       </aside>
 
       {/* =========================================================================
@@ -1696,22 +1710,22 @@ export function MachineConfigurationStudio({
                       Inspect in Code →
                     </button>
                   )}
+                  {onOpenConnect && (
+                    <button
+                      type="button"
+                      onClick={onOpenConnect}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                    >
+                      <Plug className="h-3 w-3 text-blue-600" aria-hidden="true" />
+                      Python SDK Connect →
+                    </button>
+                  )}
                   <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-medium text-slate-500">
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
                     Local-First · safe_stop() Ready
                   </span>
                 </div>
               </div>
-
-              {/* Guided Python Environment + Machine Address + Local API Key + Live Machine Ping */}
-              <PythonConnectPanel
-                machine={machine}
-                robotConfig={robotConfig}
-                connectedOrigin={connectedOrigin}
-                apiClient={apiClient}
-                localApiKeyHint={localApiKeyHint}
-                onStatusMessage={setStatusBanner}
-              />
             </div>
           </div>
         )}

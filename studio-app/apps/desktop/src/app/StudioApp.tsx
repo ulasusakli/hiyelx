@@ -7,12 +7,10 @@ import {
   Command,
   Compass,
   History,
-  PlaySquare,
   Plug,
   Save,
   Sliders,
   Stethoscope,
-  Terminal,
 } from "lucide-react";
 import {
   StudioApiClient,
@@ -122,6 +120,7 @@ import {
   MachineConfigurationStudio,
   type MachineConfigMode,
 } from "../../../../features/configuration/MachineConfigurationStudio.tsx";
+import { PythonConnectPanel } from "../../../../features/configuration/PythonConnectPanel.tsx";
 import {
   resolveHiyelxSimEngine,
   type ForgeKernelStatus,
@@ -172,7 +171,7 @@ import {
 
 const queryClient = new QueryClient();
 
-type PrimaryWorkspaceSection = "configure" | "motion" | "simulate" | "observe";
+type PrimaryWorkspaceSection = "configure" | "motion" | "simulate" | "connect" | "observe";
 
 const OBSERVE_SUBTABS: readonly {
   readonly id: StudioViewId;
@@ -182,19 +181,17 @@ const OBSERVE_SUBTABS: readonly {
   { id: "replay", label: "Replay", icon: History },
   { id: "monitor", label: "Monitor", icon: Activity },
   { id: "diagnostics", label: "Diagnostics", icon: Stethoscope },
-  { id: "applications", label: "Applications", icon: PlaySquare },
-  { id: "dev-env", label: "DevEnv", icon: Terminal },
 ];
 
 function configModeForView(view: StudioViewId): MachineConfigMode {
-  if (view === "builder" || view === "explorer" || view === "data-flow") return "builder";
   if (view === "config" || view === "diff") return "code";
-  return "connection";
+  return "builder";
 }
 
 function sectionForView(view: StudioViewId): PrimaryWorkspaceSection {
   if (view === "kinematics") return "motion";
   if (view === "simulation") return "simulate";
+  if (view === "connect") return "connect";
   if (
     view === "replay" ||
     view === "monitor" ||
@@ -351,8 +348,8 @@ function StudioWorkbench() {
   >(null);
 
   function handleOpenPythonConnect() {
-    setBuilderPanelRequest("connection");
-    setActiveView("configurator");
+    setBuilderPanelRequest(null);
+    setActiveView("connect");
   }
 
   function handleOpenBuilderEnvironment() {
@@ -395,8 +392,6 @@ function StudioWorkbench() {
   const [newMachineModalOpen, setNewMachineModalOpen] = useState(false);
   const [newMachineDefaultLocationId, setNewMachineDefaultLocationId] = useState<string>("");
   const [settingsTab, setSettingsTab] = useState<WorkspaceSettingsTab>("general");
-  const [authPreviewOpen, setAuthPreviewOpen] = useState(false);
-  const [onboardingPreviewOpen, setOnboardingPreviewOpen] = useState(false);
 
   // Persist project library & workspace state whenever they change.
   useEffect(() => {
@@ -703,7 +698,6 @@ function StudioWorkbench() {
         })),
       };
     });
-    setAuthPreviewOpen(false);
   }
 
   function handleSignInGoogle(payload?: { readonly fullName?: string; readonly email?: string }) {
@@ -750,7 +744,6 @@ function StudioWorkbench() {
         })),
       };
     });
-    setAuthPreviewOpen(false);
     return null;
   }
 
@@ -772,7 +765,6 @@ function StudioWorkbench() {
   function handleContinueLocal() {
     applyAuthenticatedOwner(createLocalDeveloperSession());
     setWorkspaceState((prev) => ({ ...prev, onboardingRequired: false }));
-    setOnboardingPreviewOpen(false);
   }
 
   function handleCompleteFirstRunOnboarding(payload: FirstRunOnboardingPayload) {
@@ -805,7 +797,6 @@ function StudioWorkbench() {
         [bundle.machine.id]: bundle.machine,
       },
     }));
-    setOnboardingPreviewOpen(false);
     hydrateWorkspace(bespokeProject, "configurator");
   }
 
@@ -814,7 +805,6 @@ function StudioWorkbench() {
       ...prev,
       onboardingRequired: false,
     }));
-    setOnboardingPreviewOpen(false);
     setActiveView("projects");
   }
 
@@ -2372,7 +2362,7 @@ function StudioWorkbench() {
     },
     {
       id: "view-workspace-settings",
-      label: "Open Workspace Settings (General · Locations · Billing · Members · Workspaces)",
+      label: "Open Workspace Settings",
       group: "Workspace",
       onRun: () => handleOpenWorkspaceSettings("general"),
     },
@@ -2390,19 +2380,13 @@ function StudioWorkbench() {
     },
     {
       id: "open-profile",
-      label: "Open Engineer Profile & API Keys",
+      label: "Open Engineer Profile & Preferences",
       group: "Account",
       onRun: () => setProfileDrawerOpen(true),
     },
     {
-      id: "preview-auth",
-      label: "Preview auth.hiyelx.com Sign-In Gate",
-      group: "Account",
-      onRun: () => setAuthPreviewOpen(true),
-    },
-    {
       id: "view-configurator",
-      label: "Machine Configuration · Connection Flowchart",
+      label: "Machine Configuration · Overview",
       group: "Configure",
       onRun: () => setActiveView("configurator"),
     },
@@ -2431,6 +2415,12 @@ function StudioWorkbench() {
       onRun: () => setActiveView("simulation"),
     },
     {
+      id: "view-connect",
+      label: "Switch to Python SDK Connect (Connect)",
+      group: "Navigation",
+      onRun: () => setActiveView("connect"),
+    },
+    {
       id: "view-replay",
       label: "Switch to History Replay Player (Observe)",
       group: "Observe",
@@ -2450,19 +2440,19 @@ function StudioWorkbench() {
     },
     {
       id: "view-applications",
-      label: "Switch to Application Studio",
-      group: "Observe",
+      label: "Open Application Studio (Advanced)",
+      group: "Advanced",
       onRun: () => setActiveView("applications"),
     },
     {
       id: "view-dev-env",
-      label: "Switch to Developer Environment",
-      group: "Observe",
+      label: "Open Developer Environment (Advanced)",
+      group: "Advanced",
       onRun: () => setActiveView("dev-env"),
     },
   ];
 
-  if (authPreviewOpen || !workspaceState.session.authenticated) {
+  if (!workspaceState.session.authenticated) {
     return (
       <AuthGateView
         runtimeEnv={runtimeEnv}
@@ -2474,7 +2464,7 @@ function StudioWorkbench() {
     );
   }
 
-  if (onboardingPreviewOpen || workspaceState.onboardingRequired) {
+  if (workspaceState.onboardingRequired) {
     return (
       <FirstRunOnboardingView
         profile={workspaceState.session.profile}
@@ -2570,17 +2560,18 @@ function StudioWorkbench() {
           )}
         </div>
 
-        {/* Center: 4 Pure Primary Workspaces (Shown Only Inside a Machine) */}
+        {/* Center: 5 Clean Primary Machine Workspaces (Shown Only Inside a Machine) */}
         {!inFleetConsole && (
           <nav
             aria-label="Primary studio sections"
-            className="flex items-center gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-1"
+            className="flex items-center gap-0.5 rounded-xl border border-slate-200/80 bg-slate-100/75 p-1"
           >
             {(
               [
                 { id: "configure" as const, label: "Configure", target: "configurator" as const, icon: Sliders },
                 { id: "motion" as const, label: "Motion", target: "kinematics" as const, icon: Compass },
                 { id: "simulate" as const, label: "Simulate", target: "simulation" as const, icon: Box },
+                { id: "connect" as const, label: "Connect", target: "connect" as const, icon: Plug },
                 { id: "observe" as const, label: "Observe", target: "replay" as const, icon: Activity },
               ] as const
             ).map((sec) => {
@@ -2592,7 +2583,7 @@ function StudioWorkbench() {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => setActiveView(sec.target)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                     active
                       ? "bg-white text-slate-900 shadow-2xs"
                       : "text-slate-500 hover:text-slate-900"
@@ -2609,41 +2600,30 @@ function StudioWorkbench() {
                       className="h-1.5 w-1.5 rounded-full bg-emerald-500"
                     />
                   )}
+                  {sec.id === "connect" && connectedOrigin !== null && (
+                    <span
+                      title={`Connected to ${connectedOrigin}`}
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
         )}
 
-        {/* Right: Python SDK Shortcut + Minimal Status + Save + Commands + User Profile */}
+        {/* Right: Minimal Status + Save + Command Trigger + User Profile */}
         <div className="flex items-center gap-2">
           {!inFleetConsole ? (
             <>
-              <button
-                type="button"
-                onClick={handleOpenPythonConnect}
-                aria-label="Open Python SDK Connect"
-                title="Connect Python (hiyelx.Machine) to this machine"
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium shadow-2xs transition ${
-                  connectedOrigin
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-700"
-                }`}
-              >
-                <Plug
-                  className={`h-3.5 w-3.5 ${connectedOrigin ? "text-emerald-600" : "text-blue-600"}`}
-                  aria-hidden="true"
-                />
-                {connectedOrigin ? "SDK Live" : "Python SDK"}
-              </button>
-              <StatusBadge tone={validation.ok && dagValidation.ok ? "success" : "error"}>
-                {validation.ok && dagValidation.ok ? "Config valid" : "Validation error"}
-              </StatusBadge>
+              {(!validation.ok || !dagValidation.ok) && (
+                <StatusBadge tone="error">Validation error</StatusBadge>
+              )}
               <button
                 type="button"
                 disabled={!canSave}
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:shadow-none"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:border disabled:border-slate-200/80 disabled:bg-slate-50 disabled:text-slate-400 disabled:shadow-none"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 {isDirty ? "Save robot.yaml" : "Saved"}
@@ -2658,11 +2638,13 @@ function StudioWorkbench() {
 
           <button
             type="button"
+            aria-label="Commands"
+            title="Open Command Palette (⌘K)"
             onClick={() => setCommandPaletteOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
           >
             <Command className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            Commands
+            <span className="hidden font-mono text-[10.5px] text-slate-400 sm:inline">⌘K</span>
           </button>
 
           {userProfile && (
@@ -2886,6 +2868,7 @@ function StudioWorkbench() {
             onRemovePart={handleRemovePart}
             onOpenMotion={() => setActiveView("kinematics")}
             onOpenSimulation={() => setActiveView("simulation")}
+            onOpenConnect={handleOpenPythonConnect}
           />
         )}
 
@@ -2942,6 +2925,44 @@ function StudioWorkbench() {
               setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
             }}
           />
+        )}
+
+        {activeView === "connect" && (
+          <section
+            aria-label="Machine Python Connect View"
+            className="min-h-0 flex-1 overflow-y-auto bg-[#f6f8fb]"
+          >
+            <div className="mx-auto max-w-[1160px] space-y-4 px-6 py-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-mono text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                    {activeLocationBreadcrumb} · {activeMachineRecord.name}
+                  </p>
+                  <h1 className="mt-0.5 text-lg font-semibold tracking-tight text-slate-950">
+                    Connect Python SDK
+                  </h1>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("kinematics")}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-blue-300 hover:text-blue-700"
+                  >
+                    <Compass className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                    Watch Live in Motion (3D Scene)
+                  </button>
+                </div>
+              </div>
+
+              <PythonConnectPanel
+                machine={activeMachineRecord}
+                robotConfig={validation.ok ? validation.config : null}
+                connectedOrigin={connectedOrigin}
+                apiClient={apiClientRef.current}
+                localApiKeyHint={activeCapabilityToken}
+              />
+            </div>
+          </section>
         )}
 
         {activeView === "replay" && (
@@ -3037,6 +3058,8 @@ function StudioWorkbench() {
         defaultLocationId={newMachineDefaultLocationId}
         onClose={() => setNewMachineModalOpen(false)}
         onCreateMachine={handleCreateMachine}
+        onImportYaml={handleImportYaml}
+        onCreateFromStarter={loadTemplate}
       />
 
       <WorkspaceOnboardingModal
@@ -3052,8 +3075,6 @@ function StudioWorkbench() {
         workspaceName={activeWorkspace.name}
         onClose={() => setProfileDrawerOpen(false)}
         onUpdateProfile={handleUpdateProfile}
-        onPreviewAuthGate={() => setAuthPreviewOpen(true)}
-        onPreviewOnboarding={() => setOnboardingPreviewOpen(true)}
       />
 
       <CommandPalette

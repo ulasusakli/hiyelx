@@ -100,9 +100,8 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     expect(worldTreeAfter).toHaveTextContent("gripper-1");
     expect(worldTreeAfter).toHaveTextContent("z:+196 mm");
 
-    // 6. Open Configure -> Connection -> Verify Python Environment, Machine Address, API Key, connect.py & Live Ping Answer!
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Configure" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Connection" }));
+    // 6. Open top-level Connect tab -> Verify Python Environment, Machine Address, API Key, connect.py & Live Ping Answer!
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Connect" }));
 
     const connectSection = screen.getByLabelText("Connect Python to Your Machine");
     expect(connectSection).toHaveTextContent("uv init palletizer-101-app");

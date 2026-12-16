@@ -24,7 +24,7 @@ function enterDiscobolusMachine() {
   expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
   expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
-  expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
+  expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
 }
 
 describe("HIYELX Studio Web Console & RDE Workbench", () => {
@@ -43,34 +43,40 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
     expect(screen.queryByText("HIYELX Apollo G2 · Gimbal #01")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /All Machines/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^All \(5\)/ }));
     fireEvent.click(screen.getByRole("button", { name: "Mobile" }));
     expect(screen.getByText("HIYELX Nike R2 · AMR #01")).toBeInTheDocument();
     expect(screen.queryByText("HIYELX Discobolus A6 · Cell #01")).not.toBeInTheDocument();
 
-    // Back to All Types, Rename & Duplicate a machine
+    // Back to All Types, Duplicate, Rename & Delete via crisp card ⋯ action menu
     fireEvent.click(screen.getByRole("button", { name: "All Types" }));
     fireEvent.click(
-      screen.getByRole("button", { name: "Duplicate HIYELX Discobolus A6 · Cell #01" }),
+      screen.getByRole("button", { name: "Actions for HIYELX Discobolus A6 · Cell #01" }),
     );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
     expect(screen.getByText("HIYELX Discobolus A6 Copy")).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Edit machine HIYELX Apollo G2 · Gimbal #01" }),
+      screen.getByRole("button", { name: "Actions for HIYELX Apollo G2 · Gimbal #01" }),
     );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
     fireEvent.change(screen.getByLabelText("Rename HIYELX Apollo G2 · Gimbal #01"), {
       target: { value: "HIYELX Apollo G2 · Optical Rig #02" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Confirm machine rename" }));
     expect(screen.getByText("HIYELX Apollo G2 · Optical Rig #02")).toBeInTheDocument();
 
-    // Delete duplicated machine
-    fireEvent.click(screen.getByRole("button", { name: "Delete machine HIYELX Discobolus A6 Copy" }));
+    // Delete duplicated machine via ⋯ menu
+    fireEvent.click(
+      screen.getByRole("button", { name: "Actions for HIYELX Discobolus A6 Copy" }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete machine" }));
     expect(screen.queryByText("HIYELX Discobolus A6 Copy")).not.toBeInTheDocument();
 
-    // Open Replay from clean sidebar Workspace Modules (bottom history.sqlite3 strip removed)
-    expect(screen.queryByRole("button", { name: /Open Replay/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Replay History/ }));
+    // Replay History is removed from Fleet sidebar clutter and accessed via Command Palette or Observe -> Replay
+    expect(screen.queryByRole("button", { name: /Replay History/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch to History Replay Player/ }));
     expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
   });
 
@@ -119,10 +125,13 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeDisabled();
   });
 
-  it("creates starter machines from Hub and navigates via Command Palette", () => {
+  it("creates starter machines via New Machine -> Import YAML / Starter and navigates via Command Palette", () => {
     render(<StudioApp />);
-    fireEvent.click(screen.getByRole("button", { name: "+ single-sim-motor" }));
-    expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
+    const dialog = screen.getByRole("dialog", { name: "Create New Machine" });
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Import YAML / Starter" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "+ single-sim-motor" }));
+    expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
     expect(screen.getByRole("dialog", { name: "Command Palette" })).toBeInTheDocument();
@@ -222,17 +231,26 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/invalid_origin/);
   });
 
-  it("manages Application Studio and opt-in Terminal in DevEnv", () => {
+  it("streamlines Observe sub-tabs to Replay · Monitor · Diagnostics while keeping Application Studio and DevEnv accessible via Command Palette", () => {
     enterDiscobolusMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));
-    fireEvent.click(screen.getByRole("button", { name: "Applications" }));
+    const observeNav = screen.getByLabelText("Workspace tools");
+    expect(within(observeNav).getByRole("button", { name: "Replay" })).toBeInTheDocument();
+    expect(within(observeNav).getByRole("button", { name: "Monitor" })).toBeInTheDocument();
+    expect(within(observeNav).getByRole("button", { name: "Diagnostics" })).toBeInTheDocument();
+    expect(within(observeNav).queryByRole("button", { name: "Applications" })).not.toBeInTheDocument();
+    expect(within(observeNav).queryByRole("button", { name: "DevEnv" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Open Application Studio/ }));
     expect(screen.getByLabelText("Application Studio")).toBeInTheDocument();
     expect(screen.getByText("Workflow valid")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add Workflow Task" }));
     expect(screen.getByLabelText("applications/main.yaml preview")).toHaveTextContent("task_4");
 
-    fireEvent.click(screen.getByRole("button", { name: "DevEnv" }));
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Open Developer Environment/ }));
     expect(screen.getByLabelText("Developer Environment")).toBeInTheDocument();
     expect(screen.getByText("Terminal locked (opt-in required)")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Start User-Approved Terminal Session" }));

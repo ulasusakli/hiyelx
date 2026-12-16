@@ -330,7 +330,7 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     );
   });
 
-  it("exposes the machine status popover inside StudioApp header and jumps cleanly to Configure -> Connection", () => {
+  it("exposes the machine status popover inside StudioApp header and jumps cleanly to top-level Connect tab", () => {
     render(<StudioApp />);
 
     fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
@@ -342,7 +342,13 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     expect(dialog).toHaveTextContent(/-main/);
     fireEvent.click(within(dialog).getByRole("button", { name: /View setup instructions/i }));
 
+    expect(screen.getByLabelText("Machine Python Connect View")).toBeInTheDocument();
     expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
+    const primaryNav = screen.getByLabelText("Primary studio sections");
+    expect(within(primaryNav).getByRole("button", { name: "Connect" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     const kitPreview = screen.getByLabelText("Connect Kit CLI command preview");
     expect(kitPreview).toHaveTextContent("uv run hiyelx connect init");
     expect(kitPreview).toHaveTextContent("uv run hiyelx connect check");

@@ -1340,9 +1340,9 @@ function KinematicsLabWorkspace({
 
       {/* CENTER PANE: 3D VIEWPORT + ACTIVE MACHINE BADGE + BOTTOM PLAYBACK & SETTINGS BAR */}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Top Viewport Bar (No redundant robot dropdown — directly bound to active Builder machine!) */}
-        <div className="pointer-events-none absolute top-3.5 right-3.5 left-3.5 z-10 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white/92 px-2.5 py-1.5 shadow-xs backdrop-blur-xl">
+        {/* Top Viewport Bar — Unified Frosted Chrome */}
+        <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
+          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/92 px-2 py-1 shadow-xs backdrop-blur-xl">
             <button
               type="button"
               aria-label={programSidebarOpen ? "Collapse program sidebar" : "Expand program sidebar"}
@@ -1356,19 +1356,15 @@ function KinematicsLabWorkspace({
               )}
             </button>
 
-            <span className="rounded-md bg-blue-600 px-1.5 py-0.5 font-mono text-[9.5px] font-bold tracking-wider text-white uppercase">
-              Motion
-            </span>
-
             {/* Read-Only Active Machine Pill (configured in Builder) */}
             <div
               aria-label="Active robot machine"
-              className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1"
+              className="flex items-center gap-1.5 rounded-lg bg-slate-50/90 px-2 py-1"
             >
               <span className="max-w-[175px] truncate text-[11px] font-semibold text-slate-900">
                 {activeMachineLabel}
               </span>
-              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-700">
+              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-600 ring-1 ring-slate-200/80">
                 {archetype === "amr_diff"
                   ? "AMR 2D"
                   : archetype === "bimanual"
@@ -1485,7 +1481,7 @@ function KinematicsLabWorkspace({
           </div>
 
           {/* Right Viewport Controls */}
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-2xl border border-slate-200/90 bg-white/92 p-1 shadow-xs backdrop-blur-xl">
+          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white/92 p-1 shadow-xs backdrop-blur-xl">
             <button
               type="button"
               aria-pressed={showFrames}

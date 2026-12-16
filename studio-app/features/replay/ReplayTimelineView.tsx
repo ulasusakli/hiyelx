@@ -434,13 +434,13 @@ export function ReplayTimelineView({
       aria-label="History SQLite Replay Timeline Player"
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f6f8fb] text-xs text-slate-900"
     >
-      {/* Clean Minimal Light Context Strip */}
-      <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-6 py-3">
-        <div className="flex items-center gap-3">
+      {/* Clean Minimal Context Strip */}
+      <div className="flex items-center justify-between border-b border-slate-200/80 bg-white px-6 py-2.5">
+        <div className="flex items-center gap-2.5">
           <History className="h-4 w-4 text-blue-600" aria-hidden="true" />
-          <span className="font-semibold tracking-[0.04em] text-slate-900">HIYELX Replay</span>
-          <span className="text-slate-300">/</span>
-          <span className="font-mono text-[11px] text-slate-500">history.sqlite3 · Read-Only</span>
+          <span className="text-xs font-semibold text-slate-900">Replay</span>
+          <span className="text-slate-300">·</span>
+          <span className="font-mono text-[11px] text-slate-500">history.sqlite3 (read-only)</span>
         </div>
 
         <div className="flex items-center gap-2.5">
