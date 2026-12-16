@@ -826,6 +826,24 @@ export const liveMachineResourceSchema = z
   })
   .strict();
 
+export const liveWorldObjectSchema = z
+  .object({
+    id: z.string().min(1),
+    parent: z.string().min(1),
+    shape: z.enum(["box", "sphere", "cylinder"]),
+    position_m: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+    size_m: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+    orientation_ov_deg: z.tuple([
+      z.number().finite(),
+      z.number().finite(),
+      z.number().finite(),
+      z.number().finite(),
+    ]),
+    color: z.string().min(1),
+    label: z.string(),
+  })
+  .strict();
+
 export const liveMachineStateSchema = z
   .object({
     schema_version: z.literal("1"),
@@ -842,11 +860,13 @@ export const liveMachineStateSchema = z
     last_command: z.string().nullable(),
     last_source: z.string().min(1),
     target_frames: z.array(z.string().min(1)).optional(),
+    world_objects: z.array(liveWorldObjectSchema).optional(),
     updated_at_utc: z.string().min(1),
   })
   .strict();
 
 export type LiveMachineResource = z.infer<typeof liveMachineResourceSchema>;
+export type LiveWorldObject = z.infer<typeof liveWorldObjectSchema>;
 export type LiveMachineState = z.infer<typeof liveMachineStateSchema>;
 
 export type LiveMachineCommandPayload =
@@ -887,6 +907,24 @@ export type LiveMachineCommandPayload =
       readonly component?: string;
       readonly mode: "open" | "close" | "aperture";
       readonly aperture_m?: number;
+    }
+  | {
+      readonly action: "set_world_object";
+      readonly id: string;
+      readonly parent?: string;
+      readonly shape?: "box" | "sphere" | "cylinder";
+      readonly position_m?: readonly [number, number, number];
+      readonly size_m?: readonly [number, number, number];
+      readonly orientation_ov_deg?: readonly [number, number, number, number];
+      readonly color?: string;
+      readonly label?: string;
+    }
+  | {
+      readonly action: "remove_world_object";
+      readonly id: string;
+    }
+  | {
+      readonly action: "clear_world_objects";
     }
   | {
       readonly action: "safe_stop";

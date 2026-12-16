@@ -3,8 +3,13 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import type { LiveWorldObject } from "@hiyelx/api-client";
 import {
+  computeForwardKinematicsFrames,
+  multiplyMat3,
+  orientationVectorDegreesToMat3,
   solveFk,
+  transformPoint,
   type JointPositions,
   type KinematicChainSpec,
   type MachineFrameTreeResult,
@@ -12,6 +17,7 @@ import {
   type MotionTaskStep,
   type PlannedTrajectory,
   type Pose2D,
+  type Vec3,
 } from "@hiyelx/kinematics-engine";
 import type {
   EvaluatedConveyorState,
@@ -89,6 +95,8 @@ export interface WebGLRobotStageProps {
   readonly mountFrames?: readonly StageMountFrameSpec[];
   /** Live resolved World -> Parent -> Child Frame Tree for modular components & geometries. */
   readonly frameTree?: MachineFrameTreeResult | null;
+  /** Live dynamic 3D objects spawned or attached from Python (`machine.world`). */
+  readonly liveWorldObjects?: readonly LiveWorldObject[];
   /** Optional component IDs toggled hidden from the World Frame Tree overlay. */
   readonly hiddenFrameIds?: ReadonlySet<string>;
   /** Optional component ID highlighted from the World Frame Tree overlay. */
@@ -1333,6 +1341,11 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     frameTreeHost.name = "hiyelx-frame-tree-host";
     worldZUpRoot.add(frameTreeHost);
 
+    // Live Python SDK `machine.world` objects host (renders boxes/spheres/cylinders on `world` or riding `gripper-1` / `tool0`)
+    const liveWorldObjectsHost = new THREE.Group();
+    liveWorldObjectsHost.name = "hiyelx-live-world-objects-host";
+    worldZUpRoot.add(liveWorldObjectsHost);
+
     const frameGripperMat = new THREE.MeshPhysicalMaterial({
       color: "#0284c7",
       roughness: 0.24,
@@ -1854,6 +1867,135 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       }
     }
 
+    const WORLD_IDENTITY_MAT3: Mat3 = [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ];
+
+    function syncLiveWorldObjects(
+      worldObjects: readonly LiveWorldObject[] | undefined,
+      chain: KinematicChainSpec,
+      activeJoints: JointPositions,
+      frameTree: MachineFrameTreeResult | null | undefined,
+      showFrames: boolean,
+      hiddenIds: ReadonlySet<string> | undefined,
+      selectedFrameId: string | null | undefined,
+    ) {
+      disposeChildren(liveWorldObjectsHost);
+      if (!worldObjects || worldObjects.length === 0) return;
+
+      let cachedFlangePose: { readonly pos: Vec3; readonly rot: Mat3 } | null = null;
+      const getFlangePose = (): { readonly pos: Vec3; readonly rot: Mat3 } => {
+        if (cachedFlangePose) return cachedFlangePose;
+        const fkFrames = computeForwardKinematicsFrames(chain, activeJoints);
+        const flange = fkFrames[fkFrames.length - 1] ?? {
+          position: [0, 0, 0] as Vec3,
+          rotation: WORLD_IDENTITY_MAT3,
+        };
+        if (frameTree?.armBaseTransform) {
+          const base = frameTree.armBaseTransform;
+          cachedFlangePose = {
+            pos: transformPoint(base.rotation, base.positionM, flange.position),
+            rot: multiplyMat3(base.rotation, flange.rotation),
+          };
+        } else {
+          cachedFlangePose = { pos: flange.position, rot: flange.rotation };
+        }
+        return cachedFlangePose;
+      };
+
+      for (const obj of worldObjects) {
+        if (hiddenIds?.has(obj.id)) continue;
+        if (obj.parent !== "world" && hiddenIds?.has(obj.parent)) continue;
+
+        let parentPos: Vec3 = [0, 0, 0];
+        let parentRot: Mat3 = WORLD_IDENTITY_MAT3;
+
+        if (obj.parent !== "world") {
+          const matchedNode = frameTree?.nodeById.get(obj.parent);
+          if (matchedNode && matchedNode.visualKind !== "arm") {
+            parentPos = matchedNode.worldPositionM;
+            parentRot = matchedNode.worldRotation;
+          } else if (
+            obj.parent.toLowerCase().includes("gripper") &&
+            frameTree?.attachedGripperNode
+          ) {
+            parentPos = frameTree.attachedGripperNode.worldPositionM;
+            parentRot = frameTree.attachedGripperNode.worldRotation;
+          } else {
+            const flangePose = getFlangePose();
+            parentPos = flangePose.pos;
+            parentRot = flangePose.rot;
+          }
+        }
+
+        const [ox, oy, oz, th] = obj.orientation_ov_deg;
+        const localRot = orientationVectorDegreesToMat3({ x: ox, y: oy, z: oz, th });
+        const worldPos = transformPoint(parentRot, parentPos, obj.position_m);
+        const worldRot = multiplyMat3(parentRot, localRot);
+
+        const isSelected = selectedFrameId === obj.id;
+        const objGroup = new THREE.Group();
+        objGroup.name = `live_world_obj_${obj.id}`;
+        objGroup.position.set(worldPos[0], worldPos[1], worldPos[2]);
+        objGroup.quaternion.copy(mat3ToThreeQuaternion(worldRot));
+
+        const [sx, sy, sz] = obj.size_m;
+        let geom: THREE.BufferGeometry;
+        let rotateCylinderToZUp = false;
+        if (obj.shape === "sphere") {
+          geom = new THREE.SphereGeometry(Math.max(0.005, sx * 0.5), 26, 18);
+        } else if (obj.shape === "cylinder") {
+          geom = new THREE.CylinderGeometry(
+            Math.max(0.005, sx * 0.5),
+            Math.max(0.005, sy * 0.5),
+            Math.max(0.005, sz),
+            26,
+          );
+          rotateCylinderToZUp = true;
+        } else {
+          geom = new RoundedBoxGeometry(
+            sx,
+            sy,
+            sz,
+            3,
+            Math.min(sx, sy, sz) * 0.12,
+          );
+        }
+
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: obj.color,
+          roughness: 0.32,
+          metalness: 0.14,
+          clearcoat: 0.36,
+          emissive: isSelected || obj.parent !== "world" ? obj.color : "#000000",
+          emissiveIntensity: isSelected ? 0.24 : obj.parent !== "world" ? 0.1 : 0,
+        });
+        const mesh = new THREE.Mesh(geom, mat);
+        if (rotateCylinderToZUp) {
+          mesh.rotation.x = Math.PI / 2;
+        }
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        objGroup.add(mesh);
+
+        if (showFrames || isSelected || obj.parent !== "world") {
+          objGroup.add(buildFrameTriad(isSelected ? 0.068 : 0.044, 0.0016));
+        }
+        if (isSelected) {
+          const ringRadius = Math.max(sx, sy) * 0.68;
+          const selRing = new THREE.Mesh(
+            new THREE.RingGeometry(ringRadius, ringRadius + 0.01, 28),
+            frameSelectedRingMat,
+          );
+          objGroup.add(selRing);
+        }
+
+        liveWorldObjectsHost.add(objGroup);
+      }
+    }
+
     function syncCompanionLimbs(
       limbs: readonly CompanionLimbStageInput[] | undefined,
       showFrames: boolean,
@@ -2090,6 +2232,17 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       syncFrameTreeNodes(
         p.frameTree,
         p.gripperApertureM,
+        showFrames,
+        p.hiddenFrameIds,
+        p.selectedFrameId,
+      );
+
+      // 1a-ii. Synchronize live Python SDK `machine.world` objects (`world` & `gripper-1` / `tool0` mounts)
+      syncLiveWorldObjects(
+        p.liveWorldObjects,
+        p.chain,
+        p.activeJoints,
+        p.frameTree,
         showFrames,
         p.hiddenFrameIds,
         p.selectedFrameId,
@@ -2710,6 +2863,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       resizeObserver?.disconnect();
       disposeChildren(robotMountHost);
       disposeChildren(frameTreeHost);
+      disposeChildren(liveWorldObjectsHost);
       disposeChildren(companionMountHost);
       companionRigs.clear();
       disposeChildren(ghostMountHost);
@@ -2768,6 +2922,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.linkVisualMeshes,
     props.mountFrames,
     props.frameTree,
+    props.liveWorldObjects,
     props.hiddenFrameIds,
     props.selectedFrameId,
     props.fetchMeshBuffer,
@@ -2787,6 +2942,11 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const companionCount = (props.companionLimbs ?? []).length;
     const zoneCount = (props.zones ?? []).length;
     const frameNodeCount = (props.frameTree?.nodes ?? []).length;
+    const visibleWorldObjCount = (props.liveWorldObjects ?? []).filter(
+      (obj) =>
+        !props.hiddenFrameIds?.has(obj.id) &&
+        (obj.parent === "world" || !props.hiddenFrameIds?.has(obj.parent)),
+    ).length;
     const arch = resolveRigArchetype(props.chain);
     return (
       <div
@@ -2798,6 +2958,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         {(props.conveyors ?? []).length} conveyor(s) · {(props.workpieces ?? []).length} part(s)
         {zoneCount > 0 ? ` · ${zoneCount} zone(s)` : ""}
         {frameNodeCount > 0 ? ` · ${frameNodeCount} frame(s)` : ""}
+        {visibleWorldObjCount > 0 ? ` · ${visibleWorldObjCount} world object(s)` : ""}
         {companionCount > 0 ? ` · +${companionCount} companion limb(s)` : ""}
         {meshCount > 0 ? ` · ${meshCount} CAD mesh(es)` : ""}
         {mountCount > 0 ? ` · ${mountCount} mount(s)` : ""}

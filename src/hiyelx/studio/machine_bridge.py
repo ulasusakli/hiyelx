@@ -26,7 +26,13 @@ from hiyelx.motion.studio_bridge import chain_from_preset, chain_from_robot_conf
 _MAX_ROBOT_YAML_CHARS: Final[int] = 49_152
 
 _IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+_HEX_COLOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"^#[0-9a-fA-F]{6}$")
+_WORLD_OBJECT_SHAPES: Final[frozenset[str]] = frozenset({"box", "sphere", "cylinder"})
 _MAX_RESOURCES: Final[int] = 64
+_MAX_WORLD_OBJECTS: Final[int] = 64
+_MAX_WORLD_COORD_M: Final[float] = 10.0
+_MIN_WORLD_SIZE_M: Final[float] = 0.005
+_MAX_WORLD_SIZE_M: Final[float] = 5.0
 _MAX_JOINTS: Final[int] = 32
 _MAX_GRIPPERS: Final[int] = 16
 _MAX_JOINT_ANGLE_DEG: Final[float] = 720.0
@@ -122,6 +128,7 @@ class LiveMachineControlStore:
             name: 0.0 for name in _DEFAULT_JOINT_NAMES
         }
         self._gripper_apertures_m: dict[str, float] = {}
+        self._world_objects: dict[str, dict[str, object]] = {}
         self._safe_stopped: bool = False
         self._last_command: str | None = None
         self._last_source: str = "studio"
@@ -163,6 +170,19 @@ class LiveMachineControlStore:
                 "schema_version": schema_version,
                 "target_frames": target_frames,
                 "updated_at_utc": self._updated_at_utc,
+                "world_objects": [
+                    {
+                        "color": obj["color"],
+                        "id": obj["id"],
+                        "label": obj["label"],
+                        "orientation_ov_deg": list(cast(list[float], obj["orientation_ov_deg"])),
+                        "parent": obj["parent"],
+                        "position_m": list(cast(list[float], obj["position_m"])),
+                        "shape": obj["shape"],
+                        "size_m": list(cast(list[float], obj["size_m"])),
+                    }
+                    for obj in self._world_objects.values()
+                ],
             }
 
     def handle_command(
@@ -186,6 +206,12 @@ class LiveMachineControlStore:
             self._handle_zero(payload)
         elif action == "set_gripper":
             self._handle_set_gripper(payload)
+        elif action == "set_world_object":
+            self._handle_set_world_object(payload)
+        elif action == "remove_world_object":
+            self._handle_remove_world_object(payload)
+        elif action == "clear_world_objects":
+            self._handle_clear_world_objects()
         elif action == "safe_stop":
             self._handle_safe_stop(payload)
         elif action == "clear_safe_stop":
@@ -503,6 +529,82 @@ class LiveMachineControlStore:
         with self._lock:
             self._safe_stopped = False
             self._last_command = "clear_safe_stop"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_set_world_object(self, payload: Mapping[str, object]) -> None:
+        obj_id = _require_identifier(payload.get("id"))
+        raw_parent = payload.get("parent", "world")
+        parent = _require_identifier(raw_parent)
+        raw_shape = payload.get("shape", "box")
+        if not isinstance(raw_shape, str) or raw_shape not in _WORLD_OBJECT_SHAPES:
+            raise MachineBridgeError("invalid_request")
+
+        raw_pos = _as_sequence(payload.get("position_m"))
+        if raw_pos is None or len(raw_pos) != 3:
+            raise MachineBridgeError("invalid_request")
+        pos_m = [round(_require_finite_number(v), 6) for v in raw_pos]
+        if any(abs(v) > _MAX_WORLD_COORD_M for v in pos_m):
+            raise MachineBridgeError("invalid_request")
+
+        raw_size = _as_sequence(payload.get("size_m", (0.08, 0.08, 0.08)))
+        if raw_size is None or len(raw_size) != 3:
+            raise MachineBridgeError("invalid_request")
+        size_m = [round(_require_finite_number(v), 6) for v in raw_size]
+        if any(v < _MIN_WORLD_SIZE_M or v > _MAX_WORLD_SIZE_M for v in size_m):
+            raise MachineBridgeError("invalid_request")
+
+        raw_ov = _as_sequence(payload.get("orientation_ov_deg", (0.0, 0.0, 1.0, 0.0)))
+        if raw_ov is None or len(raw_ov) != 4:
+            raise MachineBridgeError("invalid_request")
+        ov_deg = [round(_require_finite_number(v), 6) for v in raw_ov]
+        if math.hypot(ov_deg[0], ov_deg[1], ov_deg[2]) < 1e-9 or abs(ov_deg[3]) > 720.0:
+            raise MachineBridgeError("invalid_request")
+
+        raw_color = payload.get("color", "#3b82f6")
+        if not isinstance(raw_color, str) or _HEX_COLOR_PATTERN.fullmatch(raw_color) is None:
+            raise MachineBridgeError("invalid_request")
+
+        label = _require_optional_short_text(payload.get("label"), max_len=64) or obj_id
+
+        with self._lock:
+            if (
+                obj_id not in self._world_objects
+                and len(self._world_objects) >= _MAX_WORLD_OBJECTS
+            ):
+                raise MachineBridgeError("invalid_request")
+            self._world_objects[obj_id] = {
+                "color": raw_color,
+                "id": obj_id,
+                "label": label,
+                "orientation_ov_deg": ov_deg,
+                "parent": parent,
+                "position_m": pos_m,
+                "shape": raw_shape,
+                "size_m": size_m,
+            }
+            self._last_command = f"world.set:{obj_id}"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_remove_world_object(self, payload: Mapping[str, object]) -> None:
+        obj_id = _require_identifier(payload.get("id"))
+        with self._lock:
+            self._world_objects.pop(obj_id, None)
+            self._last_command = f"world.remove:{obj_id}"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_clear_world_objects(self) -> None:
+        with self._lock:
+            self._world_objects.clear()
+            self._last_command = "world.clear"
             self._last_source = "python_sdk"
             self._revision += 1
             self._command_revision += 1

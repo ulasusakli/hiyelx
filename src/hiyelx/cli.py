@@ -180,7 +180,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             physical_operation_consent=arguments.physical_consent,
         )
     if arguments.command == "studio":
-        return _studio(web=bool(arguments.web), app_dir=arguments.app_dir)
+        return _studio(
+            web=bool(arguments.web),
+            app_dir=arguments.app_dir,
+            port=int(arguments.port),
+            write_credentials=arguments.write_credentials,
+        )
     if arguments.command == "motion":
         if arguments.motion == "plan":
             return _motion_plan(
@@ -415,6 +420,18 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="explicit directory containing a built HIYELX Studio web bundle",
+    )
+    studio_parser.add_argument(
+        "--port",
+        type=int,
+        default=0,
+        help="optional loopback TCP port on 127.0.0.1 (0 = OS-assigned ephemeral port)",
+    )
+    studio_parser.add_argument(
+        "--write-credentials",
+        type=Path,
+        default=None,
+        help="optional path to write local 0600 api-key.json (address + key) for hiyelx.Machine",
     )
 
     runtime = commands.add_parser(
@@ -761,7 +778,13 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _studio(*, web: bool = False, app_dir: Path | None = None) -> int:
+def _studio(
+    *,
+    web: bool = False,
+    app_dir: Path | None = None,
+    port: int = 0,
+    write_credentials: Path | None = None,
+) -> int:
     running = False
     web_app_root: Path | None = None
     if web or app_dir is not None:
@@ -779,10 +802,17 @@ def _studio(*, web: bool = False, app_dir: Path | None = None) -> int:
         running = True
 
     try:
-        if web_app_root is not None:
-            asyncio.run(launch_studio(ready_callback=ready, web_app_root=web_app_root))
-        else:
+        if web_app_root is None and port == 0 and write_credentials is None:
             asyncio.run(launch_studio(ready_callback=ready))
+        else:
+            asyncio.run(
+                launch_studio(
+                    ready_callback=ready,
+                    web_app_root=web_app_root,
+                    port=port,
+                    credentials_path=write_credentials,
+                )
+            )
     except (KeyboardInterrupt, asyncio.CancelledError):
         if not running:
             print("error: Studio could not start", file=sys.stderr)

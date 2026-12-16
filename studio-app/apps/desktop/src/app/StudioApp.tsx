@@ -23,7 +23,10 @@ import {
   type ReplayRunSummary,
   type ReplayTimeline,
 } from "@hiyelx/api-client";
-import { buildKinematicChainFromRobotConfig } from "@hiyelx/kinematics-engine";
+import {
+  buildKinematicChainFromRobotConfig,
+  resolveMachineFrameTree,
+} from "@hiyelx/kinematics-engine";
 import {
   BUILTIN_COMPONENT_CATALOG,
   createDefaultComponentFrame,
@@ -144,6 +147,7 @@ import {
 import { ProjectsHubView } from "../../../../features/projects/ProjectsHubView.tsx";
 import { ReplayTimelineView } from "../../../../features/replay/ReplayTimelineView.tsx";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
+import { MachineStatusPopover } from "../../../../features/shell/MachineStatusPopover.tsx";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import {
@@ -2481,6 +2485,13 @@ function StudioWorkbench() {
   }
 
   const userProfile = workspaceState.session.profile;
+  const headerPhysicsEngine: PhysicsEngine = validation.ok
+    ? (validation.config.physics_engine ?? "kinematic")
+    : "kinematic";
+  const headerResourceCount = validation.ok ? validation.config.components.length : 0;
+  const headerFrameCount = validation.ok
+    ? resolveMachineFrameTree(validation.config).nodes.length
+    : 0;
 
   return (
     <div className="flex h-screen flex-col bg-[#f6f8fb] text-slate-900">
@@ -2534,6 +2545,19 @@ function StudioWorkbench() {
               <span className="max-w-[200px] truncate text-xs font-semibold text-slate-900">
                 {activeMachineRecord.name}
               </span>
+              <MachineStatusPopover
+                machine={activeMachineRecord}
+                connectedOrigin={connectedOrigin}
+                capabilityToken={activeCapabilityToken}
+                connectionError={connectionError}
+                physicsEngine={headerPhysicsEngine}
+                resourceCount={headerResourceCount}
+                frameCount={headerFrameCount}
+                liveExternalState={liveExternalState}
+                onOpenSetupInstructions={handleOpenPythonConnect}
+                onConnectLaunchUrl={handleConnectLaunchUrl}
+                onDisconnectHost={handleDisconnectLiveHost}
+              />
               <button
                 type="button"
                 onClick={() => setActiveView("projects")}

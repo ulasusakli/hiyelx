@@ -107,26 +107,28 @@ export function PythonConnectPanel({
     () =>
       JSON.stringify(
         {
+          ...(connectedOrigin ? { address: connectedOrigin } : {}),
           key_id: "machine-default",
           key: revealKey ? activeApiKey : "<your-local-api-key>",
         },
         null,
         2,
       ),
-    [activeApiKey, revealKey],
+    [activeApiKey, connectedOrigin, revealKey],
   );
 
   const apiKeyJsonForCopy = useMemo(
     () =>
       JSON.stringify(
         {
+          ...(connectedOrigin ? { address: connectedOrigin } : {}),
           key_id: "machine-default",
           key: activeApiKey,
         },
         null,
         2,
       ),
-    [activeApiKey],
+    [activeApiKey, connectedOrigin],
   );
 
   const armComp = useMemo(
@@ -145,29 +147,33 @@ export function PythonConnectPanel({
   );
 
   const connectPythonScript = useMemo(() => {
-    const addressLine = connectedOrigin
-      ? `ADDRESS = os.environ.get("HIYELX_MACHINE_ADDRESS", "${connectedOrigin}")`
-      : `ADDRESS = os.environ.get("HIYELX_MACHINE_ADDRESS", "robot/robot.yaml")  # or http://127.0.0.1:<port> with hiyelx studio --web`;
-
-    const connectCall = connectedOrigin
-      ? 'Machine.connect(ADDRESS, api_key_file="api-key.json")'
-      : 'Machine.connect(ADDRESS, api_key_file="api-key.json" if ADDRESS.startswith("http://") else None)';
-
     const lines = [
       `"""Control ${machine.name} locally via the HIYELX Python SDK."""`,
       "import asyncio",
-      "import os",
+      ...(connectedOrigin ? [] : ["import os"]),
       "import sys",
       "from hiyelx import Machine",
       "",
-      addressLine,
-      "",
+    ];
+
+    if (!connectedOrigin) {
+      lines.push(
+        'ADDRESS = os.environ.get("HIYELX_MACHINE_ADDRESS", "robot/robot.yaml")  # or api-key.json via hiyelx studio --web',
+        "",
+      );
+    }
+
+    const connectCall = connectedOrigin
+      ? 'Machine.connect(api_key_file="api-key.json")'
+      : 'Machine.connect(ADDRESS, api_key_file="api-key.json" if ADDRESS.startswith("http://") else None)';
+
+    lines.push(
       "async def main() -> None:",
       '    cmd = sys.argv[1] if len(sys.argv) > 1 else "resources"',
       `    async with await ${connectCall} as machine:`,
       '        if cmd == "resources":',
       "            print(await machine.resources())",
-    ];
+    );
 
     if (armComp) {
       const targetFrameId =
@@ -187,12 +193,16 @@ export function PythonConnectPanel({
       lines.push(
         '        elif cmd == "grip":',
         `            await machine.gripper("${gripperComp.id}").close()`,
+        `            await machine.world.attach_box("payload-1", parent="${gripperComp.id}")`,
         '        elif cmd == "release":',
         `            await machine.gripper("${gripperComp.id}").open()`,
+        '            await machine.world.remove("payload-1")',
       );
     }
 
     lines.push(
+      '        elif cmd == "box":',
+      '            await machine.world.set_box("pallet-box-0", x=0.32, y=0.08, z=0.04)',
       "        else:",
       '            print(f"Unknown command: {cmd}")',
       "",
@@ -211,6 +221,7 @@ export function PythonConnectPanel({
     if (gripperComp) {
       cmds.push(`uv run python ${scriptFilename} grip`);
     }
+    cmds.push(`uv run python ${scriptFilename} box`);
     return cmds;
   }, [armComp, gripperComp, scriptFilename]);
 
@@ -380,12 +391,28 @@ export function PythonConnectPanel({
               <span className="font-mono text-[10px] font-semibold tracking-wider text-blue-600 uppercase">
                 2 · Address &amp; Local API Key
               </span>
-              {resolvedLiveToken && (
+              {resolvedLiveToken ? (
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-800">
                   Live StudioHost Token
                 </span>
+              ) : (
+                <span className="rounded-full bg-slate-200/80 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-slate-700">
+                  Local UI Preview
+                </span>
               )}
             </div>
+
+            {!connectedOrigin && (
+              <div className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-2.5 py-2 text-[10.5px] text-amber-950">
+                <p className="font-medium">
+                  Want Python to move this 3D Scene live? Launch StudioHost with auto-exported{" "}
+                  <span className="font-mono font-semibold">api-key.json</span>:
+                </p>
+                <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-950 px-2 py-1 font-mono text-[9.5px] text-emerald-300">
+                  uv run hiyelx studio --web --port 8765 --write-credentials api-key.json
+                </pre>
+              </div>
+            )}
 
             <div>
               <span className="block text-[10.5px] font-semibold text-slate-600">

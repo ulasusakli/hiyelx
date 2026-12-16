@@ -12,6 +12,8 @@ from hiyelx.client import (  # noqa: E402
     MachineLiveState,
     MachineResourceInfo,
     MotionClient,
+    WorldClient,
+    WorldObjectState,
 )
 
 __all__ = [
@@ -24,5 +26,7 @@ __all__ = [
     "MachineLiveState",
     "MachineResourceInfo",
     "MotionClient",
+    "WorldClient",
+    "WorldObjectState",
     "__version__",
 ]

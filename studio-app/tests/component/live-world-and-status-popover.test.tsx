@@ -1,0 +1,336 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  liveMachineStateSchema,
+  type LiveMachineState,
+  type LiveWorldObject,
+} from "@hiyelx/api-client";
+import { validateRobotConfigYaml } from "@hiyelx/config-engine";
+import { getPresetKinematicChain } from "@hiyelx/kinematics-engine";
+import { createMachineRecord } from "@hiyelx/workspace-engine";
+import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
+import { KinematicsLabView } from "../../features/kinematics/KinematicsLabView.tsx";
+import { MachineStatusPopover } from "../../features/shell/MachineStatusPopover.tsx";
+import { useStudioUiStore } from "../../features/shell/uiStore.ts";
+import { SimulationStageView } from "../../features/simulation/SimulationStageView.tsx";
+import {
+  extractIncomingSdkJoints,
+  interpolateJointMaps,
+} from "../../features/simulation/sdkPoseInterpolation.ts";
+
+const PALLETIZER_YAML = `schema_version: "2"
+backend: sim
+physics_engine: kinematic
+robot:
+  id: palletizer-101
+  name: Palletizer 101
+  version: "1.0.0"
+components:
+  - id: arm-1
+    category: actuator
+    model: sim.arm
+    frame:
+      parent: world
+      translation: { x: 0, y: 0, z: 0 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      arm-model: discobolus-a6
+      simulate-time: true
+      speed: 1.5
+  - id: gripper-1
+    category: actuator
+    model: sim.gripper
+    frame:
+      parent: arm-1
+      translation: { x: 0, y: 0, z: 196 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      grab_delay_ms: 250
+`;
+
+const SAMPLE_WORLD_OBJECTS: readonly LiveWorldObject[] = [
+  {
+    id: "pallet-box-0",
+    parent: "world",
+    shape: "box",
+    position_m: [0.35, 0.12, 0.04],
+    size_m: [0.08, 0.08, 0.08],
+    orientation_ov_deg: [0, 0, 1, 0],
+    color: "#3b82f6",
+    label: "Pallet Box 0",
+  },
+  {
+    id: "held-box-1",
+    parent: "gripper-1",
+    shape: "box",
+    position_m: [0, 0, 0.04],
+    size_m: [0.07, 0.07, 0.07],
+    orientation_ov_deg: [0, 0, 1, 0],
+    color: "#f59e0b",
+    label: "Held Box 1",
+  },
+];
+
+function makeLiveState(overrides: Partial<LiveMachineState> = {}): LiveMachineState {
+  return {
+    schema_version: "1",
+    machine_id: "palletizer-101",
+    machine_name: "Palletizer 101",
+    revision: 4,
+    command_revision: 2,
+    resources: [
+      { id: "arm-1", model: "sim.arm", category: "actuator", parent: "world" },
+      { id: "gripper-1", model: "sim.gripper", category: "actuator", parent: "arm-1" },
+    ],
+    joint_names: ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"],
+    joint_positions_rad: {
+      joint_1: 0,
+      joint_2: -0.7854,
+      joint_3: -0.5236,
+      joint_4: 0,
+      joint_5: 1.0472,
+      joint_6: 0,
+    },
+    joint_positions_deg: {
+      joint_1: 0,
+      joint_2: -45,
+      joint_3: -30,
+      joint_4: 0,
+      joint_5: 60,
+      joint_6: 0,
+    },
+    gripper_apertures_m: { "gripper-1": 0.02 },
+    safe_stopped: false,
+    last_command: "world.set:held-box-1",
+    last_source: "python_sdk",
+    world_objects: [...SAMPLE_WORLD_OBJECTS],
+    updated_at_utc: "2026-12-15T19:00:00Z",
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  useStudioUiStore.setState({
+    activeView: "projects",
+    activeProfile: "sim",
+    selectedNodeId: null,
+    activeEdgeKind: "dependency",
+    commandPaletteOpen: false,
+  });
+});
+
+describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover & Smooth SDK Interpolation", () => {
+  it("validates liveMachineStateSchema with world_objects, keeps backward compatibility when omitted, and rejects invalid shapes", () => {
+    const withObjects = liveMachineStateSchema.safeParse(makeLiveState());
+    expect(withObjects.success).toBe(true);
+    if (withObjects.success) {
+      expect(withObjects.data.world_objects).toHaveLength(2);
+      expect(withObjects.data.world_objects?.[1]?.parent).toBe("gripper-1");
+    }
+
+    const legacyPayload = { ...makeLiveState() };
+    delete (legacyPayload as { world_objects?: unknown }).world_objects;
+    expect(liveMachineStateSchema.safeParse(legacyPayload).success).toBe(true);
+
+    const invalidPayload = makeLiveState({
+      world_objects: [
+        {
+          ...SAMPLE_WORLD_OBJECTS[0]!,
+          shape: "pyramid" as unknown as "box",
+        },
+      ],
+    });
+    expect(liveMachineStateSchema.safeParse(invalidPayload).success).toBe(false);
+  });
+
+  it("extracts clamped SDK joint diffs, ignores stationary world-only updates, and eases smoothly with cubic ease-out", () => {
+    const chain = getPresetKinematicChain("6-dof-arm");
+    const start: Record<string, number> = {
+      joint_1: 0,
+      joint_2: 0,
+      joint_3: 0,
+      joint_4: 0,
+      joint_5: 0,
+      joint_6: 0,
+    };
+
+    const moved = extractIncomingSdkJoints(chain, start, makeLiveState());
+    expect(moved.changed).toBe(true);
+    expect(moved.targetJoints.joint_2).toBeCloseTo(-0.7854, 4);
+
+    // Repeating exact same joint targets (e.g. a world.set_box command) reports changed=false
+    const stationary = extractIncomingSdkJoints(chain, moved.targetJoints, makeLiveState());
+    expect(stationary.changed).toBe(false);
+
+    // Cubic ease-out at t=0, t=0.5 (1 - 0.5^3 = 0.875), and t=1
+    const mid = interpolateJointMaps(start, moved.targetJoints, 0.5);
+    expect(mid.joint_2).toBeCloseTo(-0.7854 * 0.875, 4);
+    const end = interpolateJointMaps(start, moved.targetJoints, 1);
+    expect(end.joint_2).toBeCloseTo(-0.7854, 4);
+  });
+
+  it("renders ONLINE and LOCAL UI states in MachineStatusPopover with 1-click api-key.json copy and launch URL attach", () => {
+    const machine = createMachineRecord({
+      machineName: "Palletizer 101",
+      workspaceId: "ws-local",
+      locationId: "loc-rd",
+      archetype: "manipulator",
+      primaryProjectId: "proj-palletizer",
+      existingMachines: {},
+    });
+    const onSetup = vi.fn();
+    const onConnect = vi.fn();
+    const onDisconnect = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { rerender } = render(
+      <MachineStatusPopover
+        machine={machine}
+        connectedOrigin={null}
+        capabilityToken={null}
+        connectionError={null}
+        physicsEngine="kinematic"
+        resourceCount={2}
+        frameCount={2}
+        liveExternalState={null}
+        onOpenSetupInstructions={onSetup}
+        onConnectLaunchUrl={onConnect}
+        onDisconnectHost={onDisconnect}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Toggle machine connection status" });
+    expect(trigger).toHaveTextContent("LOCAL UI");
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Machine live connection status" });
+    expect(dialog).toHaveTextContent("palletizer-101-main");
+    expect(dialog).toHaveTextContent("UI Preview");
+    expect(dialog).toHaveTextContent(
+      "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json",
+    );
+
+    fireEvent.change(within(dialog).getByLabelText("StudioHost launch URL"), {
+      target: { value: "http://127.0.0.1:8765/app/#capability=tok123" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Attach/i }));
+    expect(onConnect).toHaveBeenCalledWith("http://127.0.0.1:8765/app/#capability=tok123");
+
+    // Switch to live connected StudioHost state
+    rerender(
+      <MachineStatusPopover
+        machine={machine}
+        connectedOrigin="http://127.0.0.1:8765"
+        capabilityToken="live-capability-token-43chars-example-00000"
+        connectionError={null}
+        physicsEngine="mujoco"
+        resourceCount={2}
+        frameCount={2}
+        liveExternalState={makeLiveState()}
+        onOpenSetupInstructions={onSetup}
+        onConnectLaunchUrl={onConnect}
+        onDisconnectHost={onDisconnect}
+      />,
+    );
+
+    expect(trigger).toHaveTextContent("ONLINE");
+    const liveDialog = screen.getByRole("dialog", { name: "Machine live connection status" });
+    expect(liveDialog).toHaveTextContent("Live");
+    expect(liveDialog).toHaveTextContent("HIYELX Forge · 500 Hz");
+    expect(liveDialog).toHaveTextContent("127.0.0.1:8765");
+    expect(liveDialog).toHaveTextContent("world.set:held-box-1");
+    expect(liveDialog).toHaveTextContent("World (2 obj)");
+
+    fireEvent.click(within(liveDialog).getByRole("button", { name: /api-key\.json/i }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    const copiedJson = JSON.parse(writeText.mock.calls[0]![0] as string) as Record<string, string>;
+    expect(copiedJson.address).toBe("http://127.0.0.1:8765");
+    expect(copiedJson.key_id).toBe("machine-default");
+    expect(copiedJson.key).toBe("live-capability-token-43chars-example-00000");
+
+    fireEvent.click(within(liveDialog).getByRole("button", { name: /View setup instructions/i }));
+    expect(onSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("displays live Python world_objects in WorldFrameTreeOverlay and WebGLRobotStage with filter & visibility toggles", () => {
+    const parsed = validateRobotConfigYaml(PALLETIZER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const liveState = makeLiveState();
+
+    const { unmount } = render(
+      <KinematicsLabView
+        initialTemplate="6-dof-arm"
+        robotConfig={parsed.config}
+        robotYaml={PALLETIZER_YAML}
+        liveExternalState={liveState}
+      />,
+    );
+
+    const tree = screen.getByLabelText("World Frame Tree");
+    expect(tree).toHaveTextContent("2 obj");
+    expect(tree).toHaveTextContent("Objects · 2");
+    expect(tree).toHaveTextContent("pallet-box-0");
+    expect(tree).toHaveTextContent("held-box-1");
+    expect(tree).toHaveTextContent("gripper-1");
+
+    const stage = screen.getByRole("img", { name: "3D Robot Kinematic Preview" });
+    expect(stage).toHaveTextContent("2 world object(s)");
+
+    // Hide held-box-1 -> 3D stage drops to 1 visible world object!
+    fireEvent.click(within(tree).getByRole("button", { name: "Hide held-box-1 in 3D Scene" }));
+    expect(stage).toHaveTextContent("1 world object(s)");
+
+    // Filter World tree to "held-box-1" -> narrows object section cleanly
+    fireEvent.change(within(tree).getByLabelText("Filter world frames and objects"), {
+      target: { value: "held-box-1" },
+    });
+    expect(tree).toHaveTextContent("held-box-1");
+    expect(tree).not.toHaveTextContent("pallet-box-0");
+
+    unmount();
+
+    // Verify SimulationStageView also renders the same live world_objects
+    render(
+      <SimulationStageView
+        projectTemplate="6-dof-arm"
+        robotConfig={parsed.config}
+        robotYaml={PALLETIZER_YAML}
+        physicsEngine="kinematic"
+        liveExternalState={liveState}
+        onChangePhysicsEngine={() => {}}
+        onEmitFaultLog={() => {}}
+      />,
+    );
+    expect(screen.getByLabelText("World Frame Tree")).toHaveTextContent("Objects · 2");
+    expect(screen.getByRole("img", { name: "Live 3D Simulation Robot Viewport" })).toHaveTextContent(
+      "2 world object(s)",
+    );
+  });
+
+  it("exposes the machine status popover inside StudioApp header and jumps cleanly to Configure -> Connection", () => {
+    render(<StudioApp />);
+
+    fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));
+    const pill = screen.getByRole("button", { name: "Toggle machine connection status" });
+    expect(pill).toBeInTheDocument();
+    fireEvent.click(pill);
+
+    const dialog = screen.getByRole("dialog", { name: "Machine live connection status" });
+    expect(dialog).toHaveTextContent(/-main/);
+    fireEvent.click(within(dialog).getByRole("button", { name: /View setup instructions/i }));
+
+    expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
+  });
+});

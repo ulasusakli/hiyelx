@@ -234,6 +234,7 @@ class StudioHost:
         self,
         asset_root: Path,
         *,
+        port: int = 0,
         web_app_root: Path | None = None,
         list_sessions_fn: SessionLister | None = None,
         get_preview_fn: PreviewReader | None = None,
@@ -246,6 +247,9 @@ class StudioHost:
         stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
     ) -> None:
+        if isinstance(port, bool) or not (0 <= port <= 65535):
+            raise StudioHostConfigurationError
+        self._requested_port = port
         self._asset_root = _validate_asset_root(asset_root)
         self._web_app_root = None if web_app_root is None else _validate_asset_root(web_app_root)
         self._motion_plan_dir = motion_plan_dir
@@ -306,6 +310,17 @@ class StudioHost:
             raise StudioHostLifecycleError
         return f"{self.origin}/app/#capability={capability}"
 
+    def export_credentials(self) -> dict[str, str]:
+        """Return local `api-key.json` credentials while the host is running."""
+        capability = self._capability
+        if capability is None or self._port is None:
+            raise StudioHostLifecycleError
+        return {
+            "address": self.origin,
+            "key": capability,
+            "key_id": "machine-default",
+        }
+
     async def start(self) -> None:
         """Bind one OS-assigned IPv4 loopback port within the lifecycle bound."""
         if self._server is not None:
@@ -346,7 +361,7 @@ class StudioHost:
         server = await asyncio.start_server(
             self._handle_connection,
             host=_LOOPBACK_HOST,
-            port=0,
+            port=self._requested_port,
             family=socket.AF_INET,
             limit=MAX_REQUEST_HEAD_BYTES + 1,
         )

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
+import socket
+import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,9 +16,10 @@ from hiyelx import (
     Machine,
     MachineCommandError,
     MachineConnectionError,
+    WorldObjectState,
 )
-from hiyelx.studio.host import CAPABILITY_HEADER, StudioHost
-from hiyelx.studio.launcher import STUDIO_ASSET_NAMES
+from hiyelx.studio.host import CAPABILITY_HEADER, StudioHost, StudioHostConfigurationError
+from hiyelx.studio.launcher import STUDIO_ASSET_NAMES, launch_studio
 
 
 def _create_asset_root(tmp_path: Path) -> Path:
@@ -245,3 +249,134 @@ components:
 
         stopped = await machine.safe_stop()
         assert stopped.safe_stopped is True
+
+        # Verify in-process WorldClient parity (set_box -> attach_box -> remove -> clear).
+        after_spawn = await machine.world.set_box(
+            "box-0",
+            0.35,
+            0.0,
+            0.04,
+            size_m=(0.08, 0.08, 0.08),
+            color="#2563eb",
+        )
+        assert len(after_spawn.world_objects) == 1
+        assert after_spawn.world_objects[0].parent == "world"
+
+        after_attach = await machine.world.attach_box("box-0", parent="gripper-1", z_offset_m=0.04)
+        assert after_attach.world_objects[0].parent == "gripper-1"
+        assert after_attach.world_objects[0].position_m == pytest.approx((0.0, 0.0, 0.04))
+
+        after_clear = await machine.world.clear()
+        assert after_clear.world_objects == ()
+
+
+@pytest.mark.asyncio
+async def test_world_client_and_credentials_export_end_to_end(tmp_path: Path) -> None:
+    # Reserve one free loopback port so fixed-port binding is deterministic.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        free_port = int(probe.getsockname()[1])
+
+    creds_path = tmp_path / "api-key.json"
+    ready_event = asyncio.Event()
+    stop_event = asyncio.Event()
+
+    async def wait_for_stop() -> None:
+        await stop_event.wait()
+
+    async def run_launcher() -> None:
+        await launch_studio(
+            browser_opener=lambda _url: True,
+            ready_callback=ready_event.set,
+            shutdown_waiter=wait_for_stop,
+            port=free_port,
+            credentials_path=creds_path,
+        )
+
+    launcher_task = asyncio.create_task(run_launcher())
+    try:
+        await asyncio.wait_for(ready_event.wait(), timeout=5.0)
+        assert creds_path.is_file()
+        mode = stat.S_IMODE(creds_path.stat().st_mode)
+        assert mode == 0o600
+        creds_doc = json.loads(creds_path.read_text(encoding="utf-8"))
+        assert creds_doc["address"] == f"http://127.0.0.1:{free_port}"
+        assert creds_doc["key_id"] == "machine-default"
+        assert len(creds_doc["key"]) == 43
+
+        # Zero-boilerplate connect using ONLY api_key_file (address read from api-key.json).
+        async with await Machine.connect(api_key_file=creds_path) as machine:
+            assert machine.address == f"http://127.0.0.1:{free_port}"
+
+            spawned = await machine.world.set_box(
+                "box-1",
+                0.42,
+                -0.12,
+                0.05,
+                size_m=(0.09, 0.09, 0.09),
+                color="#10b981",
+                label="Blue Crate",
+            )
+            assert spawned.last_command == "world.set:box-1"
+            assert spawned.last_source == "python_sdk"
+            assert len(spawned.world_objects) == 1
+            box = spawned.world_objects[0]
+            assert isinstance(box, WorldObjectState)
+            assert box.id == "box-1"
+            assert box.parent == "world"
+            assert box.position_m == pytest.approx((0.42, -0.12, 0.05))
+            assert box.color == "#10b981"
+
+            attached = await machine.world.attach_box(
+                "box-1",
+                parent="gripper-1",
+                z_offset_m=0.045,
+                size_m=(0.09, 0.09, 0.09),
+                color="#10b981",
+            )
+            assert attached.world_objects[0].parent == "gripper-1"
+            assert attached.world_objects[0].position_m == pytest.approx((0.0, 0.0, 0.045))
+
+            listed = await machine.world.objects()
+            assert len(listed) == 1 and listed[0].id == "box-1"
+
+            # Fail-closed validation on invalid world object arguments.
+            with pytest.raises(MachineCommandError):
+                await machine.world.set_box("bad-box", float("nan"), 0.0, 0.0)
+            with pytest.raises(MachineCommandError):
+                await machine.world.set_box("bad-size", 0.1, 0.0, 0.1, size_m=(0.0, 0.1, 0.1))
+            with pytest.raises(MachineCommandError):
+                await machine.world.set_box("bad-color", 0.1, 0.0, 0.1, color="not-a-hex")
+
+            removed = await machine.world.remove("box-1")
+            assert removed.world_objects == ()
+
+            await machine.world.set_box("box-2", 0.2, 0.2, 0.04)
+            cleared = await machine.world.clear()
+            assert cleared.world_objects == ()
+    finally:
+        stop_event.set()
+        await asyncio.wait_for(launcher_task, timeout=5.0)
+
+
+@pytest.mark.asyncio
+async def test_machine_connect_rejects_placeholder_api_key_and_invalid_host_port(
+    tmp_path: Path,
+) -> None:
+    placeholder_key = tmp_path / "api-key.json"
+    placeholder_key.write_text(
+        json.dumps(
+            {
+                "address": "http://127.0.0.1:8765",
+                "key_id": "machine-default",
+                "key": "paste-your-key-here",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(MachineConnectionError, match="placeholder"):
+        await Machine.connect(api_key_file=placeholder_key)
+
+    asset_root = _create_asset_root(tmp_path)
+    with pytest.raises(StudioHostConfigurationError):
+        StudioHost(asset_root, port=70000)

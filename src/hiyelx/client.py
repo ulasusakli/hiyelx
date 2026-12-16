@@ -80,6 +80,20 @@ class MachineResourceInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class WorldObjectState:
+    """One dynamic 3D object rendered in the live scene (world or attached to a frame)."""
+
+    id: str
+    parent: str
+    shape: Literal["box", "sphere", "cylinder"]
+    position_m: tuple[float, float, float]
+    size_m: tuple[float, float, float]
+    orientation_ov_deg: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.0)
+    color: str = "#3b82f6"
+    label: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class MachineLiveState:
     """Typed snapshot of a connected HIYELX machine's live kinematic and safety state."""
 
@@ -97,9 +111,11 @@ class MachineLiveState:
     last_source: str
     updated_at_utc: str
     target_frames: tuple[str, ...] = ("tool0",)
+    world_objects: tuple[WorldObjectState, ...] = ()
 
 
-def _parse_api_key_file(path: str | Path) -> str:
+def _parse_api_key_file_details(path: str | Path) -> tuple[str, str | None]:
+    """Return `(key, optional_address)` from `api-key.json` or a plain-text token file."""
     file_path = Path(path).expanduser()
     try:
         raw_text = file_path.read_text(encoding="utf-8").strip()
@@ -124,8 +140,22 @@ def _parse_api_key_file(path: str | Path) -> str:
             raise MachineConnectionError(
                 "API key JSON must include a non-empty 'key' string."
             )
-        return candidate.strip()
-    return raw_text
+        cleaned_key = candidate.strip()
+        if "paste-your" in cleaned_key.lower() or "<your-" in cleaned_key.lower():
+            raise MachineConnectionError(
+                f"{file_path} still holds placeholder credentials. Copy your live api-key.json "
+                "from HIYELX Studio (ONLINE menu or Configure -> Connection)."
+            )
+        raw_addr = decoded_map.get("address") or decoded_map.get("machine_address")
+        cleaned_addr = (
+            raw_addr.strip() if isinstance(raw_addr, str) and raw_addr.strip() else None
+        )
+        return (cleaned_key, cleaned_addr)
+    return (raw_text, None)
+
+
+def _parse_api_key_file(path: str | Path) -> str:
+    return _parse_api_key_file_details(path)[0]
 
 
 def _parse_loopback_target(
@@ -220,6 +250,58 @@ def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
         if raw_target_frames is not None and len(raw_target_frames) > 0
         else ("tool0",)
     )
+    raw_world_objects = _as_sequence(document.get("world_objects", []))
+    world_objects: list[WorldObjectState] = []
+    if raw_world_objects is not None:
+        for obj_raw in raw_world_objects:
+            obj_map = _as_mapping(obj_raw)
+            if obj_map is None:
+                continue
+            raw_pos = _as_sequence(obj_map.get("position_m"))
+            raw_size = _as_sequence(obj_map.get("size_m"))
+            raw_ov = _as_sequence(obj_map.get("orientation_ov_deg"))
+            if raw_pos is None or len(raw_pos) != 3 or raw_size is None or len(raw_size) != 3:
+                continue
+            pos_vals = [
+                float(v) for v in raw_pos if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ]
+            size_vals = [
+                float(v)
+                for v in raw_size
+                if isinstance(v, (int, float)) and not isinstance(v, bool)
+            ]
+            if len(pos_vals) != 3 or len(size_vals) != 3:
+                continue
+            ov_vals = (
+                [
+                    float(v)
+                    for v in raw_ov
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                ]
+                if raw_ov is not None and len(raw_ov) == 4
+                else [0.0, 0.0, 1.0, 0.0]
+            )
+            if len(ov_vals) != 4:
+                ov_vals = [0.0, 0.0, 1.0, 0.0]
+            raw_shape = str(obj_map.get("shape", "box"))
+            shape_lit: Literal["box", "sphere", "cylinder"] = (
+                "sphere"
+                if raw_shape == "sphere"
+                else ("cylinder" if raw_shape == "cylinder" else "box")
+            )
+            world_objects.append(
+                WorldObjectState(
+                    id=str(obj_map.get("id", "")),
+                    parent=str(obj_map.get("parent", "world")),
+                    shape=shape_lit,
+                    position_m=(pos_vals[0], pos_vals[1], pos_vals[2]),
+                    size_m=(size_vals[0], size_vals[1], size_vals[2]),
+                    orientation_ov_deg=(ov_vals[0], ov_vals[1], ov_vals[2], ov_vals[3]),
+                    color=str(obj_map.get("color", "#3b82f6")),
+                    label=str(obj_map.get("label", obj_map.get("id", ""))),
+                )
+            )
+
     last_command = document.get("last_command")
     return MachineLiveState(
         machine_id=str(document.get("machine_id", "local-machine")),
@@ -240,6 +322,7 @@ def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
         last_source=str(document.get("last_source", "studio")),
         updated_at_utc=str(document.get("updated_at_utc", "")),
         target_frames=target_frames,
+        world_objects=tuple(world_objects),
     )
 
 
@@ -351,6 +434,7 @@ class _LocalRuntimeBackend:
         self._safe_stopped = False
         self._last_command: str | None = None
         self._updated_at_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        self._world_objects: dict[str, WorldObjectState] = {}
         self._closed = False
 
     def _touch(self, command: str) -> None:
@@ -407,6 +491,7 @@ class _LocalRuntimeBackend:
             last_source="python_sdk",
             updated_at_utc=self._updated_at_utc,
             target_frames=list_controllable_target_frames(self._config),
+            world_objects=tuple(self._world_objects.values()),
         )
 
     async def fetch_state(self) -> MachineLiveState:
@@ -669,6 +754,75 @@ class _LocalRuntimeBackend:
             self._touch(f"{comp_name}.{mode}")
             return self._snapshot()
 
+        if action == "set_world_object":
+            obj_id = str(payload.get("id", "")).strip()
+            parent = str(payload.get("parent", "world")).strip() or "world"
+            raw_shape = str(payload.get("shape", "box"))
+            if not obj_id or raw_shape not in {"box", "sphere", "cylinder"}:
+                raise MachineCommandError("Invalid world object id or shape.")
+            raw_pos = _as_sequence(payload.get("position_m"))
+            raw_size = _as_sequence(payload.get("size_m", (0.08, 0.08, 0.08)))
+            raw_ov = _as_sequence(payload.get("orientation_ov_deg", (0.0, 0.0, 1.0, 0.0)))
+            if (
+                raw_pos is None
+                or len(raw_pos) != 3
+                or raw_size is None
+                or len(raw_size) != 3
+                or raw_ov is None
+                or len(raw_ov) != 4
+            ):
+                raise MachineCommandError("World object position_m/size_m/orientation invalid.")
+            pos_vals = [
+                float(v)
+                for v in raw_pos
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            ]
+            size_vals = [
+                float(v)
+                for v in raw_size
+                if isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and math.isfinite(v)
+                and v > 0
+            ]
+            ov_vals = [
+                float(v)
+                for v in raw_ov
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            ]
+            if len(pos_vals) != 3 or len(size_vals) != 3 or len(ov_vals) != 4:
+                raise MachineCommandError("World object coordinates and dimensions must be finite.")
+            shape_lit: Literal["box", "sphere", "cylinder"] = (
+                "sphere"
+                if raw_shape == "sphere"
+                else ("cylinder" if raw_shape == "cylinder" else "box")
+            )
+            self._world_objects[obj_id] = WorldObjectState(
+                id=obj_id,
+                parent=parent,
+                shape=shape_lit,
+                position_m=(pos_vals[0], pos_vals[1], pos_vals[2]),
+                size_m=(size_vals[0], size_vals[1], size_vals[2]),
+                orientation_ov_deg=(ov_vals[0], ov_vals[1], ov_vals[2], ov_vals[3]),
+                color=str(payload.get("color", "#3b82f6")),
+                label=str(payload.get("label") or obj_id),
+            )
+            self._touch(f"world.set:{obj_id}")
+            return self._snapshot()
+
+        if action == "remove_world_object":
+            obj_id = str(payload.get("id", "")).strip()
+            if not obj_id:
+                raise MachineCommandError("World object id is required.")
+            self._world_objects.pop(obj_id, None)
+            self._touch(f"world.remove:{obj_id}")
+            return self._snapshot()
+
+        if action == "clear_world_objects":
+            self._world_objects.clear()
+            self._touch("world.clear")
+            return self._snapshot()
+
         if action == "safe_stop":
             await self._manager.safe_stop()
             self._safe_stopped = True
@@ -832,6 +986,88 @@ class GripperClient:
         )
 
 
+class WorldClient:
+    """Live 3D WorldState handle (`machine.world`) for spawning, moving, and attaching objects."""
+
+    def __init__(self, machine: Machine) -> None:
+        self._machine = machine
+
+    async def objects(self) -> tuple[WorldObjectState, ...]:
+        """Return all dynamic 3D objects currently present in the live machine world."""
+        state = await self._machine.state()
+        return state.world_objects
+
+    async def set_box(
+        self,
+        object_id: str,
+        x: float,
+        y: float,
+        z: float,
+        *,
+        size_m: tuple[float, float, float] = (0.08, 0.08, 0.08),
+        parent: str = "world",
+        shape: Literal["box", "sphere", "cylinder"] = "box",
+        orientation_ov_deg: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 0.0),
+        color: str = "#3b82f6",
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Spawn or move a 3D object in `world` or relative to any component frame."""
+        if not object_id.strip():
+            raise MachineCommandError("object_id must be a non-empty identifier.")
+        for name, val in (("x", x), ("y", y), ("z", z)):
+            if isinstance(val, bool) or not math.isfinite(val):
+                raise MachineCommandError(f"Coordinate {name!r} must be finite.")
+        if any(isinstance(v, bool) or not math.isfinite(v) or v <= 0.0 for v in size_m):
+            raise MachineCommandError("size_m entries must be finite positive meters.")
+        cmd: dict[str, object] = {
+            "action": "set_world_object",
+            "id": object_id.strip(),
+            "parent": parent.strip() or "world",
+            "shape": shape,
+            "position_m": [float(x), float(y), float(z)],
+            "size_m": [float(size_m[0]), float(size_m[1]), float(size_m[2])],
+            "orientation_ov_deg": [float(v) for v in orientation_ov_deg],
+            "color": color,
+        }
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+    async def attach_box(
+        self,
+        object_id: str,
+        *,
+        parent: str = "gripper-1",
+        z_offset_m: float = 0.04,
+        size_m: tuple[float, float, float] = (0.08, 0.08, 0.08),
+        color: str = "#3b82f6",
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Attach a 3D box directly to a gripper or tool frame so it rides the robot live."""
+        return await self.set_box(
+            object_id,
+            0.0,
+            0.0,
+            z_offset_m,
+            size_m=size_m,
+            parent=parent,
+            color=color,
+            label=label,
+        )
+
+    async def remove(self, object_id: str) -> MachineLiveState:
+        """Remove one dynamic 3D world object by id."""
+        if not object_id.strip():
+            raise MachineCommandError("object_id must be non-empty.")
+        return await self._machine.send_raw_command(
+            {"action": "remove_world_object", "id": object_id.strip()}
+        )
+
+    async def clear(self) -> MachineLiveState:
+        """Remove all dynamic 3D world objects from the live scene."""
+        return await self._machine.send_raw_command({"action": "clear_world_objects"})
+
+
 def _is_local_config_target(address: str | Path) -> bool:
     if isinstance(address, Path):
         return True
@@ -871,24 +1107,53 @@ class Machine:
     @classmethod
     async def connect(
         cls,
-        address: str | Path,
+        address: str | Path | None = None,
         *,
         api_key: str | None = None,
         api_key_file: str | Path | None = None,
         timeout_s: float = 5.0,
     ) -> Machine:
-        """Connect to a live loopback Studio Host URL or boot a local `robot.yaml` directly."""
-        if await asyncio.to_thread(_is_local_config_target, address):
-            return await cls.from_config(address)
+        """Connect to a live loopback Studio Host URL or boot a local `robot.yaml` directly.
 
-        if not isinstance(address, str):
+        When `address` is omitted, reads `"address"` from `api_key_file` (defaulting to
+        `./api-key.json` if present) or `HIYELX_MACHINE_ADDRESS`.
+        """
+        resolved_address: str | Path | None = address
+        resolved_key_file: str | Path | None = api_key_file
+
+        if resolved_address is None:
+            env_addr = os.environ.get("HIYELX_MACHINE_ADDRESS", "").strip()
+            if resolved_key_file is None:
+                default_key_path = Path("api-key.json")
+                if await asyncio.to_thread(default_key_path.is_file):
+                    resolved_key_file = default_key_path
+            if resolved_key_file is not None:
+                _, file_addr = await asyncio.to_thread(
+                    _parse_api_key_file_details,
+                    resolved_key_file,
+                )
+                if file_addr is not None:
+                    resolved_address = file_addr
+            if resolved_address is None and env_addr:
+                resolved_address = env_addr
+            if resolved_address is None:
+                raise MachineConnectionError(
+                    "No machine address provided. Pass a loopback URL ('http://127.0.0.1:<port>'), "
+                    "a robot.yaml path, an api-key.json containing 'address', or set "
+                    "HIYELX_MACHINE_ADDRESS."
+                )
+
+        if await asyncio.to_thread(_is_local_config_target, resolved_address):
+            return await cls.from_config(resolved_address)
+
+        if not isinstance(resolved_address, str):
             raise MachineConnectionError("Machine address must be a loopback URL or YAML path.")
 
         host, port, token = await asyncio.to_thread(
             _parse_loopback_target,
-            address,
+            resolved_address,
             api_key=api_key,
-            api_key_file=api_key_file,
+            api_key_file=resolved_key_file,
         )
         backend = _LoopbackHttpBackend(host, port, token, timeout_s=max(0.5, float(timeout_s)))
         await backend.ping()
@@ -921,6 +1186,11 @@ class Machine:
     def motion(self) -> MotionClient:
         """Return the frame-aware Motion Planning client handle."""
         return MotionClient(self)
+
+    @property
+    def world(self) -> WorldClient:
+        """Return the live 3D WorldState client handle (`set_box`, `attach_box`, `clear`)."""
+        return WorldClient(self)
 
     async def resources(self) -> list[str]:
         """List declared resource identifiers on this machine."""
@@ -973,4 +1243,6 @@ __all__ = [
     "MachineLiveState",
     "MachineResourceInfo",
     "MotionClient",
+    "WorldClient",
+    "WorldObjectState",
 ]

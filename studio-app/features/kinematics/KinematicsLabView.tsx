@@ -73,6 +73,10 @@ import {
 } from "../simulation/WebGLRobotStage.tsx";
 import { WorldFrameTreeOverlay } from "../simulation/WorldFrameTreeOverlay.tsx";
 import {
+  animateJointTransition,
+  extractIncomingSdkJoints,
+} from "../simulation/sdkPoseInterpolation.ts";
+import {
   createDefaultSharedScene,
   evaluateDynamicWorld,
   getSceneZones,
@@ -421,6 +425,16 @@ function KinematicsLabWorkspace({
   const [scrubIndex, setScrubIndex] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
   const lastAppliedExternalCmdRevRef = useRef<number>(0);
+  const jointsRef = useRef<Record<string, number>>(joints);
+  jointsRef.current = joints;
+  const sdkAnimCancelRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      sdkAnimCancelRef.current?.();
+      sdkAnimCancelRef.current = null;
+    };
+  }, []);
 
   // Re-sync whenever Builder's robot.yaml / active machine changes
   useEffect(() => {
@@ -476,28 +490,22 @@ function KinematicsLabWorkspace({
     if (liveExternalState.command_revision <= lastAppliedExternalCmdRevRef.current) return;
     lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
 
-    const nextJoints: Record<string, number> = { ...joints };
-    const extRad = liveExternalState.joint_positions_rad;
-    const extNames = liveExternalState.joint_names;
-    let changedJoint = false;
-    chain.joints.forEach((joint, idx) => {
-      const exact = extRad[joint.name];
-      const byIndexName = extNames[idx];
-      const fallback = byIndexName !== undefined ? extRad[byIndexName] : undefined;
-      const incoming = exact !== undefined ? exact : fallback;
-      if (incoming !== undefined && Number.isFinite(incoming)) {
-        nextJoints[joint.name] = Math.max(
-          joint.limit.lowerRad,
-          Math.min(joint.limit.upperRad, incoming),
-        );
-        changedJoint = true;
-      }
-    });
-    if (changedJoint) {
+    const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
+    if (diff.changed) {
       setPlaying(false);
       setPlanned(null);
-      setJoints(nextJoints);
-      const fkPose = solveFk(planningChain, nextJoints);
+      sdkAnimCancelRef.current?.();
+      const startJoints = { ...jointsRef.current };
+      sdkAnimCancelRef.current = animateJointTransition({
+        from: startJoints,
+        to: diff.targetJoints,
+        durationMs: 220,
+        onUpdate: (stepJoints) => setJoints(stepJoints),
+        onComplete: () => {
+          sdkAnimCancelRef.current = null;
+        },
+      });
+      const fkPose = solveFk(planningChain, diff.targetJoints);
       setTargetPos({
         x: Number(fkPose.x.toFixed(3)),
         y: Number(fkPose.y.toFixed(3)),
@@ -521,6 +529,11 @@ function KinematicsLabWorkspace({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveExternalState, chain]);
+
+  const liveWorldObjects = useMemo(
+    () => liveExternalState?.world_objects ?? [],
+    [liveExternalState],
+  );
 
   useEffect(() => {
     if (!playing || !planned || planned.points.length <= 1) return;
@@ -1556,11 +1569,12 @@ function KinematicsLabWorkspace({
           </div>
         </div>
 
-        {/* Floating Top-Left World Frame Tree Overlay (World -> Arm -> Gripper / Sensors) */}
-        {frameTree.worldTree.length > 0 && (
+        {/* Floating Top-Left World Frame & Object Tree Overlay (World -> Arm -> Gripper / Objects) */}
+        {(frameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
           <div className="pointer-events-none absolute top-16 left-3.5 z-10">
             <WorldFrameTreeOverlay
               branches={frameTree.worldTree}
+              worldObjects={liveWorldObjects}
               hiddenIds={hiddenFrameIds}
               selectedId={selectedFrameId}
               onToggleVisibility={(id) =>
@@ -1593,6 +1607,7 @@ function KinematicsLabWorkspace({
           showDome={showDome}
           showFrames={showFrames}
           frameTree={frameTree}
+          liveWorldObjects={liveWorldObjects}
           hiddenFrameIds={hiddenFrameIds}
           selectedFrameId={selectedFrameId}
           trajectoryColorMode={trajectoryColorMode}

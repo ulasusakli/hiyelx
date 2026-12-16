@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import stat
 import tempfile
@@ -86,6 +87,25 @@ def resolve_web_app_root(app_dir: Path | None = None) -> Path | None:
     return None
 
 
+def _write_credentials_file_sync(path: Path, credentials: dict[str, str]) -> None:
+    target = path.expanduser()
+    if target.exists() and target.is_symlink():
+        raise StudioLauncherLifecycleError
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(
+        str(target),
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    try:
+        os.chmod(fd, 0o600)
+        encoded = (json.dumps(credentials, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+    except Exception:
+        raise StudioLauncherLifecycleError from None
+
+
 async def launch_studio(
     *,
     browser_opener: BrowserOpener | None = None,
@@ -93,21 +113,28 @@ async def launch_studio(
     ready_callback: ReadyCallback | None = None,
     shutdown_waiter: ShutdownWaiter | None = None,
     web_app_root: Path | None = None,
+    port: int = 0,
+    credentials_path: Path | None = None,
 ) -> None:
     """Run one foreground Studio Host from private installed-asset copies."""
     opener = _open_default_browser if browser_opener is None else browser_opener
     factory: StudioHostFactory
     if host_factory is not None:
         factory = host_factory
-    elif web_app_root is None:
+    elif web_app_root is None and port == 0:
         factory = StudioHost
     else:
         resolved_web_root = web_app_root
+        requested_port = port
 
-        def _web_factory(asset_root: Path) -> StudioHostHandle:
-            return StudioHost(asset_root, web_app_root=resolved_web_root)
+        def _configured_factory(asset_root: Path) -> StudioHostHandle:
+            return StudioHost(
+                asset_root,
+                port=requested_port,
+                web_app_root=resolved_web_root,
+            )
 
-        factory = _web_factory
+        factory = _configured_factory
 
     waiter = _wait_forever if shutdown_waiter is None else shutdown_waiter
 
@@ -124,6 +151,20 @@ async def launch_studio(
                 raise
             except Exception:
                 raise StudioLauncherLifecycleError from None
+
+            if credentials_path is not None:
+                if not isinstance(host, StudioHost):
+                    raise StudioLauncherLifecycleError
+                try:
+                    await asyncio.to_thread(
+                        _write_credentials_file_sync,
+                        credentials_path,
+                        host.export_credentials(),
+                    )
+                except StudioLauncherLifecycleError:
+                    raise
+                except Exception:
+                    raise StudioLauncherLifecycleError from None
 
             try:
                 launch_url = (

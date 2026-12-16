@@ -77,6 +77,10 @@ import {
   type StageMountFrameSpec,
 } from "./WebGLRobotStage.tsx";
 import { WorldFrameTreeOverlay } from "./WorldFrameTreeOverlay.tsx";
+import {
+  animateJointTransition,
+  extractIncomingSdkJoints,
+} from "./sdkPoseInterpolation.ts";
 import { detectCadMeshFormat } from "./meshLoader.ts";
 import type { ForgeKernelStatus } from "../configuration/simulationEngines.ts";
 import {
@@ -340,6 +344,16 @@ function SimulationStageWorkspace({
   const [running, setRunning] = useState<boolean>(false);
   const [safeStopped, setSafeStopped] = useState<boolean>(false);
   const lastAppliedExternalCmdRevRef = useRef<number>(0);
+  const jointsRef = useRef<Record<string, number>>(joints);
+  jointsRef.current = joints;
+  const sdkAnimCancelRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      sdkAnimCancelRef.current?.();
+      sdkAnimCancelRef.current = null;
+    };
+  }, []);
   const [lastFaultReason, setLastFaultReason] = useState<string | null>(null);
   const [activeFault, setActiveFault] = useState<SimulationFaultKind | null>(null);
   const [readOnlyLocked, setReadOnlyLocked] = useState<boolean>(true);
@@ -1170,26 +1184,20 @@ function SimulationStageWorkspace({
     if (liveExternalState.command_revision <= lastAppliedExternalCmdRevRef.current) return;
     lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
 
-    const extRad = liveExternalState.joint_positions_rad;
-    const extNames = liveExternalState.joint_names;
-    setJoints((prev) => {
-      const next: Record<string, number> = { ...prev };
-      let changed = false;
-      chain.joints.forEach((joint, idx) => {
-        const exact = extRad[joint.name];
-        const byIndexName = extNames[idx];
-        const fallback = byIndexName !== undefined ? extRad[byIndexName] : undefined;
-        const incoming = exact !== undefined ? exact : fallback;
-        if (incoming !== undefined && Number.isFinite(incoming)) {
-          next[joint.name] = Math.max(
-            joint.limit.lowerRad,
-            Math.min(joint.limit.upperRad, incoming),
-          );
-          changed = true;
-        }
+    const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
+    if (diff.changed) {
+      sdkAnimCancelRef.current?.();
+      const startJoints = { ...jointsRef.current };
+      sdkAnimCancelRef.current = animateJointTransition({
+        from: startJoints,
+        to: diff.targetJoints,
+        durationMs: 220,
+        onUpdate: (stepJoints) => setJoints(stepJoints),
+        onComplete: () => {
+          sdkAnimCancelRef.current = null;
+        },
       });
-      return changed ? next : prev;
-    });
+    }
 
     const gripperValues = Object.values(liveExternalState.gripper_apertures_m);
     if (gripperValues.length > 0 && chain.gripper) {
@@ -1211,6 +1219,11 @@ function SimulationStageWorkspace({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveExternalState, chain]);
+
+  const liveWorldObjects = useMemo(
+    () => liveExternalState?.world_objects ?? [],
+    [liveExternalState],
+  );
 
   function advancePhysicsStep() {
     if (safeStopped) return;
@@ -1768,6 +1781,7 @@ function SimulationStageWorkspace({
           showObstacles={showObstacles}
           showFrames={showFrames}
           frameTree={liveFrameTree}
+          liveWorldObjects={liveWorldObjects}
           hiddenFrameIds={hiddenFrameIds}
           selectedFrameId={selectedFrameId}
           conveyors={liveWorld.conveyors}
@@ -1837,11 +1851,12 @@ function SimulationStageWorkspace({
             )}
         </div>
 
-        {/* Floating World Frame Tree Overlay (World -> Arm -> Gripper / Sensors) */}
-        {liveFrameTree.worldTree.length > 0 && (
+        {/* Floating World Frame & Object Tree Overlay (World -> Arm -> Gripper / Objects) */}
+        {(liveFrameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
           <div className="pointer-events-none absolute top-16 left-4 z-10">
             <WorldFrameTreeOverlay
               branches={liveFrameTree.worldTree}
+              worldObjects={liveWorldObjects}
               hiddenIds={hiddenFrameIds}
               selectedId={selectedFrameId}
               onToggleVisibility={(id) =>
