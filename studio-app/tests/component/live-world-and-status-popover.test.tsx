@@ -127,12 +127,23 @@ afterEach(() => {
 
 describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover & Smooth SDK Interpolation", () => {
   it("validates liveMachineStateSchema with world_objects, keeps backward compatibility when omitted, and rejects invalid shapes", () => {
-    const withObjects = liveMachineStateSchema.safeParse(makeLiveState());
+    const withObjects = liveMachineStateSchema.safeParse({
+      ...makeLiveState(),
+      base_pose_2d: { x: 0.5, y: 0.25, theta: 1.5708 },
+    });
     expect(withObjects.success).toBe(true);
     if (withObjects.success) {
       expect(withObjects.data.world_objects).toHaveLength(2);
       expect(withObjects.data.world_objects?.[1]?.parent).toBe("gripper-1");
+      expect(withObjects.data.base_pose_2d?.x).toBeCloseTo(0.5, 4);
     }
+
+    expect(
+      liveMachineStateSchema.safeParse({
+        ...makeLiveState(),
+        base_pose_2d: { x: Number.NaN, y: 0, theta: 0 },
+      }).success,
+    ).toBe(false);
 
     const legacyPayload = { ...makeLiveState() };
     delete (legacyPayload as { world_objects?: unknown }).world_objects;

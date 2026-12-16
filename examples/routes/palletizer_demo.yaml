@@ -1,0 +1,56 @@
+schema_version: "1"
+route_id: palletizer-demo
+name: Palletizer Pick & Place Demo Route
+description: Portable HIYELX route exercising world objects, 50 Hz collision-free motion streaming, gripper control, and return-to-zero.
+target_frame: gripper-1
+profile: toppra
+max_speed: 0.75
+steps:
+  - name: ready_stance
+    action: move_joints
+    component: arm-1
+    units: deg
+    values: [0, -25, 50, 0, 35, 0]
+  - name: spawn_box_0
+    action: world_set_box
+    object_id: pallet-box-0
+    x: 0.34
+    y: -0.06
+    z: 0.04
+    size_m: [0.08, 0.08, 0.08]
+    color: "#3b82f6"
+  - name: approach_pick
+    action: move_to
+    x: 0.30
+    y: 0.04
+    z: 0.36
+    stream: true
+  - name: close_gripper
+    action: grip
+    component: gripper-1
+  - name: attach_payload
+    action: world_attach_box
+    object_id: pallet-box-1
+    parent: gripper-1
+    z_offset_m: 0.04
+    size_m: [0.07, 0.07, 0.07]
+    color: "#f59e0b"
+  - name: wave_carry
+    action: move_joints
+    component: arm-1
+    units: deg
+    values: [0, -35, -25, 0, 55, 0]
+  - name: open_gripper
+    action: release
+    component: gripper-1
+  - name: place_payload
+    action: world_set_box
+    object_id: pallet-box-1
+    x: 0.34
+    y: -0.06
+    z: 0.115
+    size_m: [0.07, 0.07, 0.07]
+    color: "#f59e0b"
+  - name: return_zero
+    action: zero
+    component: arm-1

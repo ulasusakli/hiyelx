@@ -22,12 +22,13 @@ from pathlib import Path
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
+from hiyelx.components.mock import MockCamera, MockIMU, register_mock_components
 from hiyelx.config.v2 import RobotConfig, load_robot_config
 from hiyelx.core import ComponentRegistry
 from hiyelx.kinematics.solver import HIYELXSolver
-from hiyelx.kinematics.types import Pose
+from hiyelx.kinematics.types import JointTarget, Pose
 from hiyelx.motion.collision import CollisionChecker
-from hiyelx.motion.contracts import WorldState
+from hiyelx.motion.contracts import MotionConstraints, ObstacleGeometry, WorldState
 from hiyelx.motion.frames import (
     FrameTreeError,
     extract_attached_frame_geometries,
@@ -35,8 +36,14 @@ from hiyelx.motion.frames import (
     list_controllable_target_frames,
     resolve_target_frame_chain,
 )
+from hiyelx.motion.routes import (
+    MotionRouteSpec,
+    RouteExecutionReport,
+    execute_motion_route,
+)
+from hiyelx.motion.service import HiyelxMotionService, ServiceProfile
 from hiyelx.motion.studio_bridge import chain_from_robot_config
-from hiyelx.presets.sim import SimArm, SimGripper, SimServo, register_sim_presets
+from hiyelx.presets.sim import SimArm, SimGripper, SimIMU, SimServo, register_sim_presets
 from hiyelx.resources import ResourceIdentity
 from hiyelx.runtime import RuntimeManager
 
@@ -94,6 +101,59 @@ class WorldObjectState:
 
 
 @dataclass(frozen=True, slots=True)
+class BasePose2D:
+    """Planar 2D pose (meters, radians) for differential-drive mobile robots."""
+
+    x: float = 0.0
+    y: float = 0.0
+    theta: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class CameraFrame:
+    """Metadata and optional payload bytes from a HAL-isolated camera capture."""
+
+    component: str
+    width: int
+    height: int
+    fps: int
+    frame_index: int
+    format: str
+    byte_length: int
+    source_frame: str
+    timestamp_utc: str
+    data: bytes | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImuReading:
+    """9-DOF inertial measurement snapshot (quaternion xyzw, rad/s, m/s^2)."""
+
+    component: str
+    orientation_xyzw: tuple[float, float, float, float]
+    angular_velocity_rad_s: tuple[float, float, float]
+    linear_acceleration_mps2: tuple[float, float, float]
+    sample_rate_hz: float
+    source_frame: str
+    timestamp_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class StreamedMotionReport:
+    """Structured result returned after 50 Hz collision-free trajectory streaming."""
+
+    plan_id: str
+    signature_sha256: str
+    target_frame: str
+    profile: str
+    duration_s: float
+    planned_frames: int
+    streamed_frames: int
+    passed: bool
+    final_state: MachineLiveState
+
+
+@dataclass(frozen=True, slots=True)
 class MachineLiveState:
     """Typed snapshot of a connected HIYELX machine's live kinematic and safety state."""
 
@@ -112,6 +172,7 @@ class MachineLiveState:
     updated_at_utc: str
     target_frames: tuple[str, ...] = ("tool0",)
     world_objects: tuple[WorldObjectState, ...] = ()
+    base_pose_2d: BasePose2D = BasePose2D()
 
 
 def parse_api_key_file_details(path: str | Path) -> tuple[str, str | None]:
@@ -305,6 +366,18 @@ def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
                 )
             )
 
+    raw_base_pose = _as_mapping(document.get("base_pose_2d"))
+    base_pose = BasePose2D()
+    if raw_base_pose is not None:
+        bx = raw_base_pose.get("x", 0.0)
+        by = raw_base_pose.get("y", 0.0)
+        bt = raw_base_pose.get("theta", 0.0)
+        base_pose = BasePose2D(
+            x=float(bx) if isinstance(bx, (int, float)) and not isinstance(bx, bool) else 0.0,
+            y=float(by) if isinstance(by, (int, float)) and not isinstance(by, bool) else 0.0,
+            theta=float(bt) if isinstance(bt, (int, float)) and not isinstance(bt, bool) else 0.0,
+        )
+
     last_command = document.get("last_command")
     return MachineLiveState(
         machine_id=str(document.get("machine_id", "local-machine")),
@@ -326,6 +399,7 @@ def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
         updated_at_utc=str(document.get("updated_at_utc", "")),
         target_frames=target_frames,
         world_objects=tuple(world_objects),
+        base_pose_2d=base_pose,
     )
 
 
@@ -413,14 +487,21 @@ class _LoopbackHttpBackend:
         doc = await asyncio.to_thread(self._request_sync, "GET", "/api/v1/machine/state", None)
         return _decode_live_state(doc)
 
-    async def send_command(self, payload: Mapping[str, object]) -> MachineLiveState:
+    async def send_command_envelope(
+        self,
+        payload: Mapping[str, object],
+    ) -> tuple[MachineLiveState, dict[str, object]]:
         doc = await asyncio.to_thread(
             self._request_sync,
             "POST",
             "/api/v1/machine/command",
             payload,
         )
-        return _decode_live_state(doc)
+        return (_decode_live_state(doc), doc)
+
+    async def send_command(self, payload: Mapping[str, object]) -> MachineLiveState:
+        state, _ = await self.send_command_envelope(payload)
+        return state
 
     async def close(self) -> None:
         return None
@@ -438,6 +519,8 @@ class _LocalRuntimeBackend:
         self._last_command: str | None = None
         self._updated_at_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         self._world_objects: dict[str, WorldObjectState] = {}
+        self._base_pose_2d: BasePose2D = BasePose2D()
+        self._camera_frame_counters: dict[str, int] = {}
         self._closed = False
 
     def _touch(self, command: str) -> None:
@@ -495,10 +578,204 @@ class _LocalRuntimeBackend:
             updated_at_utc=self._updated_at_utc,
             target_frames=list_controllable_target_frames(self._config),
             world_objects=tuple(self._world_objects.values()),
+            base_pose_2d=self._base_pose_2d,
         )
 
     async def fetch_state(self) -> MachineLiveState:
         return self._snapshot()
+
+    async def send_command_envelope(
+        self,
+        payload: Mapping[str, object],
+    ) -> tuple[MachineLiveState, dict[str, object]]:
+        action = str(payload.get("action", "")).strip().lower()
+        if action == "plan_move_to_frame":
+            planned = self._handle_local_plan_move_to_frame(payload)
+            return (self._snapshot(), {"planned_trajectory": planned})
+        if action == "capture_camera":
+            reading = self._handle_local_capture_camera(payload)
+            return (self._snapshot(), {"sensor_reading": reading})
+        if action == "read_imu":
+            reading = self._handle_local_read_imu(payload)
+            return (self._snapshot(), {"sensor_reading": reading})
+        state = await self.send_command(payload)
+        return (state, {})
+
+    def _handle_local_plan_move_to_frame(self, payload: Mapping[str, object]) -> dict[str, object]:
+        raw_x = payload.get("x")
+        raw_y = payload.get("y")
+        raw_z = payload.get("z")
+        if (
+            isinstance(raw_x, bool)
+            or isinstance(raw_y, bool)
+            or isinstance(raw_z, bool)
+            or not isinstance(raw_x, (int, float))
+            or not isinstance(raw_y, (int, float))
+            or not isinstance(raw_z, (int, float))
+        ):
+            raise MachineCommandError("Target coordinates x, y, z must be finite numbers.")
+        tx, ty, tz = float(raw_x), float(raw_y), float(raw_z)
+        if not (math.isfinite(tx) and math.isfinite(ty) and math.isfinite(tz)):
+            raise MachineCommandError("Target coordinates x, y, z must be finite.")
+
+        raw_roll = payload.get("roll")
+        raw_pitch = payload.get("pitch")
+        raw_yaw = payload.get("yaw")
+        has_orient = any(val is not None for val in (raw_roll, raw_pitch, raw_yaw))
+        roll = (
+            float(raw_roll)
+            if isinstance(raw_roll, (int, float)) and not isinstance(raw_roll, bool)
+            else 0.0
+        )
+        pitch = (
+            float(raw_pitch)
+            if isinstance(raw_pitch, (int, float)) and not isinstance(raw_pitch, bool)
+            else 0.0
+        )
+        yaw = (
+            float(raw_yaw)
+            if isinstance(raw_yaw, (int, float)) and not isinstance(raw_yaw, bool)
+            else 0.0
+        )
+
+        raw_frame = payload.get("frame")
+        frame_name = str(raw_frame).strip() if isinstance(raw_frame, str) else None
+        raw_profile = payload.get("profile", "toppra")
+        if raw_profile not in {"toppra", "s_curve", "smooth", "trapezoidal"}:
+            raise MachineCommandError("profile must be toppra, s_curve, smooth, or trapezoidal.")
+        profile: ServiceProfile = cast(ServiceProfile, raw_profile)
+
+        raw_speed = payload.get("max_speed", 0.75)
+        if isinstance(raw_speed, bool) or not isinstance(raw_speed, (int, float)):
+            raise MachineCommandError("max_speed must be a finite number.")
+        max_speed = float(raw_speed)
+        if not math.isfinite(max_speed) or max_speed <= 0.05 or max_speed > 1.0:
+            raise MachineCommandError("max_speed must be in (0.05, 1.0].")
+
+        base_chain = chain_from_robot_config(self._config)
+        try:
+            resolved = resolve_target_frame_chain(self._config, base_chain, frame_name)
+        except FrameTreeError as exc:
+            raise MachineCommandError(str(exc)) from exc
+
+        current_state = self._snapshot()
+        seed_joints = {
+            j.name: current_state.joint_positions_rad.get(j.name, 0.0)
+            for j in resolved.chain.joints
+        }
+        solver = HIYELXSolver(resolved.chain)
+        ik_res = solver.solve_ik(
+            Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw),
+            initial_joints=seed_joints,
+            position_tolerance_m=0.006,
+            orientation_weight=0.35 if has_orient else 0.0,
+            multi_seed=True,
+            avoid_collision=True,
+        )
+        if not ik_res.converged:
+            raise MachineCommandError(
+                ik_res.reason
+                or f"Target pose for frame {resolved.target_frame!r} is unreachable."
+            )
+
+        obstacles: list[ObstacleGeometry] = list(extract_frame_obstacles(self._config))
+        for obj in self._world_objects.values():
+            if obj.parent != "world":
+                continue
+            if obj.shape == "sphere":
+                obstacles.append(
+                    ObstacleGeometry(
+                        name=obj.id,
+                        shape="sphere",
+                        position=obj.position_m,
+                        radius_m=max(0.01, obj.size_m[0] * 0.5),
+                    )
+                )
+            else:
+                obstacles.append(
+                    ObstacleGeometry(
+                        name=obj.id,
+                        shape="box",
+                        position=obj.position_m,
+                        size_xyz_m=obj.size_m,
+                    )
+                )
+
+        attached_geoms = extract_attached_frame_geometries(
+            self._config,
+            target_frame=resolved.target_frame,
+        )
+        ws = WorldState(obstacles=tuple(obstacles), attached_geometries=attached_geoms)
+        svc = HiyelxMotionService(solver, robot_id=self._config.robot.id)
+        try:
+            plan_snap = svc.plan_move(
+                JointTarget(seed_joints),
+                ik_res.joint_target,
+                world_state=ws,
+                constraints=MotionConstraints(max_speed_scale=max_speed),
+                profile=profile,
+            )
+        except Exception as exc:
+            raise MachineCommandError(f"50 Hz motion planning failed: {exc}") from exc
+
+        return {
+            "dt_s": plan_snap.trajectory.dt_s,
+            "duration_s": round(plan_snap.trajectory.duration_s, 4),
+            "frame_count": len(plan_snap.trajectory.points),
+            "joint_names": list(plan_snap.trajectory.joint_names),
+            "passed": bool(plan_snap.report.passed),
+            "plan_id": plan_snap.plan_id,
+            "points": [
+                [round(val, 6) for val in pt.positions] for pt in plan_snap.trajectory.points
+            ],
+            "profile": profile,
+            "signature_sha256": plan_snap.signature_sha256,
+            "target_frame": resolved.target_frame,
+        }
+
+    def _handle_local_capture_camera(self, payload: Mapping[str, object]) -> dict[str, object]:
+        comp_name = str(payload.get("component", "camera-1")).strip() or "camera-1"
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        try:
+            inst = self._manager.get_resource(ResourceIdentity(comp_name))
+        except Exception as exc:
+            raise MachineCommandError(f"Camera {comp_name!r} not found.") from exc
+        if isinstance(inst, MockCamera):
+            raw_bytes = inst.capture_frame()
+            width, height = inst.resolution
+            self._touch(f"{comp_name}.capture")
+            return {
+                "byte_length": len(raw_bytes),
+                "component": comp_name,
+                "data": raw_bytes,
+                "format": "rgb24",
+                "fps": inst.fps,
+                "frame_index": inst.frame_count,
+                "height": height,
+                "source_frame": comp_name,
+                "timestamp_utc": now_iso,
+                "width": width,
+            }
+        raise MachineCommandError(f"Component {comp_name!r} is not a camera.")
+
+    def _handle_local_read_imu(self, payload: Mapping[str, object]) -> dict[str, object]:
+        comp_name = str(payload.get("component", "imu-1")).strip() or "imu-1"
+        now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        try:
+            inst = self._manager.get_resource(ResourceIdentity(comp_name))
+        except Exception as exc:
+            raise MachineCommandError(f"IMU {comp_name!r} not found.") from exc
+        if isinstance(inst, (SimIMU, MockIMU)):
+            return {
+                "angular_velocity_rad_s": list(inst.angular_velocity),
+                "component": comp_name,
+                "linear_acceleration_mps2": list(inst.linear_acceleration),
+                "orientation_xyzw": list(inst.orientation),
+                "sample_rate_hz": float(inst.sample_rate_hz),
+                "source_frame": comp_name,
+                "timestamp_utc": now_iso,
+            }
+        raise MachineCommandError(f"Component {comp_name!r} is not an IMU.")
 
     async def send_command(self, payload: Mapping[str, object]) -> MachineLiveState:
         action = str(payload.get("action", "")).strip().lower()
@@ -826,6 +1103,84 @@ class _LocalRuntimeBackend:
             self._touch("world.clear")
             return self._snapshot()
 
+        if action == "set_base_pose":
+            comp_name = str(payload.get("component", "base")).strip() or "base"
+            mode = str(payload.get("mode", "absolute")).strip().lower()
+            cur = self._base_pose_2d
+            nx, ny, ntheta = cur.x, cur.y, cur.theta
+            if mode == "absolute":
+                for name_k, val_k in (
+                    ("x", payload.get("x", cur.x)),
+                    ("y", payload.get("y", cur.y)),
+                    ("theta", payload.get("theta", cur.theta)),
+                ):
+                    if (
+                        isinstance(val_k, bool)
+                        or not isinstance(val_k, (int, float))
+                        or not math.isfinite(float(val_k))
+                    ):
+                        raise MachineCommandError(f"Base pose {name_k!r} must be finite.")
+                nx = float(cast(float, payload.get("x", cur.x)))
+                ny = float(cast(float, payload.get("y", cur.y)))
+                ntheta = float(cast(float, payload.get("theta", cur.theta)))
+            elif mode == "straight":
+                raw_d = payload.get("distance_m")
+                if (
+                    isinstance(raw_d, bool)
+                    or not isinstance(raw_d, (int, float))
+                    or not math.isfinite(float(raw_d))
+                ):
+                    raise MachineCommandError("distance_m must be finite.")
+                dist = float(raw_d)
+                nx = cur.x + dist * math.cos(cur.theta)
+                ny = cur.y + dist * math.sin(cur.theta)
+            elif mode == "spin":
+                raw_a = payload.get("angle_deg")
+                if (
+                    isinstance(raw_a, bool)
+                    or not isinstance(raw_a, (int, float))
+                    or not math.isfinite(float(raw_a))
+                ):
+                    raise MachineCommandError("angle_deg must be finite.")
+                ntheta = cur.theta + math.radians(float(raw_a))
+            elif mode == "velocity":
+                raw_l = payload.get("linear_mps", 0.0)
+                raw_w = payload.get("angular_rad_s", 0.0)
+                raw_t = payload.get("duration_s", 0.5)
+                if (
+                    isinstance(raw_l, bool)
+                    or isinstance(raw_w, bool)
+                    or isinstance(raw_t, bool)
+                    or not isinstance(raw_l, (int, float))
+                    or not isinstance(raw_w, (int, float))
+                    or not isinstance(raw_t, (int, float))
+                ):
+                    raise MachineCommandError("Base velocity arguments must be numeric.")
+                lin, ang, dur = float(raw_l), float(raw_w), float(raw_t)
+                if (
+                    not (math.isfinite(lin) and math.isfinite(ang) and math.isfinite(dur))
+                    or dur < 0.0
+                ):
+                    raise MachineCommandError("Base velocity arguments must be finite.")
+                mid = cur.theta + 0.5 * ang * dur
+                nx = cur.x + lin * dur * math.cos(mid)
+                ny = cur.y + lin * dur * math.sin(mid)
+                ntheta = cur.theta + ang * dur
+            elif mode == "stop":
+                pass
+            else:
+                raise MachineCommandError(f"Unknown base mode {mode!r}.")
+
+            self._base_pose_2d = BasePose2D(
+                x=round(nx, 6),
+                y=round(ny, 6),
+                theta=round(ntheta, 6),
+            )
+            self._safe_stopped = False
+            label = payload.get("label")
+            self._touch(str(label) if isinstance(label, str) and label else f"{comp_name}.{mode}")
+            return self._snapshot()
+
         if action == "safe_stop":
             await self._manager.safe_stop()
             self._safe_stopped = True
@@ -927,8 +1282,30 @@ class MotionClient:
         pitch: float | None = None,
         yaw: float | None = None,
         label: str | None = None,
+        stream: bool = False,
+        profile: ServiceProfile = "toppra",
+        max_speed: float = 0.75,
+        realtime: bool = False,
+        max_stream_points: int = 25,
     ) -> MachineLiveState:
-        """Solve frame-aware IK (with `frame.geometry` collision checks) and move target frame."""
+        """Solve frame-aware IK (and optional 50 Hz collision-free trajectory streaming)."""
+        if stream:
+            report = await self.plan_and_execute(
+                x,
+                y,
+                z,
+                frame=frame,
+                roll=roll,
+                pitch=pitch,
+                yaw=yaw,
+                profile=profile,
+                max_speed=max_speed,
+                label=label,
+                realtime=realtime,
+                max_stream_points=max_stream_points,
+            )
+            return report.final_state
+
         for axis_name, val in (("x", x), ("y", y), ("z", z)):
             if isinstance(val, bool) or not math.isfinite(val):
                 raise MachineCommandError(f"Coordinate {axis_name!r} must be a finite number.")
@@ -950,6 +1327,117 @@ class MotionClient:
         if label is not None:
             cmd["label"] = label
         return await self._machine.send_raw_command(cmd)
+
+    async def plan_and_execute(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        *,
+        frame: str | None = None,
+        roll: float | None = None,
+        pitch: float | None = None,
+        yaw: float | None = None,
+        profile: ServiceProfile = "toppra",
+        max_speed: float = 0.75,
+        label: str | None = None,
+        realtime: bool = False,
+        max_stream_points: int = 25,
+    ) -> StreamedMotionReport:
+        """Plan a 6-stage 50 Hz collision-free trajectory and stream waypoints to the machine."""
+        for axis_name, val in (("x", x), ("y", y), ("z", z)):
+            if isinstance(val, bool) or not math.isfinite(val):
+                raise MachineCommandError(f"Coordinate {axis_name!r} must be a finite number.")
+        cmd: dict[str, object] = {
+            "action": "plan_move_to_frame",
+            "x": float(x),
+            "y": float(y),
+            "z": float(z),
+            "profile": profile,
+            "max_speed": float(max_speed),
+        }
+        if frame is not None:
+            cmd["frame"] = frame
+        for angle_name, angle_val in (("roll", roll), ("pitch", pitch), ("yaw", yaw)):
+            if angle_val is not None:
+                if isinstance(angle_val, bool) or not math.isfinite(angle_val):
+                    raise MachineCommandError(
+                        f"Orientation angle {angle_name!r} must be a finite number."
+                    )
+                cmd[angle_name] = float(angle_val)
+
+        latest_state, envelope = await self._machine.send_raw_command_envelope(cmd)
+        raw_plan = _as_mapping(envelope.get("planned_trajectory"))
+        if raw_plan is None:
+            raise MachineCommandError("Machine did not return a planned 50 Hz trajectory.")
+
+        raw_points = _as_sequence(raw_plan.get("points")) or ()
+        raw_jnames = _as_sequence(raw_plan.get("joint_names")) or ()
+        joint_names = [str(name) for name in raw_jnames]
+        dt_raw = raw_plan.get("dt_s", 0.02)
+        dt_s = float(dt_raw) if isinstance(dt_raw, (int, float)) else 0.02
+
+        total_points = len(raw_points)
+        if total_points == 0 or not joint_names:
+            raise MachineCommandError("Planned trajectory contained no valid 50 Hz waypoints.")
+
+        budget = max(2, int(max_stream_points))
+        if total_points <= budget:
+            sample_indices = list(range(total_points))
+        else:
+            stride = (total_points - 1) / float(budget - 1)
+            sample_indices = sorted({round(i * stride) for i in range(budget)})
+            if sample_indices[-1] != total_points - 1:
+                sample_indices.append(total_points - 1)
+
+        target_frame_name = str(raw_plan.get("target_frame", frame or "tool0"))
+        step_label = label or f"stream:{target_frame_name}"
+        prev_idx = 0
+        streamed = 0
+        for pt_idx in sample_indices:
+            pt_seq = _as_sequence(raw_points[pt_idx])
+            if pt_seq is None or len(pt_seq) != len(joint_names):
+                continue
+            rad_map = {
+                jname: float(val)
+                for jname, val in zip(joint_names, pt_seq, strict=True)
+                if isinstance(val, (int, float)) and not isinstance(val, bool)
+            }
+            if realtime and streamed > 0:
+                await asyncio.sleep(max(0.005, (pt_idx - prev_idx) * dt_s))
+            latest_state = await self._machine.send_raw_command(
+                {
+                    "action": "move_joints",
+                    "units": "rad",
+                    "values": rad_map,
+                    "label": step_label,
+                }
+            )
+            prev_idx = pt_idx
+            streamed += 1
+
+        dur_raw = raw_plan.get("duration_s", 0.0)
+        duration_s = float(dur_raw) if isinstance(dur_raw, (int, float)) else 0.0
+        return StreamedMotionReport(
+            plan_id=str(raw_plan.get("plan_id", "")),
+            signature_sha256=str(raw_plan.get("signature_sha256", "")),
+            target_frame=target_frame_name,
+            profile=str(raw_plan.get("profile", profile)),
+            duration_s=duration_s,
+            planned_frames=total_points,
+            streamed_frames=streamed,
+            passed=bool(raw_plan.get("passed", True)),
+            final_state=latest_state,
+        )
+
+    async def run_route(
+        self,
+        route: MotionRouteSpec | str | Path,
+        *,
+        realtime: bool = False,
+    ) -> RouteExecutionReport:
+        """Execute a portable `routes/*.yaml` motion routine on this machine."""
+        return await execute_motion_route(self._machine, route, realtime=realtime)
 
 
 class GripperClient:
@@ -1071,6 +1559,211 @@ class WorldClient:
         return await self._machine.send_raw_command({"action": "clear_world_objects"})
 
 
+class CameraClient:
+    """HAL-isolated Vision client (`machine.camera("wrist_cam")`)."""
+
+    def __init__(self, machine: Machine, name: str) -> None:
+        self._machine = machine
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def capture(self) -> CameraFrame:
+        """Capture one frame from the camera resource (works on local YAML & loopback)."""
+        _, envelope = await self._machine.send_raw_command_envelope(
+            {"action": "capture_camera", "component": self._name}
+        )
+        reading = _as_mapping(envelope.get("sensor_reading"))
+        if reading is None:
+            raise MachineCommandError(f"Camera {self._name!r} returned no frame payload.")
+        raw_w = reading.get("width", 640)
+        raw_h = reading.get("height", 480)
+        raw_fps = reading.get("fps", 30)
+        raw_idx = reading.get("frame_index", 1)
+        raw_len = reading.get("byte_length", 0)
+        raw_data = reading.get("data")
+        return CameraFrame(
+            component=str(reading.get("component", self._name)),
+            width=int(raw_w) if isinstance(raw_w, int) and not isinstance(raw_w, bool) else 640,
+            height=int(raw_h) if isinstance(raw_h, int) and not isinstance(raw_h, bool) else 480,
+            fps=int(raw_fps) if isinstance(raw_fps, int) and not isinstance(raw_fps, bool) else 30,
+            frame_index=(
+                int(raw_idx) if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else 1
+            ),
+            format=str(reading.get("format", "rgb24")),
+            byte_length=(
+                int(raw_len) if isinstance(raw_len, int) and not isinstance(raw_len, bool) else 0
+            ),
+            source_frame=str(reading.get("source_frame", self._name)),
+            timestamp_utc=str(reading.get("timestamp_utc", "")),
+            data=raw_data if isinstance(raw_data, bytes) else None,
+        )
+
+
+class ImuClient:
+    """HAL-isolated 9-DOF IMU client (`machine.imu("base_imu")`)."""
+
+    def __init__(self, machine: Machine, name: str) -> None:
+        self._machine = machine
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def read(self) -> ImuReading:
+        """Read orientation quaternion, angular velocity, and linear acceleration."""
+        _, envelope = await self._machine.send_raw_command_envelope(
+            {"action": "read_imu", "component": self._name}
+        )
+        reading = _as_mapping(envelope.get("sensor_reading"))
+        if reading is None:
+            raise MachineCommandError(f"IMU {self._name!r} returned no measurement payload.")
+        raw_ori = _as_sequence(reading.get("orientation_xyzw")) or (0.0, 0.0, 0.0, 1.0)
+        raw_ang = _as_sequence(reading.get("angular_velocity_rad_s")) or (0.0, 0.0, 0.0)
+        raw_acc = _as_sequence(reading.get("linear_acceleration_mps2")) or (0.0, 0.0, 9.81)
+        ori = [
+            float(v)
+            for v in raw_ori
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        ang = [
+            float(v)
+            for v in raw_ang
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        acc = [
+            float(v)
+            for v in raw_acc
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        raw_sr = reading.get("sample_rate_hz", 100.0)
+        sr = (
+            float(raw_sr)
+            if isinstance(raw_sr, (int, float)) and not isinstance(raw_sr, bool)
+            else 100.0
+        )
+        return ImuReading(
+            component=str(reading.get("component", self._name)),
+            orientation_xyzw=(
+                (ori[0], ori[1], ori[2], ori[3]) if len(ori) == 4 else (0.0, 0.0, 0.0, 1.0)
+            ),
+            angular_velocity_rad_s=(
+                (ang[0], ang[1], ang[2]) if len(ang) == 3 else (0.0, 0.0, 0.0)
+            ),
+            linear_acceleration_mps2=(
+                (acc[0], acc[1], acc[2]) if len(acc) == 3 else (0.0, 0.0, 9.81)
+            ),
+            sample_rate_hz=sr,
+            source_frame=str(reading.get("source_frame", self._name)),
+            timestamp_utc=str(reading.get("timestamp_utc", "")),
+        )
+
+
+class BaseClient:
+    """HAL-isolated differential-drive mobile base client (`machine.base("nike_base")`)."""
+
+    def __init__(self, machine: Machine, name: str) -> None:
+        self._machine = machine
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def pose(self) -> BasePose2D:
+        """Read current planar 2D pose (x, y meters, theta radians)."""
+        return (await self._machine.state()).base_pose_2d
+
+    async def move_to(
+        self,
+        x: float,
+        y: float,
+        theta: float = 0.0,
+        *,
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Set planar 2D base pose in world coordinates."""
+        cmd: dict[str, object] = {
+            "action": "set_base_pose",
+            "component": self._name,
+            "mode": "absolute",
+            "x": float(x),
+            "y": float(y),
+            "theta": float(theta),
+        }
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+    async def move_straight(
+        self,
+        distance_m: float,
+        *,
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Drive forward/backward along the current heading by `distance_m` meters."""
+        if isinstance(distance_m, bool) or not math.isfinite(distance_m):
+            raise MachineCommandError("distance_m must be finite.")
+        cmd: dict[str, object] = {
+            "action": "set_base_pose",
+            "component": self._name,
+            "mode": "straight",
+            "distance_m": float(distance_m),
+        }
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+    async def spin(
+        self,
+        angle_deg: float,
+        *,
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Rotate the mobile base in place by `angle_deg` degrees."""
+        if isinstance(angle_deg, bool) or not math.isfinite(angle_deg):
+            raise MachineCommandError("angle_deg must be finite.")
+        cmd: dict[str, object] = {
+            "action": "set_base_pose",
+            "component": self._name,
+            "mode": "spin",
+            "angle_deg": float(angle_deg),
+        }
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+    async def set_velocity(
+        self,
+        linear_mps: float,
+        angular_rad_s: float,
+        *,
+        duration_s: float = 0.5,
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Integrate planar velocity `(linear_mps, angular_rad_s)` for `duration_s` seconds."""
+        cmd: dict[str, object] = {
+            "action": "set_base_pose",
+            "component": self._name,
+            "mode": "velocity",
+            "linear_mps": float(linear_mps),
+            "angular_rad_s": float(angular_rad_s),
+            "duration_s": float(duration_s),
+        }
+        if label is not None:
+            cmd["label"] = label
+        return await self._machine.send_raw_command(cmd)
+
+    async def stop(self) -> MachineLiveState:
+        """Halt mobile base motion cleanly."""
+        return await self._machine.send_raw_command(
+            {"action": "set_base_pose", "component": self._name, "mode": "stop"}
+        )
+
+
 def _is_local_config_target(address: str | Path) -> bool:
     if isinstance(address, Path):
         return True
@@ -1167,6 +1860,7 @@ class Machine:
         """Boot an in-process local HIYELX `RuntimeManager` directly from `robot.yaml`."""
         config, resolved_label = await asyncio.to_thread(_load_local_config_sync, config_path)
         registry = ComponentRegistry()
+        register_mock_components(registry)
         register_sim_presets(registry)
         manager = RuntimeManager(config, registry)
         try:
@@ -1184,6 +1878,18 @@ class Machine:
     def gripper(self, name: str = "gripper-1") -> GripperClient:
         """Return a typed client handle for a gripper resource."""
         return GripperClient(self, name)
+
+    def camera(self, name: str = "camera-1") -> CameraClient:
+        """Return a typed HAL-isolated client handle for a camera resource."""
+        return CameraClient(self, name)
+
+    def imu(self, name: str = "imu-1") -> ImuClient:
+        """Return a typed HAL-isolated client handle for an IMU resource."""
+        return ImuClient(self, name)
+
+    def base(self, name: str = "mobile-base") -> BaseClient:
+        """Return a typed HAL-isolated client handle for a mobile rover base."""
+        return BaseClient(self, name)
 
     @property
     def motion(self) -> MotionClient:
@@ -1224,6 +1930,13 @@ class Machine:
         """Send a validated command envelope to the connected machine backend."""
         return await self._backend.send_command(payload)
 
+    async def send_raw_command_envelope(
+        self,
+        payload: Mapping[str, object],
+    ) -> tuple[MachineLiveState, dict[str, object]]:
+        """Send a command and return both decoded live state and auxiliary response fields."""
+        return await self._backend.send_command_envelope(payload)
+
     async def __aenter__(self) -> Machine:
         return self
 
@@ -1238,7 +1951,13 @@ class Machine:
 
 __all__ = [
     "ArmClient",
+    "BaseClient",
+    "BasePose2D",
+    "CameraClient",
+    "CameraFrame",
     "GripperClient",
+    "ImuClient",
+    "ImuReading",
     "Machine",
     "MachineClientError",
     "MachineCommandError",
@@ -1246,6 +1965,7 @@ __all__ = [
     "MachineLiveState",
     "MachineResourceInfo",
     "MotionClient",
+    "StreamedMotionReport",
     "WorldClient",
     "WorldObjectState",
 ]

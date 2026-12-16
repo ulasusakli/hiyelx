@@ -527,6 +527,13 @@ function KinematicsLabWorkspace({
         );
       }
     }
+
+    if (archetype === "amr_diff" && liveExternalState.base_pose_2d) {
+      const bp = liveExternalState.base_pose_2d;
+      if (Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)) {
+        setBasePose2D({ x: bp.x, y: bp.y, theta: bp.theta });
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveExternalState, chain]);
 

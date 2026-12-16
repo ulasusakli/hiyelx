@@ -11,9 +11,9 @@ from typing import Final, cast
 
 from hiyelx.config.v2 import RobotConfig, load_robot_config_from_str
 from hiyelx.kinematics.solver import HIYELXSolver
-from hiyelx.kinematics.types import Pose
+from hiyelx.kinematics.types import JointTarget, Pose
 from hiyelx.motion.collision import CollisionChecker
-from hiyelx.motion.contracts import WorldState
+from hiyelx.motion.contracts import MotionConstraints, ObstacleGeometry, WorldState
 from hiyelx.motion.frames import (
     FrameTreeError,
     extract_attached_frame_geometries,
@@ -21,6 +21,7 @@ from hiyelx.motion.frames import (
     list_controllable_target_frames,
     resolve_target_frame_chain,
 )
+from hiyelx.motion.service import HiyelxMotionService, ServiceProfile
 from hiyelx.motion.studio_bridge import chain_from_preset, chain_from_robot_config
 
 _MAX_ROBOT_YAML_CHARS: Final[int] = 49_152
@@ -129,6 +130,8 @@ class LiveMachineControlStore:
         }
         self._gripper_apertures_m: dict[str, float] = {}
         self._world_objects: dict[str, dict[str, object]] = {}
+        self._base_pose_2d: dict[str, float] = {"theta": 0.0, "x": 0.0, "y": 0.0}
+        self._camera_frame_counters: dict[str, int] = {}
         self._safe_stopped: bool = False
         self._last_command: str | None = None
         self._last_source: str = "studio"
@@ -155,6 +158,7 @@ class LiveMachineControlStore:
                 else ["tool0"]
             )
             return {
+                "base_pose_2d": dict(self._base_pose_2d),
                 "command_revision": self._command_revision,
                 "gripper_apertures_m": dict(self._gripper_apertures_m),
                 "joint_names": list(self._joint_names),
@@ -202,10 +206,27 @@ class LiveMachineControlStore:
             self._handle_move_joints(payload)
         elif action == "move_to_frame":
             self._handle_move_to_frame(payload)
+        elif action == "plan_move_to_frame":
+            planned = self._handle_plan_move_to_frame(payload)
+            snap = self.snapshot(schema_version=schema_version)
+            snap["planned_trajectory"] = planned
+            return snap
         elif action == "zero":
             self._handle_zero(payload)
         elif action == "set_gripper":
             self._handle_set_gripper(payload)
+        elif action == "set_base_pose":
+            self._handle_set_base_pose(payload)
+        elif action == "capture_camera":
+            reading = self._handle_capture_camera(payload)
+            snap = self.snapshot(schema_version=schema_version)
+            snap["sensor_reading"] = reading
+            return snap
+        elif action == "read_imu":
+            reading = self._handle_read_imu(payload)
+            snap = self.snapshot(schema_version=schema_version)
+            snap["sensor_reading"] = reading
+            return snap
         elif action == "set_world_object":
             self._handle_set_world_object(payload)
         elif action == "remove_world_object":
@@ -609,3 +630,259 @@ class LiveMachineControlStore:
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
+
+    def _handle_plan_move_to_frame(self, payload: Mapping[str, object]) -> dict[str, object]:
+        tx = _require_finite_number(payload.get("x"))
+        ty = _require_finite_number(payload.get("y"))
+        tz = _require_finite_number(payload.get("z"))
+        if abs(tx) > 5.0 or abs(ty) > 5.0 or abs(tz) > 5.0:
+            raise MachineBridgeError("invalid_request")
+
+        raw_roll = payload.get("roll")
+        raw_pitch = payload.get("pitch")
+        raw_yaw = payload.get("yaw")
+        has_orient = any(val is not None for val in (raw_roll, raw_pitch, raw_yaw))
+        roll = _require_finite_number(raw_roll) if raw_roll is not None else 0.0
+        pitch = _require_finite_number(raw_pitch) if raw_pitch is not None else 0.0
+        yaw = _require_finite_number(raw_yaw) if raw_yaw is not None else 0.0
+
+        raw_frame = payload.get("frame")
+        frame_name = _require_identifier(raw_frame) if raw_frame is not None else None
+        raw_profile = payload.get("profile", "toppra")
+        if raw_profile not in {"toppra", "s_curve", "smooth", "trapezoidal"}:
+            raise MachineBridgeError("invalid_request")
+        profile: ServiceProfile = cast(ServiceProfile, raw_profile)
+
+        raw_speed = payload.get("max_speed", 0.75)
+        max_speed = _require_finite_number(raw_speed)
+        if max_speed <= 0.05 or max_speed > 1.0:
+            raise MachineBridgeError("invalid_request")
+
+        with self._lock:
+            config = self._robot_config
+            if config is not None:
+                base_chain = chain_from_robot_config(config)
+                try:
+                    resolved = resolve_target_frame_chain(config, base_chain, frame_name)
+                except FrameTreeError as exc:
+                    raise MachineBridgeError("invalid_request") from exc
+                effective_chain = resolved.chain
+                resolved_frame_name = resolved.target_frame
+                frame_obstacles = extract_frame_obstacles(config)
+                attached_geoms = extract_attached_frame_geometries(
+                    config,
+                    target_frame=resolved_frame_name,
+                )
+            else:
+                if frame_name is not None and frame_name not in {"tool0", "ee_link"}:
+                    raise MachineBridgeError("invalid_request")
+                effective_chain = chain_from_preset("6-dof-arm", self._machine_id)
+                resolved_frame_name = "tool0"
+                frame_obstacles = ()
+                attached_geoms = ()
+
+            seed_joints = {
+                j.name: self._joint_positions_rad.get(j.name, 0.0)
+                for j in effective_chain.joints
+            }
+            solver = HIYELXSolver(effective_chain)
+            target_pose = Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw)
+            ik_result = solver.solve_ik(
+                target_pose,
+                initial_joints=seed_joints,
+                position_tolerance_m=0.006,
+                orientation_weight=0.35 if has_orient else 0.0,
+                multi_seed=True,
+                avoid_collision=True,
+            )
+            if not ik_result.converged:
+                raise MachineBridgeError("invalid_request")
+
+            # Include static world_objects as spherical/box planning obstacles when on world
+            world_obstacles: list[ObstacleGeometry] = list(frame_obstacles)
+            for obj in self._world_objects.values():
+                if obj.get("parent") != "world":
+                    continue
+                pos = cast(list[float], obj["position_m"])
+                size = cast(list[float], obj["size_m"])
+                shape_val = str(obj.get("shape", "box"))
+                if shape_val == "sphere":
+                    world_obstacles.append(
+                        ObstacleGeometry(
+                            name=str(obj["id"]),
+                            shape="sphere",
+                            position=(pos[0], pos[1], pos[2]),
+                            radius_m=max(0.01, size[0] * 0.5),
+                        )
+                    )
+                else:
+                    world_obstacles.append(
+                        ObstacleGeometry(
+                            name=str(obj["id"]),
+                            shape="box",
+                            position=(pos[0], pos[1], pos[2]),
+                            size_xyz_m=(size[0], size[1], size[2]),
+                        )
+                    )
+
+            ws = WorldState(
+                obstacles=tuple(world_obstacles),
+                attached_geometries=attached_geoms,
+            )
+            svc = HiyelxMotionService(solver, robot_id=self._machine_id)
+            try:
+                plan_snap = svc.plan_move(
+                    JointTarget(seed_joints),
+                    ik_result.joint_target,
+                    world_state=ws,
+                    constraints=MotionConstraints(max_speed_scale=max_speed),
+                    profile=profile,
+                )
+            except Exception as exc:
+                raise MachineBridgeError("invalid_request") from exc
+
+            return {
+                "dt_s": plan_snap.trajectory.dt_s,
+                "duration_s": round(plan_snap.trajectory.duration_s, 4),
+                "frame_count": len(plan_snap.trajectory.points),
+                "joint_names": list(plan_snap.trajectory.joint_names),
+                "passed": bool(plan_snap.report.passed),
+                "plan_id": plan_snap.plan_id,
+                "points": [
+                    [round(val, 6) for val in pt.positions]
+                    for pt in plan_snap.trajectory.points
+                ],
+                "profile": profile,
+                "signature_sha256": plan_snap.signature_sha256,
+                "target_frame": resolved_frame_name,
+            }
+
+    def _handle_set_base_pose(self, payload: Mapping[str, object]) -> None:
+        raw_component = payload.get("component")
+        component = _require_identifier(raw_component) if raw_component is not None else "base"
+        mode = str(payload.get("mode", "absolute")).strip().lower()
+        label = _require_optional_short_text(payload.get("label"), max_len=64)
+
+        with self._lock:
+            cur_x = self._base_pose_2d["x"]
+            cur_y = self._base_pose_2d["y"]
+            cur_theta = self._base_pose_2d["theta"]
+
+            if mode == "absolute":
+                nx = _require_finite_number(payload.get("x", cur_x))
+                ny = _require_finite_number(payload.get("y", cur_y))
+                ntheta = _require_finite_number(payload.get("theta", cur_theta))
+            elif mode == "straight":
+                dist = _require_finite_number(payload.get("distance_m"))
+                if abs(dist) > 50.0:
+                    raise MachineBridgeError("invalid_request")
+                nx = cur_x + dist * math.cos(cur_theta)
+                ny = cur_y + dist * math.sin(cur_theta)
+                ntheta = cur_theta
+            elif mode == "spin":
+                angle_deg = _require_finite_number(payload.get("angle_deg"))
+                if abs(angle_deg) > 3600.0:
+                    raise MachineBridgeError("invalid_request")
+                nx = cur_x
+                ny = cur_y
+                ntheta = cur_theta + math.radians(angle_deg)
+            elif mode == "velocity":
+                lin = _require_finite_number(payload.get("linear_mps", 0.0))
+                ang = _require_finite_number(payload.get("angular_rad_s", 0.0))
+                dur = _require_finite_number(payload.get("duration_s", 0.5))
+                if abs(lin) > 10.0 or abs(ang) > 20.0 or dur < 0.0 or dur > 60.0:
+                    raise MachineBridgeError("invalid_request")
+                mid_theta = cur_theta + 0.5 * ang * dur
+                nx = cur_x + lin * dur * math.cos(mid_theta)
+                ny = cur_y + lin * dur * math.sin(mid_theta)
+                ntheta = cur_theta + ang * dur
+            elif mode == "stop":
+                nx, ny, ntheta = cur_x, cur_y, cur_theta
+            else:
+                raise MachineBridgeError("invalid_request")
+
+            if abs(nx) > 100.0 or abs(ny) > 100.0 or abs(ntheta) > 1000.0:
+                raise MachineBridgeError("invalid_request")
+
+            self._base_pose_2d = {
+                "theta": round(ntheta, 6),
+                "x": round(nx, 6),
+                "y": round(ny, 6),
+            }
+            self._safe_stopped = False
+            self._last_command = label if label is not None else f"{component}.{mode}"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_capture_camera(self, payload: Mapping[str, object]) -> dict[str, object]:
+        component = _require_identifier(payload.get("component", "camera-1"))
+        with self._lock:
+            width = 640
+            height = 480
+            fps = 30
+            source_frame = component
+            if self._robot_config is not None:
+                for comp in self._robot_config.components:
+                    if comp.id.value == component:
+                        raw_w = comp.settings.get("width", 640)
+                        raw_h = comp.settings.get("height", 480)
+                        raw_fps = comp.settings.get("fps", 30)
+                        if isinstance(raw_w, int) and not isinstance(raw_w, bool) and raw_w > 0:
+                            width = raw_w
+                        if isinstance(raw_h, int) and not isinstance(raw_h, bool) and raw_h > 0:
+                            height = raw_h
+                        if (
+                            isinstance(raw_fps, int)
+                            and not isinstance(raw_fps, bool)
+                            and raw_fps > 0
+                        ):
+                            fps = raw_fps
+                        break
+            count = self._camera_frame_counters.get(component, 0) + 1
+            self._camera_frame_counters[component] = count
+            now_iso = _utc_now_iso()
+            self._last_command = f"{component}.capture"
+            self._last_source = "python_sdk"
+            self._revision += 1
+            self._updated_at_utc = now_iso
+            return {
+                "byte_length": width * height * 3,
+                "component": component,
+                "format": "rgb24",
+                "fps": fps,
+                "frame_index": count,
+                "height": height,
+                "source_frame": source_frame,
+                "timestamp_utc": now_iso,
+                "width": width,
+            }
+
+    def _handle_read_imu(self, payload: Mapping[str, object]) -> dict[str, object]:
+        component = _require_identifier(payload.get("component", "imu-1"))
+        with self._lock:
+            sample_rate_hz = 100.0
+            if self._robot_config is not None:
+                for comp in self._robot_config.components:
+                    if comp.id.value == component:
+                        raw_sr = comp.settings.get("sample_rate_hz", 100.0)
+                        if (
+                            isinstance(raw_sr, (int, float))
+                            and not isinstance(raw_sr, bool)
+                            and float(raw_sr) > 0.0
+                        ):
+                            sample_rate_hz = float(raw_sr)
+                        break
+            theta = self._base_pose_2d["theta"]
+            half = theta * 0.5
+            now_iso = _utc_now_iso()
+            return {
+                "angular_velocity_rad_s": [0.0, 0.0, 0.0],
+                "component": component,
+                "linear_acceleration_mps2": [0.0, 0.0, 9.81],
+                "orientation_xyzw": [0.0, 0.0, round(math.sin(half), 6), round(math.cos(half), 6)],
+                "sample_rate_hz": sample_rate_hz,
+                "source_frame": component,
+                "timestamp_utc": now_iso,
+            }

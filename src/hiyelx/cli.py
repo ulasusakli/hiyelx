@@ -19,6 +19,7 @@ from hiyelx.acceptance import (
     load_hardware_acceptance_config,
     preflight_hardware_acceptance,
 )
+from hiyelx.client import Machine, MachineClientError
 from hiyelx.components.mock import register_mock_components
 from hiyelx.config import ConfigurationError, RuntimeConfig, load_config
 from hiyelx.config.v2 import BackendMode, PhysicsEngine, RobotConfig, load_robot_config
@@ -29,6 +30,7 @@ from hiyelx.config.v3 import (
 from hiyelx.connect_kit import (
     ConnectKitError,
     check_machine_connection,
+    resolve_connection_target,
     scaffold_connect_workspace,
 )
 from hiyelx.core import ComponentRegistry
@@ -57,10 +59,13 @@ from hiyelx.motion import (
     MotionConstraints,
     MotionPlanningError,
     MotionPlanStoreError,
+    MotionRouteError,
     ObstacleGeometry,
     RuntimeMotionExecutor,
     ServiceProfile,
     WorldState,
+    execute_motion_route,
+    load_motion_route,
     load_plan_snapshot,
     save_plan_snapshot,
 )
@@ -208,6 +213,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 arguments.target,
                 key_file=arguments.key_file,
                 address=arguments.address,
+                as_json=bool(arguments.json),
+            )
+    if arguments.command == "route":
+        if arguments.route == "validate":
+            return _route_validate(arguments.route_path, as_json=bool(arguments.json))
+        if arguments.route == "run":
+            return _route_run(
+                arguments.route_path,
+                target=arguments.target,
+                key_file=arguments.key_file,
+                address=arguments.address,
+                realtime=bool(arguments.realtime),
                 as_json=bool(arguments.json),
             )
     if arguments.command == "motion":
@@ -862,6 +879,48 @@ def _parser() -> argparse.ArgumentParser:
         help="optional explicit api-key.json path",
     )
     c_check.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+
+    route_parser = commands.add_parser(
+        "route",
+        help="validate and execute portable routes/*.yaml motion routines",
+    )
+    route_sub = route_parser.add_subparsers(dest="route")
+
+    r_val = route_sub.add_parser(
+        "validate",
+        help="strictly validate a portable routes/*.yaml file",
+    )
+    r_val.add_argument("route_path", type=Path, help="path to routes/*.yaml file")
+    r_val.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+
+    r_run = route_sub.add_parser(
+        "run",
+        help="execute a portable routes/*.yaml file on a live StudioHost or local robot.yaml",
+    )
+    r_run.add_argument("route_path", type=Path, help="path to routes/*.yaml file")
+    r_run.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="optional robot.yaml path, api-key.json path, connect dir, or loopback URL",
+    )
+    r_run.add_argument(
+        "--address",
+        default=None,
+        help="optional explicit loopback StudioHost URL (http://127.0.0.1:<port>)",
+    )
+    r_run.add_argument(
+        "--key-file",
+        type=Path,
+        default=None,
+        help="optional explicit api-key.json path",
+    )
+    r_run.add_argument(
+        "--realtime",
+        action="store_true",
+        help="pace 50 Hz streamed waypoints and wait steps in real wall-clock time",
+    )
+    r_run.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     return parser
 
 
@@ -2413,6 +2472,83 @@ def _connect_check(
         print(f"world_objects={report.world_object_count}")
         print(f"latency_ms={report.latency_ms:.2f}")
     return SUCCESS
+
+
+def _route_validate(route_path: Path, *, as_json: bool) -> int:
+    try:
+        spec = load_motion_route(route_path)
+    except (MotionRouteError, OSError) as error:
+        if as_json:
+            print(json.dumps({"error": str(error), "valid": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: route validation failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "max_speed": spec.max_speed,
+                    "name": spec.name,
+                    "profile": spec.profile,
+                    "route_id": spec.route_id,
+                    "step_count": len(spec.steps),
+                    "target_frame": spec.target_frame,
+                    "valid": True,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print("route=valid")
+        print(f"route_id={spec.route_id}")
+        print(f"steps={len(spec.steps)}")
+        print(f"profile={spec.profile}")
+    return SUCCESS
+
+
+def _route_run(
+    route_path: Path,
+    *,
+    target: str | None,
+    key_file: Path | None,
+    address: str | None,
+    realtime: bool,
+    as_json: bool,
+) -> int:
+    async def _execute() -> dict[str, object]:
+        spec = load_motion_route(route_path)
+        resolved_target, resolved_key, transport = resolve_connection_target(
+            target,
+            key_file=key_file,
+            address=address,
+        )
+        async with await Machine.connect(
+            resolved_target,
+            api_key_file=resolved_key if transport == "loopback" else None,
+        ) as machine:
+            report = await execute_motion_route(machine, spec, realtime=realtime)
+            return {"address": machine.address, "transport": transport, **report.to_dict()}
+
+    try:
+        doc = asyncio.run(_execute())
+    except (MotionRouteError, MachineClientError, ConnectKitError, OSError) as error:
+        if as_json:
+            print(json.dumps({"error": str(error), "passed": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: route execution failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        print(f"route={doc['route_id']}")
+        print(f"address={doc['address']}")
+        print(f"steps={doc['steps_executed']}/{doc['total_steps']}")
+        print(f"passed={str(bool(doc['passed'])).lower()}")
+        print(f"duration_ms={doc['duration_ms']}")
+    return SUCCESS if bool(doc["passed"]) else FAILURE
 
 
 def _state_line(label: str, state: motor_pb2.MotorState) -> str:

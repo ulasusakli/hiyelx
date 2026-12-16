@@ -844,6 +844,14 @@ export const liveWorldObjectSchema = z
   })
   .strict();
 
+export const liveBasePose2DSchema = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    theta: z.number().finite(),
+  })
+  .strict();
+
 export const liveMachineStateSchema = z
   .object({
     schema_version: z.literal("1"),
@@ -861,12 +869,16 @@ export const liveMachineStateSchema = z
     last_source: z.string().min(1),
     target_frames: z.array(z.string().min(1)).optional(),
     world_objects: z.array(liveWorldObjectSchema).optional(),
+    base_pose_2d: liveBasePose2DSchema.optional(),
+    sensor_reading: z.record(z.string(), z.unknown()).optional(),
+    planned_trajectory: z.record(z.string(), z.unknown()).optional(),
     updated_at_utc: z.string().min(1),
   })
   .strict();
 
 export type LiveMachineResource = z.infer<typeof liveMachineResourceSchema>;
 export type LiveWorldObject = z.infer<typeof liveWorldObjectSchema>;
+export type LiveBasePose2D = z.infer<typeof liveBasePose2DSchema>;
 export type LiveMachineState = z.infer<typeof liveMachineStateSchema>;
 
 export type LiveMachineCommandPayload =

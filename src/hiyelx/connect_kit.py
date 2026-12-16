@@ -458,7 +458,7 @@ def scaffold_connect_workspace(
     )
 
 
-def _resolve_check_inputs(
+def resolve_connection_target(
     target: str | Path | None,
     *,
     key_file: Path | None,
@@ -501,7 +501,7 @@ async def check_machine_connection(
     address: str | None = None,
 ) -> ConnectCheckResult:
     """Verify end-to-end connectivity to a live HIYELX StudioHost or local robot.yaml."""
-    resolved_target, resolved_key, transport = _resolve_check_inputs(
+    resolved_target, resolved_key, transport = resolve_connection_target(
         target,
         key_file=key_file,
         address=address,
