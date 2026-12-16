@@ -332,5 +332,8 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     fireEvent.click(within(dialog).getByRole("button", { name: /View setup instructions/i }));
 
     expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
+    const kitPreview = screen.getByLabelText("Connect Kit CLI command preview");
+    expect(kitPreview).toHaveTextContent("uv run hiyelx connect init");
+    expect(kitPreview).toHaveTextContent("uv run hiyelx connect check");
   });
 });

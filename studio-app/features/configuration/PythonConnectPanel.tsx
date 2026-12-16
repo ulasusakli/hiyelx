@@ -102,6 +102,16 @@ export function PythonConnectPanel({
 
   const scriptFilename = `${machine.slug.replace(/[^a-z0-9_-]/gi, "_")}.py`;
   const envSetupCommand = `uv init ${machine.slug}-app && cd ${machine.slug}-app && uv add hiyelx`;
+  const connectScaffoldCommand = useMemo(() => {
+    const parts = [
+      `uv run hiyelx connect init ./${machine.slug}-app`,
+      `--machine-name "${machine.name}"`,
+    ];
+    if (connectedOrigin) {
+      parts.push(`--address ${connectedOrigin}`);
+    }
+    return `${parts.join(" ")} && uv run hiyelx connect check ./${machine.slug}-app`;
+  }, [connectedOrigin, machine.name, machine.slug]);
 
   const apiKeyJsonPreview = useMemo(
     () =>
@@ -382,6 +392,30 @@ export function PythonConnectPanel({
             </div>
             <pre className="mt-2 overflow-x-auto rounded-xl bg-slate-950 px-3 py-2 font-mono text-[11px] text-emerald-300">
               {envSetupCommand}
+            </pre>
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <span className="font-mono text-[9.5px] font-semibold text-slate-500">
+                Or scaffold helpers.py + machine_app.py + check in 1 command:
+              </span>
+              <button
+                type="button"
+                aria-label="Copy Connect Kit CLI command"
+                onClick={() => copyText("kit", connectScaffoldCommand, "Connect Kit CLI command")}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-slate-950"
+              >
+                {copiedId === "kit" ? (
+                  <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                )}
+                {copiedId === "kit" ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <pre
+              aria-label="Connect Kit CLI command preview"
+              className="mt-1 overflow-x-auto rounded-xl bg-slate-900 px-3 py-2 font-mono text-[10.5px] text-sky-300"
+            >
+              {connectScaffoldCommand}
             </pre>
           </div>
 

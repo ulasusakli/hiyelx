@@ -114,7 +114,7 @@ class MachineLiveState:
     world_objects: tuple[WorldObjectState, ...] = ()
 
 
-def _parse_api_key_file_details(path: str | Path) -> tuple[str, str | None]:
+def parse_api_key_file_details(path: str | Path) -> tuple[str, str | None]:
     """Return `(key, optional_address)` from `api-key.json` or a plain-text token file."""
     file_path = Path(path).expanduser()
     try:
@@ -152,6 +152,9 @@ def _parse_api_key_file_details(path: str | Path) -> tuple[str, str | None]:
         )
         return (cleaned_key, cleaned_addr)
     return (raw_text, None)
+
+
+_parse_api_key_file_details = parse_api_key_file_details
 
 
 def _parse_api_key_file(path: str | Path) -> str:

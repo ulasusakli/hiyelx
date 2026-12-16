@@ -26,6 +26,11 @@ from hiyelx.config.v3 import (
     ZeroTouchProvisioningSpec,
     load_machine_config_v3,
 )
+from hiyelx.connect_kit import (
+    ConnectKitError,
+    check_machine_connection,
+    scaffold_connect_workspace,
+)
 from hiyelx.core import ComponentRegistry
 from hiyelx.design import (
     AssetVisibility,
@@ -186,6 +191,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             port=int(arguments.port),
             write_credentials=arguments.write_credentials,
         )
+    if arguments.command == "connect":
+        if arguments.connect == "init":
+            return _connect_init(
+                arguments.output,
+                machine_name=arguments.machine_name,
+                address=arguments.address,
+                key_file=arguments.key_file,
+                arm_id=arguments.arm,
+                gripper_id=arguments.gripper,
+                overwrite=bool(arguments.overwrite),
+                as_json=bool(arguments.json),
+            )
+        if arguments.connect == "check":
+            return _connect_check(
+                arguments.target,
+                key_file=arguments.key_file,
+                address=arguments.address,
+                as_json=bool(arguments.json),
+            )
     if arguments.command == "motion":
         if arguments.motion == "plan":
             return _motion_plan(
@@ -775,6 +799,69 @@ def _parser() -> argparse.ArgumentParser:
     d_prov.add_argument("--rollout-tag", default="stable", help="default rollout tag")
     d_prov.add_argument("--fragment", default=None, help="optional default fragment reference")
     d_prov.add_argument("--out", type=Path, default=None, help="optional output JSON file path")
+
+    connect_parser = commands.add_parser(
+        "connect",
+        help="scaffold local Python SDK workspaces and verify live machine connectivity",
+    )
+    connect_sub = connect_parser.add_subparsers(dest="connect")
+
+    c_init = connect_sub.add_parser(
+        "init",
+        help="scaffold api-key.json, helpers.py, and machine_app.py for local Python control",
+    )
+    c_init.add_argument(
+        "output",
+        type=Path,
+        help="output directory for the Python Connect workspace (e.g. ./palletizer-app)",
+    )
+    c_init.add_argument(
+        "--machine-name",
+        default="HIYELX Machine",
+        help="human-readable machine name for generated docs and comments",
+    )
+    c_init.add_argument(
+        "--address",
+        default=None,
+        help="optional loopback StudioHost URL (e.g. http://127.0.0.1:8765)",
+    )
+    c_init.add_argument(
+        "--key-file",
+        type=Path,
+        default=None,
+        help="optional existing api-key.json to copy live credentials from",
+    )
+    c_init.add_argument("--arm", default="arm-1", help="primary arm component id")
+    c_init.add_argument("--gripper", default="gripper-1", help="primary gripper component id")
+    c_init.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="overwrite existing files inside the target directory",
+    )
+    c_init.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
+
+    c_check = connect_sub.add_parser(
+        "check",
+        help="verify handshake against a running StudioHost (api-key.json) or local robot.yaml",
+    )
+    c_check.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="optional workspace directory, api-key.json path, robot.yaml path, or loopback URL",
+    )
+    c_check.add_argument(
+        "--address",
+        default=None,
+        help="optional explicit loopback StudioHost URL (http://127.0.0.1:<port>)",
+    )
+    c_check.add_argument(
+        "--key-file",
+        type=Path,
+        default=None,
+        help="optional explicit api-key.json path",
+    )
+    c_check.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     return parser
 
 
@@ -2244,6 +2331,87 @@ def _deploy_provision_defaults(
         print(f"written={out_path}")
     else:
         print(rendered)
+    return SUCCESS
+
+
+def _connect_init(
+    output_dir: Path,
+    *,
+    machine_name: str,
+    address: str | None,
+    key_file: Path | None,
+    arm_id: str,
+    gripper_id: str,
+    overwrite: bool,
+    as_json: bool,
+) -> int:
+    try:
+        result = scaffold_connect_workspace(
+            output_dir,
+            machine_name=machine_name,
+            address=address,
+            key_file=key_file,
+            arm_id=arm_id,
+            gripper_id=gripper_id,
+            overwrite=overwrite,
+        )
+    except (ConnectKitError, OSError) as error:
+        if as_json:
+            print(json.dumps({"error": str(error), "ok": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: connect init failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(json.dumps({"ok": True, **result.to_dict()}, indent=2, sort_keys=True))
+    else:
+        print(f"workspace={result.output_dir}")
+        print(f"machine={result.machine_name}")
+        print(f"address={result.address}")
+        print(f"api_key_file={result.api_key_path}")
+        print(f"credentials={'live' if result.has_live_credentials else 'placeholder'}")
+        print(f"files={len(result.created_files)}")
+    return SUCCESS
+
+
+def _connect_check(
+    target: str | None,
+    *,
+    key_file: Path | None,
+    address: str | None,
+    as_json: bool,
+) -> int:
+    try:
+        report = asyncio.run(
+            check_machine_connection(
+                target,
+                key_file=key_file,
+                address=address,
+            )
+        )
+    except (ConnectKitError, OSError) as error:
+        if as_json:
+            print(
+                json.dumps(
+                    {"connected": False, "error": str(error)},
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+        else:
+            print(f"not connected: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"connected to {report.address}")
+        print(f"transport={report.transport}")
+        print(f"machine={report.machine_id} ({report.machine_name})")
+        print(f"resources={','.join(report.resources) if report.resources else 'none'}")
+        print(f"frames={','.join(report.target_frames) if report.target_frames else 'none'}")
+        print(f"world_objects={report.world_object_count}")
+        print(f"latency_ms={report.latency_ms:.2f}")
     return SUCCESS
 
 
