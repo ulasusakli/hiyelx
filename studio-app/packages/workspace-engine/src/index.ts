@@ -154,6 +154,18 @@ export interface RobotTemplateComponent {
   readonly settings: Readonly<Record<string, unknown>>;
 }
 
+export interface RobotMechanicalSpecs {
+  readonly platformClass: string;
+  readonly reachMm?: number;
+  readonly payloadKg: number;
+  readonly repeatabilityMm?: number;
+  readonly maxSpeedMps?: number;
+  readonly massKg: number;
+  readonly actuatorClass: string;
+  readonly sensorSuite: readonly string[];
+  readonly flangeOrDeck: string;
+}
+
 export interface RobotTemplateSpec {
   readonly id: string;
   readonly name: string;
@@ -172,6 +184,7 @@ export interface RobotTemplateSpec {
   readonly simDisplayName: string;
   readonly dofCount: number;
   readonly recommendedEnvTemplateId: string;
+  readonly mechanicalSpecs?: RobotMechanicalSpecs;
   readonly components: readonly RobotTemplateComponent[];
   readonly services?: readonly PartServiceBlock[];
   readonly triggers?: readonly PartTriggerBlock[];
@@ -341,15 +354,19 @@ export interface MachinePart {
   readonly jobs?: readonly PartJobBlock[];
 }
 
+export type MachineComputeTarget = "local-sim" | "jetson-orin" | "linux-edge";
+
 /**
- * First-class HIYELX Machine entity inside a Location.
- * Hierarchy: Workspace -> Location -> Machine (Configuration Priority) -> Projects (1..N).
+ * First-class HIYELX Machine entity inside a Team (Location).
+ * Hierarchy: Workspace -> Team -> Machine -> Projects (1..N).
  */
 export interface MachineFleetRecord {
   readonly id: string;
   readonly name: string;
   readonly slug: string;
   readonly archetype: MachineArchetype;
+  /** Target compute host class selected during machine provisioning. */
+  readonly computeTarget?: MachineComputeTarget;
   /** Primary configuration project ID driving this machine's hardware/HAL topology. */
   readonly projectId: string;
   /** All projects (configurations, motion tasks, apps) belonging to this machine. */
@@ -433,7 +450,7 @@ export interface WorkspacePlatformState {
 }
 
 const LEGACY_STORAGE_KEY_V2 = "hiyelx.studio.workspace.v2";
-const STORAGE_KEY = "hiyelx.studio.workspace.v4";
+const STORAGE_KEY = "hiyelx.studio.workspace.v5";
 
 export function resolveStudioRuntimeEnv(): StudioRuntimeEnv {
   const envRecord = (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
@@ -1221,6 +1238,92 @@ export function createDefaultWorkspacePlatformState(
     id: workspaceId,
     name: runtimeEnv.mode === "local" ? "HIYELX Local Workspace" : "HIYELX Robotics Lab",
     slug: "hiyelx-robotics",
+    description: "Robotics engineering workspace · Workspace → Teams → Machines.",
+    planTier: "local",
+    dataRegion: runtimeEnv.mode === "cloud" ? "eu-central" : "local-only",
+    seatLimit: PRESEED_WORKSPACE_SEAT_LIMIT,
+    invitePolicy: "post_seed_locked",
+    defaultPhysicsEngine: "kinematic",
+    defaultMotionProfile: "toppra",
+    billing: {
+      planName: "Pre-Seed Local Developer",
+      billingEmail: ownerProfile.email,
+      companyName: runtimeEnv.mode === "local" ? "HIYELX Local Workspace" : "HIYELX Robotics",
+      taxId: "",
+      country: "TR",
+      monthlyUsd: 0,
+      paymentStatus: "preseed_free",
+      cardLast4: null,
+    },
+    createdAt: now,
+    members: [
+      {
+        userId: ownerProfile.userId,
+        fullName: ownerProfile.fullName,
+        email: ownerProfile.email,
+        role: "workspace_owner",
+        locationScopeId: null,
+      },
+    ],
+  };
+
+  const locations: readonly LocationNode[] = [
+    {
+      id: `${workspaceId}-loc-core`,
+      workspaceId,
+      parentId: null,
+      name: "Core Robotics Team",
+      slug: "core-robotics",
+      description: "Primary robotics engineering team",
+      environment: "lab",
+      depth: 1,
+      maintenanceWindow: createDefaultMaintenanceWindow("lab"),
+    },
+  ];
+  const fragments = buildCanonicalFragmentsForWorkspace(
+    workspaceId,
+    defaultWorkspace.slug,
+    ownerProfile.fullName,
+  );
+
+  return {
+    session,
+    onboardingRequired: runtimeEnv.mode === "cloud",
+    registeredAccounts: [],
+    workspaces: [defaultWorkspace],
+    activeWorkspaceId: workspaceId,
+    locations,
+    machines: {},
+    fragments,
+    rolloutAudit: [],
+    favoriteTemplateIds: [
+      "tpl-hiyelx-discobolus-a6",
+      "tpl-hiyelx-kouros-s5",
+      "tpl-hiyelx-laocoon-b8",
+    ],
+  };
+}
+
+/**
+ * Seeded multi-machine workspace fixture used for automated testing & demos.
+ * Production fresh launches start empty (0 machines) via `createDefaultWorkspacePlatformState`.
+ */
+export function createDemoWorkspacePlatformState(
+  runtimeEnv: StudioRuntimeEnv = resolveStudioRuntimeEnv(),
+): WorkspacePlatformState {
+  const now = new Date().toISOString();
+  const localSession = createLocalDeveloperSession();
+  const ownerProfile = localSession.profile!;
+  const session: AuthSession =
+    runtimeEnv.mode === "cloud"
+      ? { authenticated: false, profile: null, issuedAt: null, sessionOrigin: runtimeEnv.authOrigin }
+      : localSession;
+
+  const workspaceId = "ws-hiyelx-robotics";
+  const defaultWorkspace: Workspace = {
+    id: workspaceId,
+    name: runtimeEnv.mode === "local" ? "HIYELX Local Workspace" : "HIYELX Robotics Lab",
+    slug: "hiyelx-robotics",
     description:
       "Local-first robotics engineering workspace · Locations act as Teams & access boundaries.",
     planTier: "local",
@@ -1607,13 +1710,13 @@ export function createDefaultWorkspacePlatformState(
         },
       ],
     },
-    "machine-nike-r2": {
-      id: "machine-nike-r2",
-      name: "HIYELX Nike R2 · AMR #01",
-      slug: "nike-r2-01",
+    "machine-lagari-r2": {
+      id: "machine-lagari-r2",
+      name: "HIYELX Lagari R2 · AMR #01",
+      slug: "lagari-r2-01",
       archetype: "mobile",
-      projectId: "hiyelx-nike-r2",
-      projectIds: ["hiyelx-nike-r2"],
+      projectId: "hiyelx-lagari-r2",
+      projectIds: ["hiyelx-lagari-r2"],
       workspaceId,
       locationId: `${workspaceId}-loc-lab`,
       rolloutTag: "dev",
@@ -1637,10 +1740,10 @@ export function createDefaultWorkspacePlatformState(
       parts: [
         {
           id: "main-controller",
-          name: "Rover Compute Core",
+          name: "Lagari Compute Core",
           role: "main",
           parentPartId: null,
-          host: "nike-r2-01.local",
+          host: "lagari-r2-01.local",
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
@@ -1655,7 +1758,7 @@ export function createDefaultWorkspacePlatformState(
               tag: "dev",
               prefix: "amr",
               disabled: false,
-              variables: { max_range_m: 4.0 },
+              variables: { max_range_m: 6.0 },
               overrides: {},
             },
           ],
@@ -1667,7 +1770,7 @@ export function createDefaultWorkspacePlatformState(
               model: "hybrid-astar-2d",
               enabled: true,
               dependsOn: ["base_imu"],
-              settings: { footprint_radius_m: 0.24, max_linear_mps: 1.2 },
+              settings: { footprint_radius_m: 0.30, max_linear_mps: 1.5 },
             },
             {
               id: "history_capture",
@@ -1711,13 +1814,13 @@ export function createDefaultWorkspacePlatformState(
         },
       ],
     },
-    "machine-apollo-g2": {
-      id: "machine-apollo-g2",
-      name: "HIYELX Apollo G2 · Gimbal #01",
-      slug: "apollo-g2-01",
-      archetype: "gimbal",
-      projectId: "hiyelx-apollo-g2",
-      projectIds: ["hiyelx-apollo-g2"],
+    "machine-hera-m6": {
+      id: "machine-hera-m6",
+      name: "HIYELX Hera M6 · Mobile Arm #01",
+      slug: "hera-m6-01",
+      archetype: "manipulator",
+      projectId: "hiyelx-hera-m6",
+      projectIds: ["hiyelx-hera-m6"],
       workspaceId,
       locationId: `${workspaceId}-loc-lab`,
       rolloutTag: "stable",
@@ -1725,23 +1828,32 @@ export function createDefaultWorkspacePlatformState(
       offlineCachePolicy: "unlimited-local-first",
       activePartId: "main-controller",
       folders: [
-        { id: "folder-gimbal-actuators", name: "Pan / Tilt Actuators" },
-        { id: "folder-gimbal-optics", name: "Optics & Stabilization" },
+        { id: "folder-hera-base", name: "Mobile Base Traction" },
+        { id: "folder-hera-arm", name: "6-DOF Manipulator" },
+        { id: "folder-hera-sensors", name: "LiDAR & Wrist Vision" },
       ],
       componentFolders: {
-        pan_yaw: "folder-gimbal-actuators",
-        tilt_pitch: "folder-gimbal-actuators",
-        head_imu: "folder-gimbal-optics",
-        optical_camera: "folder-gimbal-optics",
+        left_wheel_joint: "folder-hera-base",
+        right_wheel_joint: "folder-hera-base",
+        arm_joint_1: "folder-hera-arm",
+        arm_joint_2: "folder-hera-arm",
+        arm_joint_3: "folder-hera-arm",
+        arm_joint_4: "folder-hera-arm",
+        arm_joint_5: "folder-hera-arm",
+        arm_joint_6: "folder-hera-arm",
+        tool_gripper: "folder-hera-arm",
+        lidar_sensor: "folder-hera-sensors",
+        wrist_camera: "folder-hera-sensors",
+        base_imu: "folder-hera-sensors",
       },
       createdAt: now,
       parts: [
         {
           id: "main-controller",
-          name: "Gimbal MCU Bridge",
+          name: "Hera Mobile Manipulator Core",
           role: "main",
           parentPartId: null,
-          host: "apollo-g2-01.local",
+          host: "hera-m6-01.local",
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
@@ -1756,7 +1868,7 @@ export function createDefaultWorkspacePlatformState(
               serviceType: "hiyelx.vision.v1",
               model: "local-onnx-pose",
               enabled: true,
-              dependsOn: ["optical_camera"],
+              dependsOn: ["wrist_camera"],
               settings: { confidence_threshold: 0.78, fps_limit: 30 },
             },
             {
@@ -1771,11 +1883,11 @@ export function createDefaultWorkspacePlatformState(
           ],
           triggers: [
             {
-              id: "trig-gimbal-tilt-guard",
-              name: "Gimbal Tilt Limit Guard",
+              id: "trig-hera-shoulder-guard",
+              name: "Arm Shoulder Torque Guard",
               enabled: true,
               event: "sensor_threshold",
-              sourceComponent: "tilt_pitch",
+              sourceComponent: "arm_joint_2",
               metric: "torque_ratio",
               operator: "gt",
               threshold: 0.88,
@@ -1786,14 +1898,14 @@ export function createDefaultWorkspacePlatformState(
           ],
           jobs: [
             {
-              id: "job-gimbal-horizon-calib",
-              name: "Optical Horizon & Intrinsics Calibration",
+              id: "job-hera-base-arm-calib",
+              name: "Mobile Base & Arm Frame Calibration",
               enabled: true,
               scheduleType: "manual",
               intervalSeconds: null,
               cron: null,
               taskKind: "calibration",
-              target: "applications/gimbal_horizon.yaml",
+              target: "applications/hera_frame_calib.yaml",
               timeoutSeconds: 60,
               requirePreflightPass: true,
             },
@@ -1941,6 +2053,7 @@ export function createMachineRecord(options: {
   readonly locationId: string;
   readonly archetype: MachineArchetype;
   readonly primaryProjectId: string;
+  readonly computeTarget?: MachineComputeTarget;
   readonly host?: string;
   readonly rolloutTag?: RolloutTag;
   readonly existingMachines: Readonly<Record<string, MachineFleetRecord>>;
@@ -1952,11 +2065,13 @@ export function createMachineRecord(options: {
     id = `machine-${baseSlug}-${suffix}`;
     suffix += 1;
   }
+  const computeTarget = options.computeTarget ?? "local-sim";
   return {
     id,
     name: options.machineName.trim() || "HIYELX Machine",
     slug: baseSlug,
     archetype: options.archetype,
+    computeTarget,
     projectId: options.primaryProjectId,
     projectIds: [options.primaryProjectId],
     workspaceId: options.workspaceId,
@@ -1976,7 +2091,7 @@ export function createMachineRecord(options: {
         remoteMachineRef: null,
         accessMode: "read_write",
         prefix: "",
-        status: "simulated",
+        status: computeTarget === "local-sim" ? "simulated" : "offline",
         tickRateHz: 50,
         heartbeatTimeoutMs: 500,
         fragmentAttachments: [],

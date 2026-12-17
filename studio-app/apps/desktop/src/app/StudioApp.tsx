@@ -7,10 +7,13 @@ import {
   Command,
   Compass,
   History,
+  LogOut,
   Plug,
   Save,
+  Settings,
   Sliders,
   Stethoscope,
+  User,
 } from "lucide-react";
 import {
   StudioApiClient,
@@ -75,7 +78,6 @@ import {
   createLocalDeveloperSession,
   createMachineRecord,
   ensureMachineRecordForProject,
-  evaluateEffectiveRole,
   findMachineByProjectId,
   getLocationPath,
   getPartJobs,
@@ -107,8 +109,8 @@ import {
 } from "@hiyelx/workspace-engine";
 import { HiyelxLogoMark, StatusBadge } from "@hiyelx/ui";
 import { ApplicationStudioView } from "../../../../features/applications/ApplicationStudioView.tsx";
+import { AccountSettingsView } from "../../../../features/auth/AccountSettingsView.tsx";
 import { AuthGateView } from "../../../../features/auth/AuthGateView.tsx";
-import { ProfileDrawer } from "../../../../features/auth/ProfileDrawer.tsx";
 import type { AddComponentModalPayload } from "../../../../features/configuration/ComponentCatalogModal.tsx";
 import {
   loadCustomRobotDesigns,
@@ -138,6 +140,7 @@ import {
 import {
   buildProjectFromStarter,
   buildProjectFromV1Template,
+  createBlankFallbackProject,
   loadProjectLibrary,
   makeUniqueProjectId,
   saveProjectLibrary,
@@ -268,7 +271,8 @@ function StudioWorkbench() {
   const initialProject = useMemo(
     () =>
       projects.find((p) => p.id === "hiyelx-discobolus-a6") ??
-      projects[0]!,
+      projects[0] ??
+      createBlankFallbackProject(),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -387,7 +391,7 @@ function StudioWorkbench() {
   const [workspaceState, setWorkspaceState] = useState<WorkspacePlatformState>(() =>
     loadWorkspacePlatformState(runtimeEnv),
   );
-  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
   const [newMachineModalOpen, setNewMachineModalOpen] = useState(false);
   const [newMachineDefaultLocationId, setNewMachineDefaultLocationId] = useState<string>("");
@@ -535,7 +539,8 @@ function StudioWorkbench() {
     activeView === "projects" ||
     activeView === "fragments" ||
     activeView === "deploy" ||
-    activeView === "workspace-settings";
+    activeView === "workspace-settings" ||
+    activeView === "account-settings";
 
   const activeWorkspace = useMemo(
     () =>
@@ -556,23 +561,17 @@ function StudioWorkbench() {
 
   const activeLocationBreadcrumb = useMemo(() => {
     const chain = getLocationPath(activeMachineRecord.locationId, workspaceState.locations);
-    return chain.length > 0 ? chain.map((l) => l.name).join(" › ") : "R&D Lab Team";
+    return chain.length > 0 ? chain.map((l) => l.name).join(" › ") : "Core Robotics Team";
   }, [activeMachineRecord.locationId, workspaceState.locations]);
 
-  const effectiveRole = useMemo(() => {
-    const userId = workspaceState.session.profile?.userId ?? "usr-local-owner";
-    return evaluateEffectiveRole(
-      userId,
-      activeWorkspace,
-      activeMachineRecord.locationId,
-      workspaceState.locations,
-    );
-  }, [
-    activeMachineRecord.locationId,
-    activeWorkspace,
-    workspaceState.locations,
-    workspaceState.session.profile?.userId,
-  ]);
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function handleWindowClick() {
+      setAccountMenuOpen(false);
+    }
+    window.addEventListener("click", handleWindowClick);
+    return () => window.removeEventListener("click", handleWindowClick);
+  }, [accountMenuOpen]);
 
   const compiledYamlV3 = useMemo(
     () =>
@@ -860,11 +859,24 @@ function StudioWorkbench() {
     setActiveView("workspace-settings");
   }
 
+  function handleSignOut() {
+    setAccountMenuOpen(false);
+    setWorkspaceState((prev) => ({
+      ...prev,
+      session: {
+        authenticated: false,
+        profile: null,
+        issuedAt: null,
+        sessionOrigin: runtimeEnv.authOrigin,
+      },
+    }));
+  }
+
   function handleCreateMachine(input: CreateMachineInput) {
     const primaryProject = buildProjectFromV1Template(projects, {
       projectName: input.machineName,
       template: "blank",
-      physicsEngine: "kinematic",
+      physicsEngine: input.physicsEngine ?? "kinematic",
     });
     setProjects((prev) => [primaryProject, ...prev]);
     setWorkspaceState((prev) => {
@@ -873,6 +885,7 @@ function StudioWorkbench() {
         workspaceId: input.workspaceId,
         locationId: input.locationId,
         archetype: "custom",
+        computeTarget: input.computeTarget ?? "local-sim",
         primaryProjectId: primaryProject.id,
         existingMachines: prev.machines,
       });
@@ -1039,12 +1052,14 @@ function StudioWorkbench() {
   function handleDeleteMachine(machineId: string) {
     const target = workspaceState.machines[machineId];
     if (!target) return;
-    if (projects.length <= 1) return;
     setProjects((prev) => {
-      if (prev.length <= 1) return prev;
       const remaining = prev.filter((item) => item.id !== target.projectId);
-      if (target.projectId === activeProjectId && remaining[0]) {
-        hydrateWorkspace(remaining[0]);
+      if (target.projectId === activeProjectId) {
+        if (remaining[0]) {
+          hydrateWorkspace(remaining[0], "projects");
+        } else {
+          hydrateWorkspace(createBlankFallbackProject(), "projects");
+        }
       }
       return remaining;
     });
@@ -2380,9 +2395,9 @@ function StudioWorkbench() {
     },
     {
       id: "open-profile",
-      label: "Open Engineer Profile & Preferences",
+      label: "Open Account Settings (Profile · Auth · Preferences)",
       group: "Account",
-      onRun: () => setProfileDrawerOpen(true),
+      onRun: () => setActiveView("account-settings"),
     },
     {
       id: "view-configurator",
@@ -2484,45 +2499,45 @@ function StudioWorkbench() {
     : 0;
 
   return (
-    <div className="flex h-screen flex-col bg-[#f6f8fb] text-slate-900">
-      {/* Ultra-Clean Pure Light Web Console Header (52px) */}
-      <header className="flex h-13 shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/90 px-5 backdrop-blur-xl">
+    <div className="flex h-screen flex-col bg-[#f4f5f6] text-[#111317]">
+      {/* Precision Industrial RSI Console Header (48px) */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#e2e5e9] bg-white px-5">
         {/* Left: Brand + Workspace / Machine Breadcrumb */}
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => setActiveView("projects")}
-            className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-slate-100"
-            title="HIYELX Studio Fleet Console"
+            className="inline-flex items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-[#f4f5f6]"
+            title="HIYELX Studio Workspace Console"
           >
-            <HiyelxLogoMark size={24} />
-            <span className="text-xs font-semibold tracking-[0.04em] text-slate-900">
-              HIYELX Studio
+            <HiyelxLogoMark size={22} />
+            <span className="text-xs font-semibold tracking-[0.06em] text-[#111317]">
+              HIYELX
             </span>
           </button>
 
           {inFleetConsole ? (
             <div className="flex items-center gap-2">
               <span className="text-slate-300">/</span>
-              <span className="max-w-[170px] truncate text-xs font-semibold text-slate-800">
-                {activeWorkspace.name}
+              <span className="max-w-[180px] truncate text-xs font-semibold text-[#111317]">
+                {activeView === "account-settings" ? "Account" : activeWorkspace.name}
               </span>
               {!inHub && (
                 <button
                   type="button"
                   onClick={() => setActiveView("projects")}
-                  className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-[#d6dae0] bg-[#fafafa] px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-[#111317] hover:text-[#111317]"
                 >
                   <ChevronLeft className="h-3 w-3" aria-hidden="true" />
                   Fleet
                 </button>
               )}
-              <span className="hidden rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[10.5px] text-slate-500 sm:inline-flex">
+              <span className="hidden rounded border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[10px] text-slate-500 sm:inline-flex">
                 {connectedOrigin
                   ? connectedOrigin.replace("http://", "")
                   : runtimeEnv.mode === "cloud"
                     ? "app.hiyelx.com"
-                    : "Local · 127.0.0.1"}
+                    : "LOCAL · 127.0.0.1"}
               </span>
             </div>
           ) : (
@@ -2532,7 +2547,7 @@ function StudioWorkbench() {
                 {activeLocationBreadcrumb}
               </span>
               <span className="hidden text-slate-300 xl:inline">/</span>
-              <span className="max-w-[200px] truncate text-xs font-semibold text-slate-900">
+              <span className="max-w-[200px] truncate text-xs font-semibold text-[#111317]">
                 {activeMachineRecord.name}
               </span>
               <MachineStatusPopover
@@ -2551,7 +2566,7 @@ function StudioWorkbench() {
               <button
                 type="button"
                 onClick={() => setActiveView("projects")}
-                className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+                className="inline-flex items-center gap-0.5 rounded-md border border-[#d6dae0] bg-[#fafafa] px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-[#111317] hover:text-[#111317]"
               >
                 <ChevronLeft className="h-3 w-3" aria-hidden="true" />
                 Fleet
@@ -2564,7 +2579,7 @@ function StudioWorkbench() {
         {!inFleetConsole && (
           <nav
             aria-label="Primary studio sections"
-            className="flex items-center gap-0.5 rounded-xl border border-slate-200/80 bg-slate-100/75 p-1"
+            className="flex items-center gap-0.5 rounded-lg border border-[#e2e5e9] bg-[#f4f5f6] p-0.5"
           >
             {(
               [
@@ -2583,14 +2598,14 @@ function StudioWorkbench() {
                   type="button"
                   aria-current={active ? "page" : undefined}
                   onClick={() => setActiveView(sec.target)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                     active
-                      ? "bg-white text-slate-900 shadow-2xs"
-                      : "text-slate-500 hover:text-slate-900"
+                      ? "bg-white text-[#111317] shadow-2xs"
+                      : "text-slate-500 hover:text-[#111317]"
                   }`}
                 >
                   <Icon
-                    className={`h-3.5 w-3.5 ${active ? "text-blue-600" : "text-slate-400"}`}
+                    className={`h-3.5 w-3.5 ${active ? "text-[#111317]" : "text-slate-400"}`}
                     aria-hidden="true"
                   />
                   {sec.label}
@@ -2612,7 +2627,7 @@ function StudioWorkbench() {
           </nav>
         )}
 
-        {/* Right: Minimal Status + Save + Command Trigger + User Profile */}
+        {/* Right: Minimal Status + Save + Command Trigger + Separated Account Menu */}
         <div className="flex items-center gap-2">
           {!inFleetConsole ? (
             <>
@@ -2623,14 +2638,14 @@ function StudioWorkbench() {
                 type="button"
                 disabled={!canSave}
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-blue-700 disabled:border disabled:border-slate-200/80 disabled:bg-slate-50 disabled:text-slate-400 disabled:shadow-none"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:border disabled:border-[#e2e5e9] disabled:bg-[#fafafa] disabled:text-slate-400"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 {isDirty ? "Save robot.yaml" : "Saved"}
               </button>
             </>
           ) : (
-            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-1 font-mono text-[10.5px] font-medium text-emerald-700 md:inline-flex">
+            <span className="hidden items-center gap-1.5 rounded border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1 font-mono text-[10px] font-medium text-slate-600 md:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
               HIYELX Pulse · 50 Hz
             </span>
@@ -2641,24 +2656,90 @@ function StudioWorkbench() {
             aria-label="Commands"
             title="Open Command Palette (⌘K)"
             onClick={() => setCommandPaletteOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-[#111317] hover:text-[#111317]"
           >
             <Command className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            <span className="hidden font-mono text-[10.5px] text-slate-400 sm:inline">⌘K</span>
+            <span className="hidden font-mono text-[10px] text-slate-400 sm:inline">⌘K</span>
           </button>
 
           {userProfile && (
-            <button
-              type="button"
-              aria-label="Open User Profile"
-              onClick={() => setProfileDrawerOpen(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-blue-300 hover:bg-slate-50"
-            >
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-slate-900 font-mono text-[10px] font-bold text-white">
-                {userProfile.avatarInitials}
-              </span>
-              <span className="hidden max-w-[100px] truncate xl:inline">{userProfile.fullName}</span>
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Open User Profile"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setAccountMenuOpen((prev) => !prev);
+                }}
+                className="inline-flex items-center gap-2 rounded-lg border border-[#d6dae0] bg-white px-2 py-1 text-xs font-medium text-[#111317] transition hover:border-[#111317]"
+              >
+                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#111317] font-mono text-[10px] font-bold text-white">
+                  {userProfile.avatarInitials}
+                </span>
+                <span className="hidden max-w-[110px] truncate xl:inline">
+                  {userProfile.fullName}
+                </span>
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Account and Workspace Menu"
+                  onClick={(event) => event.stopPropagation()}
+                  className="absolute right-0 top-10 z-40 w-60 rounded-xl border border-[#d6dae0] bg-white p-1.5 shadow-xl"
+                >
+                  <div className="border-b border-[#eceef1] px-2.5 py-2">
+                    <p className="truncate text-xs font-semibold text-[#111317]">
+                      {userProfile.fullName}
+                    </p>
+                    <p className="truncate font-mono text-[10.5px] text-slate-500">
+                      {userProfile.email}
+                    </p>
+                  </div>
+
+                  <div className="py-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setActiveView("account-settings");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
+                    >
+                      <User className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      Account Settings
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        handleOpenWorkspaceSettings("general");
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      Workspace Settings
+                    </button>
+                  </div>
+
+                  <div className="border-t border-[#eceef1] pt-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleSignOut}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      Sign Out
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </header>
@@ -2731,6 +2812,17 @@ function StudioWorkbench() {
             onExportYaml={handleExportYaml}
             onOpenReplay={() => setActiveView("replay")}
             onOpenDeployments={() => setActiveView("deploy")}
+          />
+        )}
+
+        {activeView === "account-settings" && (
+          <AccountSettingsView
+            profile={userProfile}
+            session={workspaceState.session}
+            runtimeEnv={runtimeEnv}
+            onUpdateProfile={handleUpdateProfile}
+            onSignOut={handleSignOut}
+            onBackToFleet={() => setActiveView("projects")}
           />
         )}
 
@@ -3066,15 +3158,6 @@ function StudioWorkbench() {
         open={createWorkspaceOpen}
         onClose={() => setCreateWorkspaceOpen(false)}
         onCreateWorkspace={handleCreateWorkspace}
-      />
-
-      <ProfileDrawer
-        open={profileDrawerOpen}
-        profile={userProfile}
-        effectiveRole={effectiveRole}
-        workspaceName={activeWorkspace.name}
-        onClose={() => setProfileDrawerOpen(false)}
-        onUpdateProfile={handleUpdateProfile}
       />
 
       <CommandPalette

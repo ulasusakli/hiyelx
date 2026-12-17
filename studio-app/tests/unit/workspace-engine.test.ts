@@ -10,7 +10,10 @@ import {
   createStarterProjectSnapshot,
   createV1ProjectSnapshot,
 } from "@hiyelx/project-engine";
-import { createDefaultProjectLibrary } from "../../features/projects/projectLibrary.ts";
+import {
+  createDefaultProjectLibrary,
+  createDemoProjectLibrary,
+} from "../../features/projects/projectLibrary.ts";
 import {
   ASSISTED_SETUP_RECIPES,
   HIYELX_COMPONENT_PROFILES,
@@ -22,6 +25,7 @@ import {
   compileMachineToYamlV3,
   createCanonicalWorkspaceBundle,
   createDefaultWorkspacePlatformState,
+  createDemoWorkspacePlatformState,
   createFirstRunSetupBundle,
   createGoogleAuthSession,
   createLocalDeveloperSession,
@@ -118,8 +122,20 @@ describe("@hiyelx/workspace-engine", () => {
     expect(firstRun.machine.locationId).toBe(firstRun.location.id);
   });
 
+  it("starts fresh workspaces clean with 0 pre-seeded phantom machines and 1 default Core Robotics Team", () => {
+    const fresh = createDefaultWorkspacePlatformState({
+      mode: "local",
+      authOrigin: "https://auth.hiyelx.com",
+      appOrigin: "https://app.hiyelx.com",
+    });
+    expect(Object.keys(fresh.machines)).toHaveLength(0);
+    expect(fresh.locations).toHaveLength(1);
+    expect(fresh.locations[0]?.name).toBe("Core Robotics Team");
+    expect(createDefaultProjectLibrary()).toHaveLength(0);
+  });
+
   it("enforces flat Location (Team) hierarchy, Builder folders, Component Registry profiles, and RBAC", () => {
-    const state = createDefaultWorkspacePlatformState({
+    const state = createDemoWorkspacePlatformState({
       mode: "local",
       authOrigin: "https://auth.hiyelx.com",
       appOrigin: "https://app.hiyelx.com",
@@ -200,7 +216,7 @@ describe("@hiyelx/workspace-engine", () => {
   });
 
   it("blocks unverified fragment promotion fail-closed and allows verified promotion", () => {
-    const state = createDefaultWorkspacePlatformState();
+    const state = createDemoWorkspacePlatformState();
     const armFragment = state.fragments.find((f) => f.ref.endsWith("/discobolus-a6-arm"))!;
 
     const blocked = promoteFragmentTag({
@@ -229,7 +245,7 @@ describe("@hiyelx/workspace-engine", () => {
   });
 
   it("compiles Multi-Part hiyelx.yaml v3, Google OIDC URL, API key, and Zero-Touch defaults", () => {
-    const state = createDefaultWorkspacePlatformState();
+    const state = createDemoWorkspacePlatformState();
     const ws = state.workspaces[0]!;
     const rover = createStarterProjectSnapshot(
       "canonical-mock-rover",
@@ -338,24 +354,32 @@ describe("@hiyelx/workspace-engine", () => {
     expect(kouros?.curriculumTrack).toBe("edu_l2");
     expect(findRobotTemplate("tpl-hiyelx-so101-arm")?.id).toBe("tpl-hiyelx-kouros-s5");
 
-    const apollo = findRobotTemplate("tpl-hiyelx-apollo-g2");
-    expect(apollo).not.toBeNull();
-    expect(apollo?.designRef).toBe("community/hiyelx/apollo-g2@1.0.0");
-    expect(findRobotTemplate("tpl-hiyelx-pan-tilt-gimbal")?.id).toBe("tpl-hiyelx-apollo-g2");
+    const lagari = findRobotTemplate("tpl-hiyelx-lagari-r2");
+    expect(lagari).not.toBeNull();
+    expect(lagari?.designRef).toBe("community/hiyelx/lagari-r2@1.0.0");
+    expect(lagari?.mechanicalSpecs?.maxSpeedMps).toBe(1.5);
+    expect(findRobotTemplate("tpl-hiyelx-nike-r2")?.id).toBe("tpl-hiyelx-lagari-r2");
+    expect(findRobotTemplate("tpl-hiyelx-rover-diff")?.id).toBe("tpl-hiyelx-lagari-r2");
 
-    const state = createDefaultWorkspacePlatformState();
+    const hera = findRobotTemplate("tpl-hiyelx-hera-m6");
+    expect(hera).not.toBeNull();
+    expect(hera?.designRef).toBe("community/hiyelx/hera-m6@1.0.0");
+    expect(hera?.mechanicalSpecs?.reachMm).toBe(750);
+    expect(hera?.mechanicalSpecs?.maxSpeedMps).toBe(1.2);
+
+    const state = createDemoWorkspacePlatformState();
     expect(state.favoriteTemplateIds).toContain("tpl-hiyelx-discobolus-a6");
     expect(state.favoriteTemplateIds).toContain("tpl-hiyelx-kouros-s5");
     expect(state.favoriteTemplateIds).toContain("env-tpl-industrial-sort");
   });
 
-  it("audits all 5 seeded Ancient Greek Sculpture machines in HIYELX Local Workspace for valid YAML/DAG, zero dangling folder/trigger refs, and exact kinematics parity", () => {
-    const state = createDefaultWorkspacePlatformState({
+  it("audits all 5 demo Ancient Greek Sculpture machines for valid YAML/DAG, zero dangling folder/trigger refs, and exact kinematics parity", () => {
+    const state = createDemoWorkspacePlatformState({
       mode: "local",
       authOrigin: "https://auth.hiyelx.com",
       appOrigin: "https://app.hiyelx.com",
     });
-    const library = createDefaultProjectLibrary();
+    const library = createDemoProjectLibrary();
     const projectById = new Map(library.map((p) => [p.id, p]));
     const machines = Object.values(state.machines);
     expect(machines).toHaveLength(5);
@@ -444,27 +468,27 @@ describe("@hiyelx/workspace-engine", () => {
       }
     }
 
-    // 3. HIYELX Apollo G2: 2-Axis forward +X optical pan-tilt gimbal
-    const apolloParsed = validateRobotConfigYaml(projectById.get("hiyelx-apollo-g2")!.robotYaml);
-    expect(apolloParsed.ok).toBe(true);
-    if (apolloParsed.ok) {
-      expect(apolloParsed.config.components.some((c) => c.id === "optical_camera")).toBe(true);
-      const chainG = buildKinematicChainFromRobotConfig(apolloParsed.config);
-      expect(chainG).not.toBeNull();
-      if (chainG) {
-        expect(chainG.joints).toHaveLength(2);
-        expect(chainG.archetype).toBe("gimbal");
-        expect(chainG.gripper).toBeNull();
-        expect(chainG.joints.every((j) => j.originXyz[1] === 0)).toBe(true);
-        expect(chainG.toolOffsetXyz?.[0]).toBeGreaterThan(0.04);
+    // 3. HIYELX Hera M6: Mobile Manipulator (6-DOF arm mounted on industrial AMR chassis)
+    const heraParsed = validateRobotConfigYaml(projectById.get("hiyelx-hera-m6")!.robotYaml);
+    expect(heraParsed.ok).toBe(true);
+    if (heraParsed.ok) {
+      expect(heraParsed.config.components.some((c) => c.id === "lidar_sensor")).toBe(true);
+      expect(heraParsed.config.components.some((c) => c.id === "wrist_camera")).toBe(true);
+      const chainM = buildKinematicChainFromRobotConfig(heraParsed.config);
+      expect(chainM).not.toBeNull();
+      if (chainM) {
+        expect(chainM.joints).toHaveLength(6);
+        expect(chainM.archetype).toBe("mobile_manipulator");
+        expect(chainM.mobileBase).not.toBeNull();
+        expect(chainM.gripper).not.toBeNull();
       }
     }
 
-    // 4. HIYELX Nike R2: real 2-wheel differential-drive AMR chain (archetype="amr_diff", mobileBase defined)
-    const nikeParsed = validateRobotConfigYaml(projectById.get("hiyelx-nike-r2")!.robotYaml);
-    expect(nikeParsed.ok).toBe(true);
-    if (nikeParsed.ok) {
-      const chainR = buildKinematicChainFromRobotConfig(nikeParsed.config);
+    // 4. HIYELX Lagari R2: industrial 2-wheel differential-drive AMR chain (archetype="amr_diff", mobileBase defined)
+    const lagariParsed = validateRobotConfigYaml(projectById.get("hiyelx-lagari-r2")!.robotYaml);
+    expect(lagariParsed.ok).toBe(true);
+    if (lagariParsed.ok) {
+      const chainR = buildKinematicChainFromRobotConfig(lagariParsed.config);
       expect(chainR).not.toBeNull();
       expect(chainR?.archetype).toBe("amr_diff");
       expect(chainR?.mobileBase).not.toBeNull();

@@ -26,7 +26,7 @@ export interface StoredStudioProject {
   readonly updatedAt: string;
 }
 
-const STORAGE_KEY = "hiyelx.studio.projects.v3";
+const STORAGE_KEY = "hiyelx.studio.projects.v4";
 
 export function classifyProjectCategory(template: string | null | undefined): ProjectCategory {
   if (
@@ -36,6 +36,7 @@ export function classifyProjectCategory(template: string | null | undefined): Pr
     template === "discobolus-a6" ||
     template === "kouros-s5" ||
     template === "laocoon-b8" ||
+    template === "hera-m6" ||
     template === "apollo-g2"
   ) {
     return "arm";
@@ -43,6 +44,7 @@ export function classifyProjectCategory(template: string | null | undefined): Pr
   if (
     template === "diff-drive" ||
     template === "canonical-mock-rover" ||
+    template === "lagari-r2" ||
     template === "nike-r2"
   ) {
     return "mobile";
@@ -65,7 +67,9 @@ export function extractProjectSummary(project: StoredStudioProject): {
     "discobolus-a6": "6-DOF Arm",
     "kouros-s5": "5-DOF Arm",
     "laocoon-b8": "2×4-DOF Bimanual",
+    "lagari-r2": "Diff-Drive AMR",
     "nike-r2": "Diff-Drive AMR",
+    "hera-m6": "Mobile Manipulator",
     "apollo-g2": "2-Axis Gimbal",
     "6-dof-arm": "6-DOF",
     "4-dof-arm": "4-DOF",
@@ -207,7 +211,39 @@ export function buildProjectSnapshotFromRobotTemplate(options: {
   };
 }
 
+/**
+ * Fresh workspaces start clean with 0 pre-seeded machines.
+ * Engineers provision machines intentionally and bind a HIYELX robot platform inside Configure.
+ */
 export function createDefaultProjectLibrary(): readonly StoredStudioProject[] {
+  return [];
+}
+
+/**
+ * Transient blank project snapshot used only to keep editor buffers initialized while
+ * the workspace has 0 provisioned machines. Never saved to the Fleet list.
+ */
+export function createBlankFallbackProject(): StoredStudioProject {
+  const snap = createV1ProjectSnapshot({
+    projectId: "__empty_workspace__",
+    projectName: "Unprovisioned Workspace",
+    template: "blank",
+    physicsEngine: "kinematic",
+  });
+  return {
+    id: snap.manifest.project.id,
+    manifest: snap.manifest,
+    robotYaml: snap.robotYaml,
+    graphYaml: snap.graphYaml,
+    layout: snap.layout,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Seeded 5-robot reference project library for explicit test fixtures.
+ */
+export function createDemoProjectLibrary(): readonly StoredStudioProject[] {
   const now = new Date();
   const minsAgo = (m: number) => new Date(now.getTime() - m * 60_000).toISOString();
 
@@ -240,17 +276,17 @@ export function createDefaultProjectLibrary(): readonly StoredStudioProject[] {
       ageMins: 120,
     },
     {
-      projectId: "hiyelx-nike-r2",
-      projectName: "HIYELX Nike R2",
-      templateId: "tpl-hiyelx-nike-r2",
-      templateSlug: "nike-r2",
+      projectId: "hiyelx-lagari-r2",
+      projectName: "HIYELX Lagari R2",
+      templateId: "tpl-hiyelx-lagari-r2",
+      templateSlug: "lagari-r2",
       ageMins: 240,
     },
     {
-      projectId: "hiyelx-apollo-g2",
-      projectName: "HIYELX Apollo G2",
-      templateId: "tpl-hiyelx-apollo-g2",
-      templateSlug: "apollo-g2",
+      projectId: "hiyelx-hera-m6",
+      projectName: "HIYELX Hera M6",
+      templateId: "tpl-hiyelx-hera-m6",
+      templateSlug: "hera-m6",
       ageMins: 720,
     },
   ];
@@ -278,7 +314,7 @@ export function loadProjectLibrary(): readonly StoredStudioProject[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return createDefaultProjectLibrary();
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
+    if (!Array.isArray(parsed)) {
       return createDefaultProjectLibrary();
     }
     return parsed as StoredStudioProject[];

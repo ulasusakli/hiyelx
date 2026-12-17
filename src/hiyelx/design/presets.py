@@ -1,13 +1,13 @@
 """Curated @hiyelx Verified Robot Design packages (Community publisher: ``@hiyelx``).
 
-Ancient Greek Sculpture Robotics Lineup — zero-axis-shift URDF + manifest parity across
+HIYELX v2.0 Flagship Robotics Lineup — zero-axis-shift URDF + manifest parity across
 Python ``MultiLimbKinematics``, 500 Hz ``HIYELX Forge`` (MuJoCo), and Studio 3D WebGL:
 
-1. ``community/hiyelx/nike-r2@1.0.0``        — HIYELX Nike R2 (2-Wheel Diff-Drive AMR · Track 1)
-2. ``community/hiyelx/kouros-s5@1.0.0``      — HIYELX Kouros S5 (5-DOF Desktop Arm + Jaw · Track 2)
-3. ``community/hiyelx/laocoon-b8@1.0.0``     — HIYELX Laocoon B8 (2x4-DOF Bimanual · Track 3)
-4. ``community/hiyelx/discobolus-a6@1.0.0``  — HIYELX Discobolus A6 (6-DOF Industrial Arm · Pro)
-5. ``community/hiyelx/apollo-g2@1.0.0``      — HIYELX Apollo G2 (2-Axis Optical Pan-Tilt Gimbal)
+1. ``community/hiyelx/discobolus-a6@1.0.0``  — HIYELX Discobolus A6 (6-DOF Industrial Arm)
+2. ``community/hiyelx/kouros-s5@1.0.0``      — HIYELX Kouros S5 (5-DOF Desktop Arm + Jaw)
+3. ``community/hiyelx/laocoon-b8@1.0.0``     — HIYELX Laocoon B8 (2x4-DOF Bimanual Workstation)
+4. ``community/hiyelx/lagari-r2@1.0.0``      — HIYELX Lagari R2 (Autonomous Mobile Robot / AMR)
+5. ``community/hiyelx/hera-m6@1.0.0``        — HIYELX Hera M6 (Mobile Manipulator: AMR + 6-DOF Arm)
 """
 
 from __future__ import annotations
@@ -83,64 +83,266 @@ APOLLO_G2_URDF_XML = """<?xml version="1.0"?>
 </robot>
 """
 
-NIKE_R2_URDF_XML = """<?xml version="1.0"?>
-<robot name="hiyelx_nike_r2">
+LAGARI_R2_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_lagari_r2">
   <link name="chassis_link">
-    <inertial><mass value="3.60"/><origin xyz="0 0 0.085"/></inertial>
+    <inertial><mass value="16.50"/><origin xyz="0 0 0.115"/></inertial>
     <visual>
-      <origin xyz="0 0 0.085"/>
-      <geometry><box size="0.34 0.24 0.08"/></geometry>
+      <origin xyz="0 0 0.095"/>
+      <geometry><box size="0.48 0.34 0.11"/></geometry>
     </visual>
     <collision>
-      <origin xyz="0 0 0.085"/>
-      <geometry><box size="0.34 0.24 0.08"/></geometry>
+      <origin xyz="0 0 0.095"/>
+      <geometry><box size="0.48 0.34 0.11"/></geometry>
     </collision>
     <visual>
-      <origin xyz="-0.13 0 0.028"/>
-      <geometry><sphere radius="0.028"/></geometry>
+      <origin xyz="0 0 0.165"/>
+      <geometry><box size="0.44 0.32 0.03"/></geometry>
     </visual>
     <collision>
-      <origin xyz="-0.13 0 0.028"/>
-      <geometry><sphere radius="0.028"/></geometry>
+      <origin xyz="0 0 0.165"/>
+      <geometry><box size="0.44 0.32 0.03"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.06 0 0.21"/>
+      <geometry><cylinder radius="0.038" length="0.06"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0.06 0 0.21"/>
+      <geometry><cylinder radius="0.038" length="0.06"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="-0.18 0 0.04"/>
+      <geometry><sphere radius="0.04"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="-0.18 0 0.04"/>
+      <geometry><sphere radius="0.04"/></geometry>
     </collision>
   </link>
 
   <link name="left_wheel_link">
-    <inertial><mass value="0.38"/><origin xyz="0 0 0"/></inertial>
+    <inertial><mass value="1.45"/><origin xyz="0 0 0"/></inertial>
     <visual>
       <origin xyz="0 0 0" rpy="1.5708 0 0"/>
-      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+      <geometry><cylinder radius="0.085" length="0.052"/></geometry>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="1.5708 0 0"/>
-      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+      <geometry><cylinder radius="0.085" length="0.052"/></geometry>
     </collision>
   </link>
   <joint name="left_wheel_joint" type="continuous">
     <parent link="chassis_link"/>
     <child link="left_wheel_link"/>
-    <origin xyz="0.04 0.142 0.055" rpy="0 0 0"/>
+    <origin xyz="0.04 0.206 0.085" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
-    <limit lower="-3.1416" upper="3.1416" velocity="14.0" effort="3.5"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="18.0" effort="12.0"/>
   </joint>
 
   <link name="right_wheel_link">
-    <inertial><mass value="0.38"/><origin xyz="0 0 0"/></inertial>
+    <inertial><mass value="1.45"/><origin xyz="0 0 0"/></inertial>
     <visual>
       <origin xyz="0 0 0" rpy="1.5708 0 0"/>
-      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+      <geometry><cylinder radius="0.085" length="0.052"/></geometry>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="1.5708 0 0"/>
-      <geometry><cylinder radius="0.055" length="0.032"/></geometry>
+      <geometry><cylinder radius="0.085" length="0.052"/></geometry>
     </collision>
   </link>
   <joint name="right_wheel_joint" type="continuous">
     <parent link="chassis_link"/>
     <child link="right_wheel_link"/>
-    <origin xyz="0.04 -0.142 0.055" rpy="0 0 0"/>
+    <origin xyz="0.04 -0.206 0.085" rpy="0 0 0"/>
     <axis xyz="0 1 0"/>
-    <limit lower="-3.1416" upper="3.1416" velocity="14.0" effort="3.5"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="18.0" effort="12.0"/>
+  </joint>
+</robot>
+"""
+
+HERA_M6_URDF_XML = """<?xml version="1.0"?>
+<robot name="hiyelx_hera_m6">
+  <link name="chassis_link">
+    <inertial><mass value="32.00"/><origin xyz="0 0 0.125"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.115"/>
+      <geometry><box size="0.58 0.42 0.15"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.115"/>
+      <geometry><box size="0.58 0.42 0.15"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="0.08 0 0.23"/>
+      <geometry><cylinder radius="0.082" length="0.08"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0.08 0 0.23"/>
+      <geometry><cylinder radius="0.082" length="0.08"/></geometry>
+    </collision>
+    <visual>
+      <origin xyz="-0.22 0 0.04"/>
+      <geometry><sphere radius="0.04"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="-0.22 0 0.04"/>
+      <geometry><sphere radius="0.04"/></geometry>
+    </collision>
+  </link>
+
+  <!-- MOBILE BASE TRACTION (2-Wheel Industrial Diff-Drive) -->
+  <link name="left_wheel_link">
+    <inertial><mass value="2.10"/><origin xyz="0 0 0"/></inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.095" length="0.056"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.095" length="0.056"/></geometry>
+    </collision>
+  </link>
+  <joint name="left_wheel_joint" type="continuous">
+    <parent link="chassis_link"/>
+    <child link="left_wheel_link"/>
+    <origin xyz="0.04 0.245 0.095" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="12.6" effort="18.0"/>
+  </joint>
+
+  <link name="right_wheel_link">
+    <inertial><mass value="2.10"/><origin xyz="0 0 0"/></inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.095" length="0.056"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.095" length="0.056"/></geometry>
+    </collision>
+  </link>
+  <joint name="right_wheel_joint" type="continuous">
+    <parent link="chassis_link"/>
+    <child link="right_wheel_link"/>
+    <origin xyz="0.04 -0.245 0.095" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="12.6" effort="18.0"/>
+  </joint>
+
+  <!-- 6-DOF SPHERICAL-WRIST MANIPULATOR MOUNTED ON MOBILE DECK -->
+  <link name="arm_shoulder_link">
+    <inertial><mass value="1.65"/><origin xyz="0 0 0.0325"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0325"/>
+      <geometry><cylinder radius="0.052" length="0.065"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0325"/>
+      <geometry><cylinder radius="0.052" length="0.065"/></geometry>
+    </collision>
+  </link>
+  <joint name="arm_joint_1" type="revolute">
+    <parent link="chassis_link"/>
+    <child link="arm_shoulder_link"/>
+    <origin xyz="0.08 0 0.27" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.9671" upper="2.9671" velocity="3.14" effort="45.0"/>
+  </joint>
+
+  <link name="arm_upper_arm_link">
+    <inertial><mass value="2.10"/><origin xyz="0 0 0.13"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.13"/>
+      <geometry><cylinder radius="0.040" length="0.26"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.13"/>
+      <geometry><cylinder radius="0.040" length="0.26"/></geometry>
+    </collision>
+  </link>
+  <joint name="arm_joint_2" type="revolute">
+    <parent link="arm_shoulder_link"/>
+    <child link="arm_upper_arm_link"/>
+    <origin xyz="0 0.044 0.06" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.92" upper="1.92" velocity="2.8" effort="42.0"/>
+  </joint>
+
+  <link name="arm_elbow_link">
+    <inertial><mass value="1.30"/><origin xyz="0 0 0.0725"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0725"/>
+      <geometry><cylinder radius="0.034" length="0.145"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0725"/>
+      <geometry><cylinder radius="0.034" length="0.145"/></geometry>
+    </collision>
+  </link>
+  <joint name="arm_joint_3" type="revolute">
+    <parent link="arm_upper_arm_link"/>
+    <child link="arm_elbow_link"/>
+    <origin xyz="0 -0.038 0.26" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.35" upper="2.35" velocity="3.14" effort="28.0"/>
+  </joint>
+
+  <link name="arm_forearm_link">
+    <inertial><mass value="0.95"/><origin xyz="0 0 0.0575"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0575"/>
+      <geometry><cylinder radius="0.029" length="0.115"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0575"/>
+      <geometry><cylinder radius="0.029" length="0.115"/></geometry>
+    </collision>
+  </link>
+  <joint name="arm_joint_4" type="revolute">
+    <parent link="arm_elbow_link"/>
+    <child link="arm_forearm_link"/>
+    <origin xyz="0 0 0.145" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="3.8" effort="16.0"/>
+  </joint>
+
+  <link name="arm_wrist_link">
+    <inertial><mass value="0.60"/><origin xyz="0 0 0.0375"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.0375"/>
+      <geometry><cylinder radius="0.025" length="0.075"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.0375"/>
+      <geometry><cylinder radius="0.025" length="0.075"/></geometry>
+    </collision>
+  </link>
+  <joint name="arm_joint_5" type="revolute">
+    <parent link="arm_forearm_link"/>
+    <child link="arm_wrist_link"/>
+    <origin xyz="0 0 0.115" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-2.18" upper="2.18" velocity="4.0" effort="12.0"/>
+  </joint>
+
+  <link name="flange_link">
+    <inertial><mass value="0.28"/><origin xyz="0 0 0.015"/></inertial>
+    <visual>
+      <origin xyz="0 0 0.015"/>
+      <geometry><cylinder radius="0.028" length="0.030"/></geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.015"/>
+      <geometry><cylinder radius="0.028" length="0.030"/></geometry>
+    </collision>
+  </link>
+  <joint name="arm_joint_6" type="revolute">
+    <parent link="arm_wrist_link"/>
+    <child link="flange_link"/>
+    <origin xyz="0 0 0.075" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.1416" upper="3.1416" velocity="5.0" effort="8.0"/>
   </joint>
 </robot>
 """
@@ -614,7 +816,8 @@ DISCOBOLUS_A6_URDF_XML = """<?xml version="1.0"?>
 
 # Backward-compatible XML constant aliases
 PAN_TILT_GIMBAL_URDF_XML = APOLLO_G2_URDF_XML
-ROVER_DIFF_URDF_XML = NIKE_R2_URDF_XML
+NIKE_R2_URDF_XML = LAGARI_R2_URDF_XML
+ROVER_DIFF_URDF_XML = LAGARI_R2_URDF_XML
 SO101_URDF_XML = KOUROS_S5_URDF_XML
 BIMANUAL_STARTER_URDF_XML = LAOCOON_B8_URDF_XML
 ARM_6DOF_PRO_URDF_XML = DISCOBOLUS_A6_URDF_XML
@@ -681,22 +884,22 @@ def write_apollo_g2_design(
     return load_robot_design(out)
 
 
-def write_nike_r2_design(
+def write_lagari_r2_design(
     dest_dir: str | Path,
     *,
     visibility: AssetVisibility = "community",
     owner_workspace_id: str | None = None,
     author: str = "hiyelx",
-    design_id: str = "nike-r2",
+    design_id: str = "lagari-r2",
 ) -> LoadedRobotDesign:
-    """Write HIYELX Nike R2 (2-Wheel Differential-Drive AMR Rover) design to ``dest_dir``."""
+    """Write HIYELX Lagari R2 (Industrial Differential-Drive AMR) design to ``dest_dir``."""
     out = Path(dest_dir).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    (out / "model.urdf").write_text(NIKE_R2_URDF_XML, encoding="utf-8")
+    (out / "model.urdf").write_text(LAGARI_R2_URDF_XML, encoding="utf-8")
 
     manifest = RobotDesignManifest(
         id=design_id,
-        name="HIYELX Nike R2 · Autonomous Mobile Rover",
+        name="HIYELX Lagari R2 · Autonomous Mobile Robot",
         version="1.0.0",
         archetype="amr_diff",
         visibility=visibility,
@@ -704,10 +907,11 @@ def write_nike_r2_design(
         author=author,
         license="Apache-2.0",
         description=(
-            "Academy Track 1: Differential-drive autonomous mobile rover with dual BLDC traction, "
-            "quadrature encoders, 360-deg LiDAR turret, front RGB-D camera, and chassis IMU."
+            "Industrial Clearpath-class differential-drive AMR (1.5 m/s, 40 kg deck payload) "
+            "with dual BLDC hub drives, 4096 CPR encoders, 360-deg LiDAR mast, front stereo "
+            "RGB-D, and 9-DOF IMU."
         ),
-        tags=("nike", "track-1", "amr", "mobile", "verified"),
+        tags=("lagari", "amr", "mobile", "lidar", "verified"),
         urdf="model.urdf",
         floating_base=True,
         kinematic_groups={
@@ -721,23 +925,30 @@ def write_nike_r2_design(
             MountFrameSpec(
                 name="lidar_mount",
                 parent_link="chassis_link",
-                origin_xyz=(0.05, 0.0, 0.145),
+                origin_xyz=(0.06, 0.0, 0.24),
                 origin_rpy=(0.0, 0.0, 0.0),
                 accepted_categories=("spatial",),
             ),
             MountFrameSpec(
                 name="front_camera_mount",
                 parent_link="chassis_link",
-                origin_xyz=(0.17, 0.0, 0.10),
-                origin_rpy=(0.0, 0.1, 0.0),
+                origin_xyz=(0.235, 0.0, 0.16),
+                origin_rpy=(0.0, 0.08, 0.0),
                 accepted_categories=("vision",),
             ),
             MountFrameSpec(
                 name="imu_mount",
                 parent_link="chassis_link",
-                origin_xyz=(0.0, 0.0, 0.125),
+                origin_xyz=(0.0, 0.0, 0.18),
                 origin_rpy=(0.0, 0.0, 0.0),
                 accepted_categories=("spatial", "feedback"),
+            ),
+            MountFrameSpec(
+                name="payload_deck_mount",
+                parent_link="chassis_link",
+                origin_xyz=(-0.04, 0.0, 0.18),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("actuator", "spatial", "feedback"),
             ),
         ),
         default_bindings={
@@ -747,6 +958,125 @@ def write_nike_r2_design(
     )
     (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
     return load_robot_design(out)
+
+
+def write_hera_m6_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+    design_id: str = "hera-m6",
+) -> LoadedRobotDesign:
+    """Write HIYELX Hera M6 (Mobile Manipulator: AMR Base + 6-DOF Arm) design to ``dest_dir``."""
+    out = Path(dest_dir).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "model.urdf").write_text(HERA_M6_URDF_XML, encoding="utf-8")
+
+    manifest = RobotDesignManifest(
+        id=design_id,
+        name="HIYELX Hera M6 · Mobile Manipulator",
+        version="1.0.0",
+        archetype="mobile_manipulator",
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        license="Apache-2.0",
+        description=(
+            "Autonomous mobile manipulator combining a ruggedized diff-drive AMR base (1.2 m/s) "
+            "with a deck-mounted 6-DOF spherical-wrist arm (750 mm reach, 3.5 kg payload), "
+            "ISO tool0 gripper flange, 360-deg LiDAR, and wrist RGB-D camera."
+        ),
+        tags=("hera", "mobile-manipulator", "6-dof", "amr", "industrial", "verified"),
+        urdf="model.urdf",
+        floating_base=True,
+        kinematic_groups={
+            "arm": KinematicGroupSpec(
+                joints=(
+                    "arm_joint_1",
+                    "arm_joint_2",
+                    "arm_joint_3",
+                    "arm_joint_4",
+                    "arm_joint_5",
+                    "arm_joint_6",
+                ),
+                end_effector_link="flange_link",
+                role="manipulator",
+            ),
+            "drive": KinematicGroupSpec(
+                joints=("left_wheel_joint", "right_wheel_joint"),
+                end_effector_link="chassis_link",
+                role="mobile_base",
+            ),
+        },
+        mounts=(
+            MountFrameSpec(
+                name="tool0",
+                parent_link="flange_link",
+                origin_xyz=(0.0, 0.0, 0.065),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("actuator", "feedback"),
+            ),
+            MountFrameSpec(
+                name="wrist_camera_mount",
+                parent_link="arm_wrist_link",
+                origin_xyz=(0.042, 0.0, 0.045),
+                origin_rpy=(0.0, 0.25, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="lidar_mount",
+                parent_link="chassis_link",
+                origin_xyz=(0.24, 0.0, 0.22),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("spatial",),
+            ),
+            MountFrameSpec(
+                name="front_camera_mount",
+                parent_link="chassis_link",
+                origin_xyz=(0.29, 0.0, 0.14),
+                origin_rpy=(0.0, 0.08, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="imu_mount",
+                parent_link="chassis_link",
+                origin_xyz=(0.0, 0.0, 0.19),
+                origin_rpy=(0.0, 0.0, 0.0),
+                accepted_categories=("spatial", "feedback"),
+            ),
+        ),
+        default_bindings={
+            "left_wheel_joint": "sim.bldc",
+            "right_wheel_joint": "sim.bldc",
+            "arm_joint_1": "sim.servo",
+            "arm_joint_2": "sim.servo",
+            "arm_joint_3": "sim.servo",
+            "arm_joint_4": "sim.servo",
+            "arm_joint_5": "sim.servo",
+            "arm_joint_6": "sim.servo",
+        },
+    )
+    (out / "design.yaml").write_text(dump_manifest_yaml(manifest), encoding="utf-8")
+    return load_robot_design(out)
+
+
+def write_nike_r2_design(
+    dest_dir: str | Path,
+    *,
+    visibility: AssetVisibility = "community",
+    owner_workspace_id: str | None = None,
+    author: str = "hiyelx",
+    design_id: str = "lagari-r2",
+) -> LoadedRobotDesign:
+    """Backward-compatible wrapper forwarding Nike R2 calls to HIYELX Lagari R2."""
+    return write_lagari_r2_design(
+        dest_dir,
+        visibility=visibility,
+        owner_workspace_id=owner_workspace_id,
+        author=author,
+        design_id=design_id,
+    )
 
 
 def write_kouros_s5_design(
@@ -772,10 +1102,10 @@ def write_kouros_s5_design(
         author=author,
         license="Apache-2.0",
         description=(
-            "Academy Track 2: LeRobot & SO-101 compatible 5-DOF desktop manipulator with parallel "
-            "jaw gripper and wrist camera for FK/IK, Guided Calibration, PolicyShield, and Cortex."
+            "5-DOF + parallel jaw desktop Physical-AI manipulator (450 mm reach, 0.8 kg payload, "
+            "SO-101 / LeRobot v2.1 compatible) with 1 Mbps bus actuators and wrist RGB-D mount."
         ),
-        tags=("kouros", "track-2", "desktop", "physical-ai", "lerobot", "verified"),
+        tags=("kouros", "desktop", "physical-ai", "lerobot", "5-dof", "verified"),
         urdf="model.urdf",
         floating_base=False,
         kinematic_groups={
@@ -840,7 +1170,7 @@ def write_laocoon_b8_design(
 
     manifest = RobotDesignManifest(
         id=design_id,
-        name="HIYELX Laocoon B8 · Dual-Arm Bimanual (2x4-DOF)",
+        name="HIYELX Laocoon B8 · Bimanual Workstation",
         version="1.0.0",
         archetype="bimanual",
         visibility=visibility,
@@ -848,11 +1178,11 @@ def write_laocoon_b8_design(
         author=author,
         license="Apache-2.0",
         description=(
-            "Academy Track 3: Symmetric flush-shoulder 2x4-DOF dual-arm bimanual platform "
-            "(shoulder_yaw, shoulder_pitch, elbow_pitch, wrist_pitch) with dual grippers, head "
-            "RGB-D visor, bimanual handover, and cross-arm collision checking."
+            "ALOHA-class 2x4-DOF synchronized bimanual Physical-AI workstation on anodized gantry "
+            "torso with dual parallel grippers, overhead stereo visor, dual wrist cameras, and "
+            "cross-arm collision checking."
         ),
-        tags=("laocoon", "track-3", "bimanual", "multi-limb", "verified"),
+        tags=("laocoon", "bimanual", "physical-ai", "multi-limb", "verified"),
         urdf="model.urdf",
         floating_base=False,
         kinematic_groups={
@@ -897,6 +1227,20 @@ def write_laocoon_b8_design(
                 origin_xyz=(0.0, 0.0, 0.072),
                 accepted_categories=("actuator", "feedback"),
             ),
+            MountFrameSpec(
+                name="left_wrist_camera_mount",
+                parent_link="left_wrist_link",
+                origin_xyz=(0.032, 0.0, 0.028),
+                origin_rpy=(0.0, 0.30, 0.0),
+                accepted_categories=("vision",),
+            ),
+            MountFrameSpec(
+                name="right_wrist_camera_mount",
+                parent_link="right_wrist_link",
+                origin_xyz=(0.032, 0.0, 0.028),
+                origin_rpy=(0.0, 0.30, 0.0),
+                accepted_categories=("vision",),
+            ),
         ),
         default_bindings={
             "left_shoulder_yaw": "sim.servo",
@@ -936,10 +1280,10 @@ def write_discobolus_a6_design(
         author=author,
         license="Apache-2.0",
         description=(
-            "Professional 6-DOF spherical-wrist industrial manipulator (Z-Y-Y-Z-Y-Z) with ISO "
-            "tool0 flange, wrist camera mount, and 6-axis F/T mount for SE(3) TOPP-RA and Forge CI."
+            "UR5e-class 6-DOF spherical-wrist industrial collaborative arm (850 mm reach, 5.0 kg "
+            "payload, +/-0.03 mm repeatability) with ISO-9409 tool0, wrist RGB-D, and 6-axis F/T."
         ),
-        tags=("discobolus", "professional", "6-dof", "industrial", "se3", "verified"),
+        tags=("discobolus", "industrial", "6-dof", "collaborative", "se3", "verified"),
         urdf="model.urdf",
         floating_base=False,
         kinematic_groups={
@@ -1068,14 +1412,14 @@ def seed_verified_hiyelx_designs(
     *,
     overwrite: bool = False,
 ) -> tuple[LoadedRobotDesign, ...]:
-    """Seed all 5 curated ``@hiyelx`` Ancient Greek Sculpture designs under ``library_root``."""
+    """Seed all 5 curated ``@hiyelx`` Flagship Robot designs under ``library_root``."""
     root = Path(library_root).resolve() / "designs" / "community" / "hiyelx"
     specs = (
         ("discobolus-a6", write_discobolus_a6_design),
         ("kouros-s5", write_kouros_s5_design),
         ("laocoon-b8", write_laocoon_b8_design),
-        ("nike-r2", write_nike_r2_design),
-        ("apollo-g2", write_apollo_g2_design),
+        ("lagari-r2", write_lagari_r2_design),
+        ("hera-m6", write_hera_m6_design),
     )
     seeded: list[LoadedRobotDesign] = []
     for design_id, writer in specs:

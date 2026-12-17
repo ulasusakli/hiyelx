@@ -436,8 +436,8 @@ def test_all_five_verified_hiyelx_community_designs_validate_bind_and_clear(
         "community/hiyelx/discobolus-a6@1.0.0": 6,
         "community/hiyelx/kouros-s5@1.0.0": 6,
         "community/hiyelx/laocoon-b8@1.0.0": 8,
-        "community/hiyelx/nike-r2@1.0.0": 2,
-        "community/hiyelx/apollo-g2@1.0.0": 2,
+        "community/hiyelx/lagari-r2@1.0.0": 2,
+        "community/hiyelx/hera-m6@1.0.0": 8,
     }
     assert set(by_ref.keys()) == set(expected_joints.keys())
 
@@ -467,12 +467,13 @@ def test_all_five_verified_hiyelx_community_designs_validate_bind_and_clear(
         assert clear.colliding is False, f"{ref} collided at rest: {clear}"
         assert clear.min_clearance_m > 0.03
 
-    # Verify floating base on Nike R2 Rover and 2-axis gimbal group role on Apollo G2
-    assert by_ref["community/hiyelx/nike-r2@1.0.0"].manifest.floating_base is True
-    assert (
-        by_ref["community/hiyelx/apollo-g2@1.0.0"].manifest.kinematic_groups["gimbal"].role
-        == "gimbal"
-    )
+    # Verify floating base on Lagari R2 AMR and combined mobile_manipulator groups on Hera M6
+    assert by_ref["community/hiyelx/lagari-r2@1.0.0"].manifest.floating_base is True
+    hera = by_ref["community/hiyelx/hera-m6@1.0.0"]
+    assert hera.manifest.archetype == "mobile_manipulator"
+    assert hera.manifest.floating_base is True
+    assert hera.manifest.kinematic_groups["arm"].role == "manipulator"
+    assert hera.manifest.kinematic_groups["drive"].role == "mobile_base"
 
     # Verify cross-arm self-collision triggers directly on the redesigned 2x4-DOF Laocoon B8
     bimanual = by_ref["community/hiyelx/laocoon-b8@1.0.0"]

@@ -141,6 +141,7 @@ function suggestUniqueId(model: string, existingIds: readonly string[]): string 
 export function ComponentCatalogModal({
   open,
   initialTab = "components",
+  initialDesignsSubMode = "platforms",
   existingComponentIds,
   folders,
   defaultFolderId = null,
@@ -160,6 +161,7 @@ export function ComponentCatalogModal({
 }: {
   readonly open: boolean;
   readonly initialTab?: CatalogModalTab;
+  readonly initialDesignsSubMode?: DesignsSubMode;
   readonly existingComponentIds: readonly string[];
   readonly folders: readonly BuilderFolder[];
   readonly defaultFolderId?: string | null;
@@ -190,7 +192,7 @@ export function ComponentCatalogModal({
   );
 
   const [activeTab, setActiveTab] = useState<NormalizedTab>(normalizeTab(initialTab));
-  const [designsSubMode, setDesignsSubMode] = useState<DesignsSubMode>("platforms");
+  const [designsSubMode, setDesignsSubMode] = useState<DesignsSubMode>(initialDesignsSubMode);
   const [applyMatchingEnv, setApplyMatchingEnv] = useState(true);
   const [showInternalStubs, setShowInternalStubs] = useState(false);
   const [search, setSearch] = useState("");
@@ -213,10 +215,10 @@ export function ComponentCatalogModal({
   useEffect(() => {
     if (open) {
       setActiveTab(normalizeTab(initialTab));
-      setDesignsSubMode("platforms");
+      setDesignsSubMode(initialDesignsSubMode);
       setFrameParent("world");
     }
-  }, [initialTab, open]);
+  }, [initialDesignsSubMode, initialTab, open]);
 
   const favoriteSet = useMemo(() => new Set(favoriteTemplateIds), [favoriteTemplateIds]);
 
@@ -1283,13 +1285,62 @@ export function ComponentCatalogModal({
                       </div>
                     </div>
 
-                    <div className="rounded-2xl border border-blue-200/80 bg-blue-50/45 p-3.5 text-xs">
+                    {activeTemplate.mechanicalSpecs && (
+                      <div className="space-y-2 rounded-xl border border-[#e2e5e9] bg-[#f8f9fa] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                            Hardware Datasheet · {activeTemplate.mechanicalSpecs.platformClass}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {activeTemplate.mechanicalSpecs.flangeOrDeck}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
+                            <p className="font-mono text-[9px] text-slate-400 uppercase">
+                              {activeTemplate.mechanicalSpecs.reachMm ? "Reach" : "Max Speed"}
+                            </p>
+                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
+                              {activeTemplate.mechanicalSpecs.reachMm
+                                ? `${activeTemplate.mechanicalSpecs.reachMm} mm`
+                                : `${(activeTemplate.mechanicalSpecs.maxSpeedMps ?? 0).toFixed(1)} m/s`}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
+                            <p className="font-mono text-[9px] text-slate-400 uppercase">Payload</p>
+                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
+                              {activeTemplate.mechanicalSpecs.payloadKg.toFixed(1)} kg
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
+                            <p className="font-mono text-[9px] text-slate-400 uppercase">
+                              {activeTemplate.mechanicalSpecs.repeatabilityMm
+                                ? "Repeatability"
+                                : "Base Speed"}
+                            </p>
+                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
+                              {activeTemplate.mechanicalSpecs.repeatabilityMm
+                                ? `±${activeTemplate.mechanicalSpecs.repeatabilityMm} mm`
+                                : `${(activeTemplate.mechanicalSpecs.maxSpeedMps ?? 0).toFixed(1)} m/s`}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
+                            <p className="font-mono text-[9px] text-slate-400 uppercase">Mass</p>
+                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
+                              {activeTemplate.mechanicalSpecs.massKg.toFixed(1)} kg
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-2xl border border-[#e2e5e9] bg-[#f8f9fa] p-3.5 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-blue-900">
-                          <ShieldCheck className="h-4 w-4 text-blue-600" aria-hidden="true" />
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#111317]">
+                          <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
                           Simulation Twin: {activeTemplate.simDisplayName}
                         </span>
-                        <span className="rounded-md bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-blue-700">
+                        <span className="rounded-md border border-[#e2e5e9] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
                           HAL Isolated
                         </span>
                       </div>

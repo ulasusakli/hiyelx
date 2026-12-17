@@ -231,7 +231,8 @@ class LocalFsLibraryProvider:
             "arm-6dof": "discobolus-a6",
             "so101-arm": "kouros-s5",
             "bimanual-starter": "laocoon-b8",
-            "rover-diff": "nike-r2",
+            "rover-diff": "lagari-r2",
+            "nike-r2": "lagari-r2",
             "pan-tilt-gimbal": "apollo-g2",
         }
         candidate_refs = {cleaned}

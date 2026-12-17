@@ -314,13 +314,13 @@ describe("DesignLibraryPanel (Local / Workspace / Community & Hardware Binding U
       />,
     );
 
-    // Filter to Community scope and verify all 5 curated Ancient Greek Sculpture @hiyelx Verified designs are present
+    // Filter to Community scope and verify all 5 curated Flagship @hiyelx Verified designs are present
     fireEvent.click(screen.getByRole("tab", { name: /Community/i }));
     expect(screen.getAllByText(/HIYELX Discobolus A6/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/HIYELX Kouros S5/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/HIYELX Laocoon B8/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/HIYELX Nike R2/i).length).toBeGreaterThan(0);
-    expect(screen.getAllByText(/HIYELX Apollo G2/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/HIYELX Lagari R2/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/HIYELX Hera M6/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/@hiyelx · Verified/i).length).toBeGreaterThan(0);
 
     // Select Kouros S5 (SO-101 compatible desktop arm) and fork into private Workspace scope

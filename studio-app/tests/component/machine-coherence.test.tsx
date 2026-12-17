@@ -57,11 +57,11 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
       within(registryDialog).getByRole("tab", { name: /Robot Designs/i }),
     ).toHaveAttribute("aria-selected", "true");
 
-    // 5. Apply HIYELX Apollo G2 (2-Axis Gimbal) directly from Robot Designs tab
-    fireEvent.click(within(registryDialog).getByRole("button", { name: /HIYELX Apollo G2/i }));
+    // 5. Apply HIYELX Hera M6 (Mobile Manipulator) directly from Robot Designs tab
+    fireEvent.click(within(registryDialog).getByRole("button", { name: /HIYELX Hera M6/i }));
     fireEvent.click(within(registryDialog).getByRole("button", { name: /Apply Robot Design/i }));
 
-    // 6. Now open Registry again -> add a Vision camera bound cleanly to mount:camera_mount!
+    // 6. Now open Registry again -> add a Vision camera bound cleanly to mount:wrist_camera_mount!
     fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/i }));
     const registryAfterDesign = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
     fireEvent.click(within(registryAfterDesign).getByRole("tab", { name: /HAL Components/i }));
@@ -75,26 +75,26 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
     const bindingSelect = within(registryAfterDesign).getByLabelText(
       "Component mount or joint binding",
     ) as HTMLSelectElement;
-    expect(bindingSelect.value).toBe("mount:camera_mount");
+    expect(bindingSelect.value).toBe("mount:wrist_camera_mount");
 
     fireEvent.click(
       within(registryAfterDesign).getByRole("button", { name: /Add Component to Machine/i }),
     );
 
-    // 7. Flowchart & Code (robot.yaml) reflect the exact mount:camera_mount binding
-    expect(screen.getAllByText("mount:camera_mount").length).toBeGreaterThanOrEqual(1);
+    // 7. Flowchart & Code (robot.yaml) reflect the exact mount:wrist_camera_mount binding
+    expect(screen.getAllByText("mount:wrist_camera_mount").length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     const yamlEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
-    expect(yamlEditor.value).toContain("design_ref: community/hiyelx/apollo-g2@1.0.0");
-    expect(yamlEditor.value).toContain("mount: camera_mount");
+    expect(yamlEditor.value).toContain("design_ref: community/hiyelx/hera-m6@1.0.0");
+    expect(yamlEditor.value).toContain("mount: wrist_camera_mount");
 
-    // 8. Switch to Motion -> unconfigured empty state is GONE and 2-DOF Apollo G2 is active!
+    // 8. Switch to Motion -> unconfigured empty state is GONE and AMR + 6-DOF Hera M6 is active!
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
     expect(
       screen.queryByLabelText("Unconfigured machine motion empty state"),
     ).not.toBeInTheDocument();
     const activeMachineBadge = screen.getByLabelText("Active robot machine");
     expect(activeMachineBadge).toHaveTextContent("Bespoke Optical Rig #09");
-    expect(activeMachineBadge).toHaveTextContent("2-Axis");
+    expect(activeMachineBadge).toHaveTextContent("AMR + 6-DOF");
   });
 });

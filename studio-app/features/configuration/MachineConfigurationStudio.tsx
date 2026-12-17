@@ -32,7 +32,6 @@ import {
   Scale,
   Server,
   ShieldCheck,
-  Star,
   Tag,
   Trash2,
   Undo2,
@@ -101,6 +100,7 @@ import {
   resolveHiyelxSimEngine,
   type ForgeKernelStatus,
 } from "./simulationEngines.ts";
+import { BoundRobotSpecBanner, RobotPlatformGallery } from "./RobotPlatformGallery.tsx";
 import { WorkingEnvironmentPanel } from "./WorkingEnvironmentPanel.tsx";
 
 export type MachineConfigMode = "connection" | "builder" | "code";
@@ -279,6 +279,7 @@ export function MachineConfigurationStudio({
   onAddPart,
   onUpdatePart,
   onRemovePart,
+  onOpenMotion,
   onOpenConnect,
 }: {
   readonly initialMode?: MachineConfigMode;
@@ -408,6 +409,9 @@ export function MachineConfigurationStudio({
   const [catalogInitialTab, setCatalogInitialTab] = useState<CatalogModalTab>(
     initialBuilderPanel === "designs" ? "designs" : "components",
   );
+  const [catalogInitialDesignsSubMode, setCatalogInitialDesignsSubMode] = useState<
+    "platforms" | "urdf_bind"
+  >("platforms");
   const [catalogDefaultFolderId, setCatalogDefaultFolderId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -938,16 +942,17 @@ export function MachineConfigurationStudio({
             aria-label="Robot Builder Component Tree"
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            {/* Single Unified Primary Action: Open HIYELX Registry (HAL Components + Robot Designs / URDF) */}
-            <div className="border-b border-slate-100 p-3">
+            {/* Primary Action: Open HIYELX Registry (Robot Platforms / URDF / HAL) */}
+            <div className="border-b border-[#e2e5e9] p-3">
               <button
                 type="button"
                 onClick={() => {
                   setCatalogDefaultFolderId(null);
                   setCatalogInitialTab("components");
+                  setCatalogInitialDesignsSubMode("platforms");
                   setCatalogOpen(true);
                 }}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-[11.5px] font-semibold text-white shadow-2xs transition hover:bg-blue-700"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#111317] px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-slate-800"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Component / Registry
@@ -1730,11 +1735,30 @@ export function MachineConfigurationStudio({
           </div>
         )}
 
-        {/* CENTER MODE 2: ROBOT BUILDER FLOWCHART + WIDE FULL-HEIGHT COMPONENT DRAWER */}
+        {/* CENTER MODE 2: ROBOT-FIRST PLATFORM WORKBENCH / BUILDER FLOWCHART */}
         {activeMode === "builder" && (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f4f5f6]">
+            {components.length > 0 && (
+              <BoundRobotSpecBanner
+                designRef={robotConfig?.robot.design_ref ?? null}
+                componentCount={components.length}
+                onSwitchPlatform={() => {
+                  setCatalogDefaultFolderId(null);
+                  setCatalogInitialTab("designs");
+                  setCatalogInitialDesignsSubMode("platforms");
+                  setCatalogOpen(true);
+                }}
+                onOpenUrdfImport={() => {
+                  setCatalogDefaultFolderId(null);
+                  setCatalogInitialTab("designs");
+                  setCatalogInitialDesignsSubMode("urdf_bind");
+                  setCatalogOpen(true);
+                }}
+                {...(onOpenMotion ? { onOpenMotion } : {})}
+              />
+            )}
             {/* Clean Flowchart Toolbar: DAG · Undo/Redo · Show/Hide Links · Motion/Simulate */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200/80 bg-white px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#e2e5e9] bg-white px-4 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold ${
@@ -1902,44 +1926,34 @@ export function MachineConfigurationStudio({
                 )}
 
                 {components.length === 0 ? (
-                  <div className="mx-auto my-auto max-w-lg rounded-3xl border border-dashed border-slate-300 bg-white/95 p-8 text-center shadow-2xs">
-                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
-                      <Network className="h-6 w-6" aria-hidden="true" />
-                    </div>
-                    <h3 className="mt-3 text-sm font-semibold text-slate-950">
-                      Build {machine.name} from scratch
-                    </h3>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                      Open the unified HIYELX Registry to pick a verified Robot Design, import a
-                      custom URDF/ZIP, or add individual HAL components.
-                    </p>
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCatalogDefaultFolderId(null);
-                          setCatalogInitialTab("designs");
-                          setCatalogOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700"
-                      >
-                        <Star className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-                        Browse Robot Designs
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCatalogDefaultFolderId(null);
-                          setCatalogInitialTab("components");
-                          setCatalogOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
-                      >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                        Add HAL Component
-                      </button>
-                    </div>
-                  </div>
+                  <RobotPlatformGallery
+                    machineName={machine.name}
+                    activeDesignRef={robotConfig?.robot.design_ref ?? null}
+                    onBindPlatform={(template) => {
+                      onApplyRobotTemplate?.(template);
+                      const envTpl = findEnvironmentTemplate(template.recommendedEnvTemplateId);
+                      if (envTpl) {
+                        onChangeEnvironmentScene(envTpl.buildScene());
+                      }
+                      setActiveMode("builder");
+                      setInspector(null);
+                      setStatusBanner(
+                        `Bound "${template.name}" (${template.designRef ?? template.id}) — Ready for Motion & Simulation.`,
+                      );
+                    }}
+                    onOpenUrdfImport={() => {
+                      setCatalogDefaultFolderId(null);
+                      setCatalogInitialTab("designs");
+                      setCatalogInitialDesignsSubMode("urdf_bind");
+                      setCatalogOpen(true);
+                    }}
+                    onOpenHalComponents={() => {
+                      setCatalogDefaultFolderId(null);
+                      setCatalogInitialTab("components");
+                      setCatalogInitialDesignsSubMode("platforms");
+                      setCatalogOpen(true);
+                    }}
+                  />
                 ) : (
                   <div
                     style={{
@@ -2962,6 +2976,7 @@ export function MachineConfigurationStudio({
       <ComponentCatalogModal
         open={catalogOpen}
         initialTab={catalogInitialTab}
+        initialDesignsSubMode={catalogInitialDesignsSubMode}
         existingComponentIds={components.map((c) => c.id)}
         folders={folders}
         defaultFolderId={catalogDefaultFolderId}

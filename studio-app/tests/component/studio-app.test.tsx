@@ -3,9 +3,11 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
+import { seedDemoWorkspaceInStorage } from "../helpers/seedDemoWorkspace.ts";
 
 beforeEach(() => {
   window.localStorage.clear();
+  seedDemoWorkspaceInStorage();
 });
 
 afterEach(() => {
@@ -35,17 +37,17 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
     expect(screen.getByText("HIYELX Kouros S5 · Bench #01")).toBeInTheDocument();
     expect(screen.getByText("HIYELX Laocoon B8 · Dual-Arm #01")).toBeInTheDocument();
-    expect(screen.getByText("HIYELX Nike R2 · AMR #01")).toBeInTheDocument();
-    expect(screen.getByText("HIYELX Apollo G2 · Gimbal #01")).toBeInTheDocument();
+    expect(screen.getByText("HIYELX Lagari R2 · AMR #01")).toBeInTheDocument();
+    expect(screen.getByText("HIYELX Hera M6 · Mobile Arm #01")).toBeInTheDocument();
 
-    // Filter to Active machines only (Standby Apollo G2 hidden), then Mobile robots only (Nike R2)
+    // Filter to Active machines only (Standby Hera M6 hidden), then Mobile robots only (Lagari R2)
     fireEvent.click(screen.getByRole("button", { name: /^Active \(4\)/ }));
     expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
-    expect(screen.queryByText("HIYELX Apollo G2 · Gimbal #01")).not.toBeInTheDocument();
+    expect(screen.queryByText("HIYELX Hera M6 · Mobile Arm #01")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^All \(5\)/ }));
     fireEvent.click(screen.getByRole("button", { name: "Mobile" }));
-    expect(screen.getByText("HIYELX Nike R2 · AMR #01")).toBeInTheDocument();
+    expect(screen.getByText("HIYELX Lagari R2 · AMR #01")).toBeInTheDocument();
     expect(screen.queryByText("HIYELX Discobolus A6 · Cell #01")).not.toBeInTheDocument();
 
     // Back to All Types, Duplicate, Rename & Delete via crisp card ⋯ action menu
@@ -57,14 +59,14 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("HIYELX Discobolus A6 Copy")).toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Actions for HIYELX Apollo G2 · Gimbal #01" }),
+      screen.getByRole("button", { name: "Actions for HIYELX Hera M6 · Mobile Arm #01" }),
     );
     fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
-    fireEvent.change(screen.getByLabelText("Rename HIYELX Apollo G2 · Gimbal #01"), {
-      target: { value: "HIYELX Apollo G2 · Optical Rig #02" },
+    fireEvent.change(screen.getByLabelText("Rename HIYELX Hera M6 · Mobile Arm #01"), {
+      target: { value: "HIYELX Hera M6 · Warehouse Cell #02" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Confirm machine rename" }));
-    expect(screen.getByText("HIYELX Apollo G2 · Optical Rig #02")).toBeInTheDocument();
+    expect(screen.getByText("HIYELX Hera M6 · Warehouse Cell #02")).toBeInTheDocument();
 
     // Delete duplicated machine via ⋯ menu
     fireEvent.click(

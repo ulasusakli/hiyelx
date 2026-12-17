@@ -240,7 +240,7 @@ interface JointRigNode {
 interface BuiltRobotRig {
   readonly signature: string;
   readonly baseLink: string;
-  readonly archetype: "arm" | "bimanual" | "amr_diff" | "gimbal";
+  readonly archetype: "arm" | "bimanual" | "amr_diff" | "mobile_manipulator" | "gimbal";
   readonly root: THREE.Group;
   readonly baseMeshHost: THREE.Group;
   readonly baseMountHost: THREE.Group;
@@ -267,8 +267,11 @@ interface RobotMaterialPalette {
   readonly statusLedGreen: THREE.MeshBasicMaterial;
 }
 
-function resolveRigArchetype(chain: KinematicChainSpec): "arm" | "bimanual" | "amr_diff" | "gimbal" {
+function resolveRigArchetype(
+  chain: KinematicChainSpec,
+): "arm" | "bimanual" | "amr_diff" | "mobile_manipulator" | "gimbal" {
   if (chain.archetype) return chain.archetype;
+  if (chain.mobileBase && chain.joints.length >= 4) return "mobile_manipulator";
   if (chain.mobileBase) return "amr_diff";
   const firstY = Math.abs(chain.joints[0]?.originXyz[1] ?? 0);
   if (firstY >= 0.08 || chain.baseLink === "torso_link") return "bimanual";
@@ -296,105 +299,135 @@ function buildDiffDriveRoverRig(
   const jointNodes: JointRigNode[] = [];
 
   const mb = chain.mobileBase;
-  const wheelR = mb?.wheelRadiusM ?? 0.055;
-  const trackW = mb?.trackWidthM ?? 0.29;
-  const bodyL = mb?.chassisLengthM ?? 0.34;
-  const bodyW = mb?.chassisWidthM ?? 0.24;
-  const bodyH = 0.08;
-  const groundZ = 0.032;
+  const wheelR = mb?.wheelRadiusM ?? 0.085;
+  const trackW = mb?.trackWidthM ?? 0.412;
+  const bodyL = mb?.chassisLengthM ?? 0.48;
+  const bodyW = mb?.chassisWidthM ?? 0.34;
+  const bodyH = 0.135;
+  const groundZ = 0.04;
+  const wheelW = Math.max(0.036, wheelR * 0.62);
 
-  // Lower dark-graphite bumper chassis
+  // Lower anodized armor chassis & battery bay
   const lowerDeck = new THREE.Mesh(
-    new RoundedBoxGeometry(bodyL, bodyW, bodyH * 0.55, 4, 0.012),
+    new RoundedBoxGeometry(bodyL, bodyW, bodyH * 0.62, 4, 0.014),
     mats.darkGraphite,
   );
-  lowerDeck.position.set(0, 0, groundZ + bodyH * 0.28);
+  lowerDeck.position.set(0, 0, groundZ + bodyH * 0.34);
   lowerDeck.castShadow = true;
   lowerDeck.receiveShadow = true;
   root.add(lowerDeck);
 
-  // Sculpted HIYELX ceramic-white top aerodynamic shell
+  // Sculpted HIYELX anodized titanium-white upper utility deck
   const upperDeck = new THREE.Mesh(
-    new RoundedBoxGeometry(bodyL * 0.94, bodyW * 0.94, bodyH * 0.58, 4, 0.014),
+    new RoundedBoxGeometry(bodyL * 0.92, bodyW * 0.92, bodyH * 0.32, 4, 0.01),
     mats.ceramicShell,
   );
-  upperDeck.position.set(0, 0, groundZ + bodyH * 0.72);
+  upperDeck.position.set(0, 0, groundZ + bodyH * 0.84);
   upperDeck.castShadow = true;
   upperDeck.receiveShadow = true;
   root.add(upperDeck);
   shellMeshes.push(upperDeck);
 
-  // Forward direction cobalt chevron accent bar (+X nose)
+  // Top machined payload mounting rails (left + right)
+  for (const ry of [-bodyW * 0.34, bodyW * 0.34] as const) {
+    const rail = new THREE.Mesh(
+      new RoundedBoxGeometry(bodyL * 0.72, 0.018, 0.01, 2, 0.002),
+      mats.brushedTitanium,
+    );
+    rail.position.set(-0.02, ry, groundZ + bodyH + 0.006);
+    root.add(rail);
+  }
+
+  // Bilateral emerald status LED strips along armor flanks
+  for (const sy of [-bodyW * 0.502, bodyW * 0.502] as const) {
+    const ledStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(bodyL * 0.28, 0.004, 0.008),
+      mats.statusLedGreen,
+    );
+    ledStrip.position.set(bodyL * 0.14, sy, groundZ + bodyH * 0.44);
+    root.add(ledStrip);
+  }
+
+  // Forward direction cyan-cobalt chevron accent bar (+X nose)
   const noseBar = new THREE.Mesh(
-    new RoundedBoxGeometry(0.016, bodyW * 0.62, 0.012, 2, 0.003),
+    new RoundedBoxGeometry(0.018, bodyW * 0.64, 0.014, 2, 0.003),
     mats.accentCobalt,
   );
-  noseBar.position.set(bodyL * 0.48, 0, groundZ + bodyH * 0.74);
+  noseBar.position.set(bodyL * 0.48, 0, groundZ + bodyH * 0.54);
   root.add(noseBar);
   accentMeshes.push(noseBar);
 
   // Rear omni caster wheel touching z = 0
   const casterYoke = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.016, 0.016, 0.022, 16),
+    new THREE.CylinderGeometry(0.022, 0.022, 0.028, 18),
     mats.brushedTitanium,
   );
   casterYoke.rotation.x = Math.PI / 2;
-  casterYoke.position.set(-bodyL * 0.36, 0, 0.03);
+  casterYoke.position.set(-bodyL * 0.37, 0, 0.044);
   root.add(casterYoke);
 
   const casterBall = new THREE.Mesh(
-    new THREE.SphereGeometry(0.022, 18, 14),
+    new THREE.SphereGeometry(0.036, 20, 16),
     mats.rubberPad,
   );
-  casterBall.position.set(-bodyL * 0.36, 0, 0.022);
+  casterBall.position.set(-bodyL * 0.37, 0, 0.036);
   casterBall.castShadow = true;
   root.add(casterBall);
 
-  // Top 360° LiDAR turret with cobalt beacon ring
+  // Elevated 360° LiDAR mast + scanning turret (HIYELX Lagari R2)
   const lidarZ = groundZ + bodyH;
+  const lidarStalk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.028, 0.036, 0.044, 24),
+    mats.brushedTitanium,
+  );
+  lidarStalk.rotation.x = Math.PI / 2;
+  lidarStalk.position.set(0.06, 0, lidarZ + 0.022);
+  lidarStalk.castShadow = true;
+  root.add(lidarStalk);
+
   const lidarBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.044, 0.026, 28),
+    new THREE.CylinderGeometry(0.042, 0.044, 0.028, 28),
     mats.darkGraphite,
   );
   lidarBase.rotation.x = Math.PI / 2;
-  lidarBase.position.set(0.03, 0, lidarZ + 0.013);
+  lidarBase.position.set(0.06, 0, lidarZ + 0.056);
   lidarBase.castShadow = true;
   root.add(lidarBase);
 
   const lidarRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.041, 0.0038, 12, 32),
+    new THREE.TorusGeometry(0.043, 0.004, 12, 32),
     mats.accentCobalt,
   );
-  lidarRing.position.set(0.03, 0, lidarZ + 0.026);
+  lidarRing.position.set(0.06, 0, lidarZ + 0.07);
   root.add(lidarRing);
   accentMeshes.push(lidarRing);
 
   const lidarCap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.036, 0.038, 0.016, 24),
+    new THREE.CylinderGeometry(0.038, 0.04, 0.016, 24),
     mats.ceramicShell,
   );
   lidarCap.rotation.x = Math.PI / 2;
-  lidarCap.position.set(0.03, 0, lidarZ + 0.036);
+  lidarCap.position.set(0.06, 0, lidarZ + 0.08);
   lidarCap.castShadow = true;
   root.add(lidarCap);
   shellMeshes.push(lidarCap);
 
   // Front RGB-D stereo vision bar (+X)
   const frontCam = new THREE.Mesh(
-    new RoundedBoxGeometry(0.028, 0.088, 0.026, 3, 0.004),
+    new RoundedBoxGeometry(0.032, 0.112, 0.03, 3, 0.005),
     mats.darkGraphite,
   );
-  frontCam.position.set(bodyL * 0.44, 0, lidarZ + 0.014);
+  frontCam.position.set(bodyL * 0.45, 0, lidarZ - 0.008);
   frontCam.castShadow = true;
   root.add(frontCam);
 
-  for (const ly of [-0.022, 0.022] as const) {
+  for (const ly of [-0.03, 0.03] as const) {
     const lens = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.007, 0.007, 0.006, 16),
+      new THREE.CylinderGeometry(0.008, 0.008, 0.006, 16),
       mats.cameraGlass,
     );
     lens.rotation.z = Math.PI / 2;
-    lens.position.set(bodyL * 0.44 + 0.014, ly, lidarZ + 0.014);
+    lens.position.set(bodyL * 0.45 + 0.016, ly, lidarZ - 0.008);
     root.add(lens);
   }
 
@@ -404,7 +437,7 @@ function buildDiffDriveRoverRig(
     const ySign = spec.name.toLowerCase().includes("right") ? -1 : 1;
     const mountGroup = new THREE.Group();
     mountGroup.name = `mount_${spec.name}`;
-    const wx = spec.originXyz[0] || 0.02;
+    const wx = spec.originXyz[0] || 0.04;
     const wy = Math.abs(spec.originXyz[1]) > 0.04 ? spec.originXyz[1] : ySign * (trackW * 0.5);
     const wz = Math.abs(spec.originXyz[2]) > 0.01 ? spec.originXyz[2] : wheelR;
     mountGroup.position.set(wx, wy, wz);
@@ -412,19 +445,19 @@ function buildDiffDriveRoverRig(
 
     // Axle hub shaft connecting chassis cleanly to wheel center
     const axle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.011, 0.011, 0.036, 16),
+      new THREE.CylinderGeometry(0.014, 0.014, 0.046, 18),
       mats.brushedTitanium,
     );
-    axle.position.set(0, -ySign * 0.018, 0);
+    axle.position.set(0, -ySign * 0.022, 0);
     mountGroup.add(axle);
 
     const spinGroup = new THREE.Group();
     spinGroup.name = `spin_${spec.name}`;
     mountGroup.add(spinGroup);
 
-    // Rubber tire drum (Three.js CylinderGeometry aligns along Y, which IS the rover wheel axis!)
+    // Heavy-duty vulcanized rubber tire drum
     const tire = new THREE.Mesh(
-      new THREE.CylinderGeometry(wheelR, wheelR, 0.036, 32),
+      new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 36),
       mats.rubberPad,
     );
     tire.castShadow = true;
@@ -433,14 +466,14 @@ function buildDiffDriveRoverRig(
 
     // Machined titanium wheel rim
     const rim = new THREE.Mesh(
-      new THREE.CylinderGeometry(wheelR * 0.62, wheelR * 0.62, 0.039, 24),
+      new THREE.CylinderGeometry(wheelR * 0.62, wheelR * 0.62, wheelW + 0.004, 24),
       mats.brushedTitanium,
     );
     spinGroup.add(rim);
 
-    // Rotating cobalt spoke bar so wheel rotation is unmistakable in 3D!
+    // Rotating cyan-cobalt spoke bar so wheel rotation is unmistakable in 3D!
     const spoke = new THREE.Mesh(
-      new THREE.BoxGeometry(wheelR * 1.12, 0.042, 0.008),
+      new THREE.BoxGeometry(wheelR * 1.12, wheelW + 0.007, 0.01),
       mats.accentCobalt,
     );
     spinGroup.add(spoke);
@@ -548,14 +581,160 @@ function buildIndustrialRobotRig(
   const upY = new THREE.Vector3(0, 1, 0);
   const isOpticalGimbal = archetype === "gimbal";
   const isBimanual = archetype === "bimanual";
+  const isMobileManipulator = archetype === "mobile_manipulator";
   const skipBase = Boolean(options?.skipBase);
 
-  // 1. Machined Base Pedestal or Bimanual Torso Column bolted to floor (z = 0)
+  // 1. Machined Base Pedestal, Mobile Manipulator AMR Chassis, or Bimanual Torso Column bolted to floor (z = 0)
   const firstOrigin = chain.joints[0]?.originXyz ?? ([0, 0, 0.12] as const);
   const pedestalH = Math.max(0.04, firstOrigin[2]);
   const baseScale = isOpticalGimbal ? 0.72 : 1.0;
 
-  if (!skipBase && isBimanual) {
+  if (!skipBase && isMobileManipulator) {
+    // HIYELX Hera M6 — Industrial AMR Base Chassis + 360° Safety LiDAR + Manipulator Pedestal
+    const mb = chain.mobileBase;
+    const bodyL = mb?.chassisLengthM ?? 0.58;
+    const bodyW = mb?.chassisWidthM ?? 0.42;
+    const wheelR = mb?.wheelRadiusM ?? 0.095;
+    const trackW = mb?.trackWidthM ?? 0.49;
+    const wheelW = 0.056;
+    const armX = firstOrigin[0];
+    const armY = firstOrigin[1];
+    const deckTopZ = 0.19;
+
+    // Lower armored chassis hull (bottom clearance 0.04m -> top 0.16m)
+    const armorHull = new THREE.Mesh(
+      new RoundedBoxGeometry(bodyL, bodyW, 0.12, 4, 0.016),
+      mats.darkGraphite,
+    );
+    armorHull.position.set(0, 0, 0.10);
+    armorHull.castShadow = true;
+    armorHull.receiveShadow = true;
+    root.add(armorHull);
+
+    // Top anodized utility plate
+    const deckPlate = new THREE.Mesh(
+      new RoundedBoxGeometry(bodyL * 0.94, bodyW * 0.92, 0.032, 4, 0.01),
+      mats.ceramicShell,
+    );
+    deckPlate.position.set(0, 0, deckTopZ - 0.016);
+    deckPlate.castShadow = true;
+    deckPlate.receiveShadow = true;
+    root.add(deckPlate);
+    shellMeshes.push(deckPlate);
+
+    // Emerald side status light bars + front cobalt nose strip
+    for (const sy of [-bodyW * 0.502, bodyW * 0.502] as const) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(bodyL * 0.34, 0.005, 0.01),
+        mats.statusLedGreen,
+      );
+      strip.position.set(0.04, sy, 0.115);
+      root.add(strip);
+    }
+    const noseStrip = new THREE.Mesh(
+      new RoundedBoxGeometry(0.018, bodyW * 0.62, 0.014, 2, 0.003),
+      mats.accentCobalt,
+    );
+    noseStrip.position.set(bodyL * 0.485, 0, 0.115);
+    root.add(noseStrip);
+    accentMeshes.push(noseStrip);
+
+    // Dual heavy-duty traction wheels at y = ±trackW/2, z = wheelR
+    for (const ySign of [-1, 1] as const) {
+      const wGroup = new THREE.Group();
+      wGroup.position.set(0.04, ySign * (trackW * 0.5), wheelR);
+      root.add(wGroup);
+
+      const axle = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.016, 0.016, 0.056, 18),
+        mats.brushedTitanium,
+      );
+      axle.position.set(0, -ySign * 0.028, 0);
+      wGroup.add(axle);
+
+      const tire = new THREE.Mesh(
+        new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 36),
+        mats.rubberPad,
+      );
+      tire.castShadow = true;
+      tire.receiveShadow = true;
+      wGroup.add(tire);
+
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry(wheelR * 0.6, wheelR * 0.6, wheelW + 0.005, 24),
+        mats.brushedTitanium,
+      );
+      wGroup.add(rim);
+
+      const spoke = new THREE.Mesh(
+        new THREE.BoxGeometry(wheelR * 1.1, wheelW + 0.008, 0.011),
+        mats.accentCobalt,
+      );
+      wGroup.add(spoke);
+      accentMeshes.push(spoke);
+    }
+
+    // Rear stabilizer caster touching z = 0
+    const caster = new THREE.Mesh(new THREE.SphereGeometry(0.038, 18, 14), mats.rubberPad);
+    caster.position.set(-bodyL * 0.38, 0, 0.038);
+    caster.castShadow = true;
+    root.add(caster);
+
+    // Front 360° Safety LiDAR turret (x = 0.24, z = 0.22)
+    const lidarBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.038, 0.042, 0.034, 24),
+      mats.darkGraphite,
+    );
+    lidarBase.rotation.x = Math.PI / 2;
+    lidarBase.position.set(0.24, 0, deckTopZ + 0.017);
+    lidarBase.castShadow = true;
+    root.add(lidarBase);
+
+    const lidarRing = new THREE.Mesh(
+      new THREE.TorusGeometry(0.039, 0.0038, 12, 32),
+      mats.accentCobalt,
+    );
+    lidarRing.position.set(0.24, 0, deckTopZ + 0.034);
+    root.add(lidarRing);
+    accentMeshes.push(lidarRing);
+
+    // Front navigation RGB-D stereo pod
+    const navCam = new THREE.Mesh(
+      new RoundedBoxGeometry(0.026, 0.104, 0.028, 3, 0.004),
+      mats.darkGraphite,
+    );
+    navCam.position.set(bodyL * 0.49, 0, 0.145);
+    root.add(navCam);
+    for (const ly of [-0.026, 0.026] as const) {
+      const lens = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.007, 0.007, 0.006, 16),
+        mats.cameraGlass,
+      );
+      lens.rotation.z = Math.PI / 2;
+      lens.position.set(bodyL * 0.49 + 0.014, ly, 0.145);
+      root.add(lens);
+    }
+
+    // CNC-machined circular arm pedestal bridging deckTopZ (0.19) seamlessly to arm_joint_1 (0.27)
+    const riserH = Math.max(0.04, firstOrigin[2] - deckTopZ);
+    const armPedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.072, 0.084, riserH, 32),
+      mats.darkGraphite,
+    );
+    armPedestal.rotation.x = Math.PI / 2;
+    armPedestal.position.set(armX, armY, deckTopZ + riserH * 0.5);
+    armPedestal.castShadow = true;
+    armPedestal.receiveShadow = true;
+    root.add(armPedestal);
+
+    const pedestalHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.073, 0.0038, 14, 36),
+      mats.accentCobalt,
+    );
+    pedestalHalo.position.set(armX, armY, firstOrigin[2] - 0.008);
+    root.add(pedestalHalo);
+    accentMeshes.push(pedestalHalo);
+  } else if (!skipBase && isBimanual) {
     // HIYELX Laocoon B8 — Sculpted Torso Pedestal & Stereo Head Visor
     // Exact 0 mm flush mount with shoulder_yaw origins at (0.02, ±0.12, 0.37)
     const footPlate = new THREE.Mesh(
@@ -1180,8 +1359,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#ecf1f7");
-    scene.fog = new THREE.Fog("#ecf1f7", 3.8, 10.5);
+    // Precision Dark 3D Engineering Stage (obsidian-graphite studio backdrop)
+    scene.background = new THREE.Color("#0b0f17");
+    scene.fog = new THREE.Fog("#0b0f17", 4.4, 12.0);
 
     // Offline Procedural HDR Studio IBL (RoomEnvironment) — makes metallic & ceramic PBR pop!
     let envRenderTarget: THREE.WebGLRenderTarget | null = null;
@@ -1190,7 +1370,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       const roomEnv = new RoomEnvironment();
       envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
       scene.environment = envRenderTarget.texture;
-      scene.environmentIntensity = 0.72;
+      scene.environmentIntensity = 0.85;
       roomEnv.dispose();
       pmrem.dispose();
     } catch {
@@ -1211,11 +1391,11 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     controls.minDistance = 0.32;
     controls.maxDistance = 4.2;
 
-    // 3-Point Architectural Robotics Studio Lighting
-    const hemi = new THREE.HemisphereLight("#ffffff", "#cbd5e1", 0.95);
+    // 3-Point Dark Studio + Rim Robotics Lighting
+    const hemi = new THREE.HemisphereLight("#dbeafe", "#111827", 0.72);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight("#fffaf4", 1.75);
+    const keyLight = new THREE.DirectionalLight("#fffaf2", 2.1);
     keyLight.position.set(1.75, 3.1, 2.1);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(2048, 2048);
@@ -1230,26 +1410,30 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     keyLight.shadow.normalBias = 0.012;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight("#dbeafe", 0.65);
+    const fillLight = new THREE.DirectionalLight("#93c5fd", 0.85);
     fillLight.position.set(-2.1, 1.55, -1.65);
     scene.add(fillLight);
 
-    // Matte Architectural Workcell Floor + Dual-Scale Precision Grid
+    const rimLight = new THREE.DirectionalLight("#38bdf8", 0.95);
+    rimLight.position.set(-1.6, 2.2, -2.4);
+    scene.add(rimLight);
+
+    // Matte Anodized Dark Engineering Floor + Dual-Scale Precision Grid
     const floorMat = new THREE.MeshStandardMaterial({
-      color: "#f4f7fb",
-      roughness: 0.9,
-      metalness: 0.02,
+      color: "#0f141e",
+      roughness: 0.78,
+      metalness: 0.16,
     });
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const gridFine = new THREE.GridHelper(3.6, 36, "#cbd5e1", "#e2e8f0");
+    const gridFine = new THREE.GridHelper(3.6, 36, "#1f293b", "#151c29");
     gridFine.position.y = 0.0006;
     scene.add(gridFine);
 
-    const gridMajor = new THREE.GridHelper(3.6, 6, "#94a3b8", "#cbd5e1");
+    const gridMajor = new THREE.GridHelper(3.6, 6, "#3b4c69", "#243044");
     gridMajor.position.y = 0.0011;
     scene.add(gridMajor);
 
@@ -1257,9 +1441,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const floorReachRing = new THREE.Mesh(
       new THREE.RingGeometry(0.985, 1.0, 64),
       new THREE.MeshBasicMaterial({
-        color: "#2563eb",
+        color: "#38bdf8",
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.34,
         side: THREE.DoubleSide,
       }),
     );
@@ -1278,58 +1462,58 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     worldAxes.position.z = 0.002;
     worldZUpRoot.add(worldAxes);
 
-    // HIYELX Robotics Signature PBR Material Palette
+    // HIYELX Robotics Industrial PBR Material Palette (tuned for Dark 3D Stage contrast)
     const robotMats: RobotMaterialPalette = {
       ceramicShell: new THREE.MeshPhysicalMaterial({
-        color: "#f4f6f9",
-        roughness: 0.22,
-        metalness: 0.14,
-        clearcoat: 0.55,
+        color: "#e9edf2",
+        roughness: 0.24,
+        metalness: 0.18,
+        clearcoat: 0.48,
         clearcoatRoughness: 0.16,
       }),
       ceramicAlert: new THREE.MeshPhysicalMaterial({
-        color: "#fda4af",
+        color: "#fb7185",
         roughness: 0.28,
         metalness: 0.18,
         clearcoat: 0.35,
       }),
       darkGraphite: new THREE.MeshPhysicalMaterial({
-        color: "#1e293b",
-        roughness: 0.34,
-        metalness: 0.72,
-        clearcoat: 0.2,
+        color: "#1b2230",
+        roughness: 0.30,
+        metalness: 0.76,
+        clearcoat: 0.24,
       }),
       brushedTitanium: new THREE.MeshStandardMaterial({
         color: "#cbd5e1",
-        roughness: 0.24,
-        metalness: 0.86,
+        roughness: 0.20,
+        metalness: 0.90,
       }),
       accentCobalt: new THREE.MeshStandardMaterial({
-        color: "#2563eb",
-        emissive: "#1d4ed8",
-        emissiveIntensity: 0.32,
-        roughness: 0.22,
-        metalness: 0.42,
+        color: "#38bdf8",
+        emissive: "#0284c7",
+        emissiveIntensity: 0.45,
+        roughness: 0.20,
+        metalness: 0.46,
       }),
       accentAlert: new THREE.MeshStandardMaterial({
-        color: "#e11d48",
-        emissive: "#be123c",
-        emissiveIntensity: 0.52,
-        roughness: 0.24,
+        color: "#f43f5e",
+        emissive: "#e11d48",
+        emissiveIntensity: 0.58,
+        roughness: 0.22,
         metalness: 0.38,
       }),
       rubberPad: new THREE.MeshStandardMaterial({
-        color: "#0f172a",
-        roughness: 0.92,
-        metalness: 0.02,
+        color: "#111620",
+        roughness: 0.94,
+        metalness: 0.04,
       }),
       cameraGlass: new THREE.MeshPhysicalMaterial({
-        color: "#0ea5e9",
-        roughness: 0.06,
-        metalness: 0.15,
+        color: "#38bdf8",
+        roughness: 0.05,
+        metalness: 0.18,
         clearcoat: 1.0,
       }),
-      statusLedGreen: new THREE.MeshBasicMaterial({ color: "#10b981" }),
+      statusLedGreen: new THREE.MeshBasicMaterial({ color: "#34d399" }),
     };
 
     const robotMountHost = new THREE.Group();
@@ -1429,9 +1613,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const domeMesh = new THREE.Mesh(
       new THREE.SphereGeometry(1, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.5),
       new THREE.MeshBasicMaterial({
-        color: "#2563eb",
+        color: "#38bdf8",
         transparent: true,
-        opacity: 0.05,
+        opacity: 0.08,
         wireframe: true,
       }),
     );
@@ -2952,7 +3136,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       <div
         role="img"
         aria-label={props.ariaLabel}
-        className="flex h-full min-h-[360px] w-full flex-1 items-center justify-center bg-[#ecf1f7] font-mono text-xs text-slate-500"
+        data-stage-theme="dark-industrial"
+        className="flex h-full min-h-[360px] w-full flex-1 items-center justify-center bg-[#0b0f17] font-mono text-xs text-slate-300"
       >
         HIYELX Robotics 3D Stage · {arch} · {props.chain.joints.length}-DOF ·{" "}
         {(props.conveyors ?? []).length} conveyor(s) · {(props.workpieces ?? []).length} part(s)
@@ -2971,7 +3156,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       ref={containerRef}
       role="img"
       aria-label={props.ariaLabel}
-      className="h-full min-h-[360px] w-full flex-1 cursor-grab active:cursor-grabbing"
+      data-stage-theme="dark-industrial"
+      className="h-full min-h-[360px] w-full flex-1 cursor-grab bg-[#0b0f17] active:cursor-grabbing"
     />
   );
 }

@@ -8,9 +8,11 @@ import {
 } from "@hiyelx/workspace-engine";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
+import { seedDemoWorkspaceInStorage } from "../helpers/seedDemoWorkspace.ts";
 
 beforeEach(() => {
   window.localStorage.clear();
+  seedDemoWorkspaceInStorage();
 });
 
 afterEach(() => {
@@ -25,52 +27,57 @@ afterEach(() => {
 });
 
 describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations (Teams), Bespoke Machines & 3-Mode Machine Configuration Studio", () => {
-  it("operates the simplified 2-tab Profile & Preferences drawer (HIYELX Pulse/Forge branding, zero dead cloud API keys or debug preview buttons)", () => {
+  it("cleanly separates Account Settings (Profile · Authentication · Preferences) from Workspace Settings and supports Sign Out to auth.hiyelx.com", () => {
     render(<StudioApp />);
 
-    // Local mode opens with a neutral user-editable account (no hardcoded founder identity)
+    // Local mode opens with a neutral user-editable account
     expect(screen.getByText("Local Engineer")).toBeInTheDocument();
 
+    // Header Avatar opens crisp Account and Workspace Menu
     fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
-    const dialog = screen.getByRole("dialog", { name: "HIYELX User Profile and Preferences" });
-    expect(dialog).toBeInTheDocument();
+    const accountMenu = screen.getByRole("menu", { name: "Account and Workspace Menu" });
+    expect(within(accountMenu).getByRole("menuitem", { name: "Account Settings" })).toBeInTheDocument();
+    expect(within(accountMenu).getByRole("menuitem", { name: "Workspace Settings" })).toBeInTheDocument();
+    expect(within(accountMenu).getByRole("menuitem", { name: "Sign Out" })).toBeInTheDocument();
 
-    // 2 clean tabs only: Profile & Preferences
-    const tabs = within(dialog).getByRole("tablist", { name: "Profile settings sections" });
-    expect(within(tabs).getByRole("tab", { name: "Profile" })).toHaveAttribute("aria-selected", "true");
-    expect(within(tabs).getByRole("tab", { name: "Preferences" })).toBeInTheDocument();
+    // Open full-page Account Settings (cleanly separated from Workspace Settings)
+    fireEvent.click(within(accountMenu).getByRole("menuitem", { name: "Account Settings" }));
+    const accountView = screen.getByLabelText("HIYELX Account Settings");
+    expect(accountView).toBeInTheDocument();
 
-    // Dead v2.0 cloud API keys & debug preview buttons are gone
-    expect(within(dialog).queryByText(/Scoped API Keys/i)).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /Generate Key/i })).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /Preview auth\.hiyelx\.com/i })).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole("button", { name: /Preview First-Run Onboarding/i })).not.toBeInTheDocument();
+    const tabs = within(accountView).getByRole("tablist", { name: "Account settings sections" });
+    expect(within(tabs).getByRole("tab", { name: /Profile/ })).toHaveAttribute("aria-selected", "true");
+    expect(within(tabs).getByRole("tab", { name: /Authentication/ })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: /Preferences/ })).toBeInTheDocument();
 
-    // Every local user can customize their own Name & Email locally
-    fireEvent.change(within(dialog).getByLabelText("Full Name"), { target: { value: "Deniz Kaya" } });
-    fireEvent.change(within(dialog).getByLabelText("Email"), { target: { value: "deniz@lab.local" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Save Profile" }));
-    expect(within(dialog).getByRole("status")).toHaveTextContent("Profile saved locally");
+    // Customize personal identity
+    fireEvent.change(within(accountView).getByLabelText("Full Name"), { target: { value: "Deniz Kaya" } });
+    fireEvent.change(within(accountView).getByLabelText("Email"), { target: { value: "deniz@lab.local" } });
+    fireEvent.click(within(accountView).getByRole("button", { name: "Save Profile" }));
+    expect(within(accountView).getByRole("status")).toHaveTextContent("Profile saved");
     expect(screen.getAllByText("Deniz Kaya").length).toBeGreaterThanOrEqual(1);
 
-    // Switch to Preferences tab -> HIYELX Pulse (50 Hz) & HIYELX Forge (500 Hz), no raw MuJoCo/PyBullet labels
-    fireEvent.click(within(tabs).getByRole("tab", { name: "Preferences" }));
-    const engineGroup = within(dialog).getByRole("radiogroup", { name: "Default simulation engine" });
+    // Preferences tab -> HIYELX Pulse (50 Hz) & HIYELX Forge (500 Hz)
+    fireEvent.click(within(tabs).getByRole("tab", { name: /Preferences/ }));
+    const engineGroup = within(accountView).getByRole("radiogroup", { name: "Default simulation engine" });
     expect(engineGroup).toHaveTextContent("HIYELX Pulse");
-    expect(engineGroup).toHaveTextContent("50 Hz");
     expect(engineGroup).toHaveTextContent("HIYELX Forge");
-    expect(engineGroup).toHaveTextContent("500 Hz");
-    expect(dialog).not.toHaveTextContent("PyBullet");
-    expect(dialog).not.toHaveTextContent("MuJoCo Rigid-Body");
+    expect(accountView).not.toHaveTextContent("PyBullet");
 
     const forgeRadio = within(engineGroup).getByRole("radio", { name: /HIYELX Forge/i });
     fireEvent.click(forgeRadio);
     expect(forgeRadio).toHaveAttribute("aria-checked", "true");
 
-    const motionSelect = within(dialog).getByLabelText("Default motion profile") as HTMLSelectElement;
+    const motionSelect = within(accountView).getByLabelText("Default motion profile") as HTMLSelectElement;
     fireEvent.change(motionSelect, { target: { value: "s_curve" } });
     expect(motionSelect.value).toBe("s_curve");
-    expect(within(dialog).getByRole("status")).toHaveTextContent("Saved");
+    expect(within(accountView).getByRole("status")).toHaveTextContent("Saved");
+
+    // Authentication tab shows auth.hiyelx.com boundary and Sign Out transitions to Auth Gate
+    fireEvent.click(within(tabs).getByRole("tab", { name: /Authentication/ }));
+    expect(accountView).toHaveTextContent("auth.hiyelx.com");
+    fireEvent.click(within(accountView).getByRole("button", { name: "Sign Out" }));
+    expect(screen.getByLabelText("HIYELX Authentication Gate")).toBeInTheDocument();
   });
 
   it("supports Google Sign-In and Email Account Registration when cloud session is unauthenticated", () => {
@@ -115,7 +122,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     // Exactly 3 real working tabs; no Payments & Billing or Members & Invites tabs
     const tablist = within(settings).getByRole("tablist", { name: "Workspace settings sections" });
     expect(within(tablist).getByRole("tab", { name: /General/ })).toBeInTheDocument();
-    expect(within(tablist).getByRole("tab", { name: /Teams \/ Locations/ })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: /Teams/ })).toBeInTheDocument();
     expect(within(tablist).getByRole("tab", { name: /Workspaces/ })).toBeInTheDocument();
     expect(within(tablist).queryByRole("tab", { name: /Payments & Billing/ })).not.toBeInTheDocument();
     expect(within(tablist).queryByRole("tab", { name: /Members & Invites/ })).not.toBeInTheDocument();
@@ -174,9 +181,9 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       }),
     ).toBeInTheDocument();
 
-    // 1. Manage Teams / Locations inside Workspace Settings
+    // 1. Manage Teams inside Workspace Settings
     fireEvent.click(screen.getByRole("button", { name: /Workspace Settings/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /Teams \/ Locations/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Teams/ }));
     expect(screen.queryByLabelText("Parent location")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Location name"), {
       target: { value: "Welding Team B" },
@@ -204,15 +211,15 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       }),
     );
     expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
-    expect(screen.queryByText("HIYELX Nike R2 · AMR #01")).not.toBeInTheDocument();
+    expect(screen.queryByText("HIYELX Lagari R2 · AMR #01")).not.toBeInTheDocument();
 
-    // 5. Open clean 3-field New Machine modal (Workspace + Location + Machine Name ONLY)
+    // 5. Open hardware-grade Provision New Machine modal (Workspace + Team + Machine Name + Compute Target + Engine)
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
     expect(screen.getByRole("dialog", { name: "Create New Machine" })).toBeInTheDocument();
     expect(screen.getByLabelText("Workspace (Organization)")).toBeInTheDocument();
     expect(screen.getByLabelText("Location (Team)")).toBeInTheDocument();
     expect(screen.getByLabelText("Machine Name")).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Physics engine/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Target compute host" })).toBeInTheDocument();
     expect(screen.queryByLabelText(/Rollout tag/i)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Machine Name"), {
@@ -322,7 +329,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
     fireEvent.click(screen.getByRole("button", { name: "Remote Part" }));
     const targetMachineSelect = screen.getByLabelText("Target Machine") as HTMLSelectElement;
-    expect(targetMachineSelect.textContent).toContain("HIYELX Nike R2 · AMR #01");
+    expect(targetMachineSelect.textContent).toContain("HIYELX Lagari R2 · AMR #01");
     fireEvent.click(screen.getByRole("button", { name: "Link Remote Part" }));
     expect(screen.getByRole("button", { name: "Detach Remote Part" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Detach Remote Part" }));
@@ -575,12 +582,12 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getAllByText(/community\/hiyelx\/discobolus-a6@1\.0\.0/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole("heading", { level: 3, name: "HIYELX Discobolus A6" })).toBeInTheDocument();
 
-    // Toggle favorite on HIYELX Apollo G2 optical gimbal and verify Favorites filter works
+    // Toggle favorite on HIYELX Hera M6 mobile manipulator and verify Favorites filter works
     fireEvent.click(
-      screen.getByRole("button", { name: "Toggle favorite template tpl-hiyelx-apollo-g2" }),
+      screen.getByRole("button", { name: "Toggle favorite template tpl-hiyelx-hera-m6" }),
     );
     fireEvent.click(screen.getByRole("button", { name: /★ Favorites \(/ }));
-    expect(screen.getAllByText(/HIYELX Apollo G2/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/HIYELX Hera M6/).length).toBeGreaterThanOrEqual(1);
 
     // Apply verified @hiyelx Discobolus A6 template from Community to machine
     fireEvent.click(screen.getByRole("button", { name: /Community \(/ }));

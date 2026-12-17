@@ -6,6 +6,7 @@ export type StudioViewId =
   | "fragments"
   | "deploy"
   | "workspace-settings"
+  | "account-settings"
   | "configurator"
   | "builder"
   | "kinematics"

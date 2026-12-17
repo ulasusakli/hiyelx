@@ -227,35 +227,37 @@ describe("v1.21 Machine & RobotDesign Single-Source Coherence", () => {
   });
 
   it("resolves legacy design_ref aliases and ranks compatible URDF mount ports & joint slots", () => {
-    const legacyApolloConfig: RobotConfig = {
+    const legacyRoverConfig: RobotConfig = {
       ...makeBlankConfig(),
       robot: {
-        id: "legacy-gimbal",
-        name: "Legacy Gimbal",
+        id: "legacy-rover",
+        name: "Legacy Rover",
         version: "1.0.0",
-        design_ref: "community/hiyelx/pan-tilt-gimbal@1.0.0",
+        design_ref: "community/hiyelx/nike-r2@1.0.0",
       },
       components: [
         {
-          id: "pan_yaw",
+          id: "left_wheel_joint",
           category: "actuator",
-          model: "sim.servo",
+          model: "sim.bldc",
           depends_on: [],
-          bind_to: { joint: "pan_yaw" },
+          bind_to: { joint: "left_wheel_joint" },
           settings: {},
         },
       ],
     };
 
-    const apollo = resolveRobotDesignForConfig(legacyApolloConfig, []);
-    expect(apollo?.ref).toBe("community/hiyelx/apollo-g2@1.0.0");
+    const lagari = resolveRobotDesignForConfig(legacyRoverConfig, []);
+    expect(lagari?.ref).toBe("community/hiyelx/lagari-r2@1.0.0");
 
-    const visionMounts = getCompatibleMountsForCategory(apollo, "vision");
-    expect(visionMounts.some((m) => m.name === "camera_mount")).toBe(true);
+    const visionMounts = getCompatibleMountsForCategory(lagari, "vision");
+    expect(visionMounts.some((m) => m.name === "front_camera_mount")).toBe(true);
 
-    const slots = getJointBindingSlots(apollo, legacyApolloConfig);
-    expect(slots.find((s) => s.jointName === "pan_yaw")?.boundComponentId).toBe("pan_yaw");
-    expect(slots.find((s) => s.jointName === "tilt_pitch")?.boundComponentId).toBeNull();
+    const slots = getJointBindingSlots(lagari, legacyRoverConfig);
+    expect(slots.find((s) => s.jointName === "left_wheel_joint")?.boundComponentId).toBe(
+      "left_wheel_joint",
+    );
+    expect(slots.find((s) => s.jointName === "right_wheel_joint")?.boundComponentId).toBeNull();
 
     const discobolus = CURATED_ROBOT_DESIGNS.find(
       (d) => d.ref === "community/hiyelx/discobolus-a6@1.0.0",

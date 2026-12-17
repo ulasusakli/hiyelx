@@ -64,6 +64,7 @@ export interface GeneratedRoutineResult {
 
 export function resolveChainArchetype(chain: KinematicChainSpec): RobotArchetype {
   if (chain.archetype) return chain.archetype;
+  if (chain.mobileBase && chain.joints.length >= 4) return "mobile_manipulator";
   if (chain.mobileBase) return "amr_diff";
   const firstY = Math.abs(chain.joints[0]?.originXyz[1] ?? 0);
   if (firstY >= 0.08 || chain.baseLink === "torso_link") return "bimanual";
@@ -74,6 +75,22 @@ export function resolveChainArchetype(chain: KinematicChainSpec): RobotArchetype
 export function getRecommendedRoutinesForArchetype(
   archetype: RobotArchetype,
 ): readonly ArchetypeRoutineOption[] {
+  if (archetype === "mobile_manipulator") {
+    return [
+      {
+        id: "pick_place",
+        label: "Mobile Pick & Place",
+        description: "Deck-mounted 6-DOF arm picks target workpiece and places it in the drop zone",
+        archetype: "mobile_manipulator",
+      },
+      {
+        id: "multi_sort",
+        label: "Station Multi-Sort",
+        description: "Multi-object mobile cell sorting across active workspace zones",
+        archetype: "mobile_manipulator",
+      },
+    ];
+  }
   if (archetype === "bimanual") {
     return [
       {

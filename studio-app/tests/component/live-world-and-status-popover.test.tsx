@@ -10,6 +10,7 @@ import { validateRobotConfigYaml } from "@hiyelx/config-engine";
 import { getPresetKinematicChain } from "@hiyelx/kinematics-engine";
 import { createMachineRecord } from "@hiyelx/workspace-engine";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
+import { seedDemoWorkspaceInStorage } from "../helpers/seedDemoWorkspace.ts";
 import { KinematicsLabView } from "../../features/kinematics/KinematicsLabView.tsx";
 import { MachineStatusPopover } from "../../features/shell/MachineStatusPopover.tsx";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
@@ -331,6 +332,7 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
   });
 
   it("exposes the machine status popover inside StudioApp header and jumps cleanly to top-level Connect tab", () => {
+    seedDemoWorkspaceInStorage();
     render(<StudioApp />);
 
     fireEvent.click(screen.getByRole("button", { name: "HIYELX Discobolus A6 · Cell #01" }));

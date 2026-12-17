@@ -843,16 +843,16 @@ export const HIYELX_ENVIRONMENT_TEMPLATES: readonly EnvironmentTemplateSpec[] = 
   {
     id: "env-tpl-industrial-sort",
     name: "Industrial Pick & Sort Cell",
-    recommendedArchetypes: ["arm"],
+    recommendedArchetypes: ["arm", "mobile_manipulator"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,
-    publishedAt: "2026-12-08",
+    publishedAt: "2026-12-17",
     version: "2.0.0",
     summary:
       "Color-tagged Blue Cube, Red Cylinder, and Yellow Cube with Green & Purple Place Zones, infeed conveyor, and rectangular safety barrier.",
     readme:
-      "Verified @hiyelx workcell designed for Discobolus A6, Kouros S5, and HIYELX Cortex multi-step pick-and-place commands.",
+      "Verified @hiyelx workcell designed for Discobolus A6, Kouros S5, Hera M6, and HIYELX Cortex multi-step pick-and-place commands.",
     buildScene: (reachM = 0.56) => createIndustrialSortScene(reachM),
   },
   {
@@ -882,7 +882,7 @@ export const HIYELX_ENVIRONMENT_TEMPLATES: readonly EnvironmentTemplateSpec[] = 
     summary:
       "Conveyor-free 2.6 m × 2.6 m navigation arena with prism walls, cylindrical column, Station A/B/Dock waypoints, and Red Keep-Out Zone.",
     readme:
-      "Verified @hiyelx mobile navigation floor tailored for HIYELX Nike R2 2D Hybrid A* waypoint patrols and keep-out avoidance.",
+      "Verified @hiyelx mobile navigation floor tailored for HIYELX Lagari R2 2D Hybrid A* waypoint patrols and keep-out avoidance.",
     buildScene: () => createAmrNavigationArenaScene(),
   },
   {
@@ -897,13 +897,13 @@ export const HIYELX_ENVIRONMENT_TEMPLATES: readonly EnvironmentTemplateSpec[] = 
     summary:
       "Elevated color-coded optical beacons and sector inspection zones calibrated for forward +X pan-tilt visual tracking.",
     readme:
-      "Verified @hiyelx optical test range tailored for HIYELX Apollo G2 visual lock-on and sector sweep routines.",
+      "Verified @hiyelx optical test range tailored for optical gimbal visual lock-on and sector sweep routines.",
     buildScene: () => createOpticalRangeScene(),
   },
   {
     id: "env-tpl-clean-bench",
     name: "Clean Lab Floor",
-    recommendedArchetypes: ["arm", "bimanual", "amr_diff", "gimbal"],
+    recommendedArchetypes: ["arm", "bimanual", "amr_diff", "mobile_manipulator", "gimbal"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,

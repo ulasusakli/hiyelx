@@ -1767,7 +1767,7 @@ function SimulationStageWorkspace({
   return (
     <section
       aria-label="Live 3D Simulation and Verification Stage"
-      className="relative flex min-h-[600px] flex-1 flex-col overflow-hidden bg-[#eef3f9] text-xs text-slate-900 select-none"
+      className="relative flex min-h-[600px] flex-1 flex-col overflow-hidden bg-[#0b0f17] text-xs text-slate-900 select-none"
     >
       {/* 100% FULL-SCREEN REAL PBR WEBGL THREE.JS ROBOTICS STAGE */}
       <div className="relative flex flex-1 overflow-hidden">

@@ -11,10 +11,9 @@ import {
   planWithHiyelxCortex,
   pointToObstacleDistanceM,
   resolveChainArchetype,
-  solveGimbalAimAngles,
   type WorkspaceObstacle,
 } from "@hiyelx/kinematics-engine";
-import { createDefaultProjectLibrary } from "../../features/projects/projectLibrary.ts";
+import { createDemoProjectLibrary } from "../../features/projects/projectLibrary.ts";
 import {
   evaluateDynamicWorld,
   findEnvironmentTemplate,
@@ -23,7 +22,7 @@ import {
 } from "../../features/simulation/sceneTypes.ts";
 
 function loadProjectChain(projectId: string) {
-  const proj = createDefaultProjectLibrary().find((p) => p.id === projectId);
+  const proj = createDemoProjectLibrary().find((p) => p.id === projectId);
   if (!proj) throw new Error(`Missing project ${projectId}`);
   const parsed = validateRobotConfigYaml(proj.robotYaml);
   if (!parsed.ok) throw new Error(`Invalid YAML for ${projectId}`);
@@ -146,8 +145,8 @@ describe("HIYELX Cortex (Local-First VLA Planner), Archetype Routines & Multi-Sh
     expect(missingRes.missingEntities[0]?.colorName).toBe("orange");
   });
 
-  it("plans obstacle-free 2D Hybrid A* paths and Cortex navigation for HIYELX Nike R2 AMR", () => {
-    const { chain, groups } = loadProjectChain("hiyelx-nike-r2");
+  it("plans obstacle-free 2D Hybrid A* paths and Cortex navigation for HIYELX Lagari R2 AMR", () => {
+    const { chain, groups } = loadProjectChain("hiyelx-lagari-r2");
     expect(resolveChainArchetype(chain)).toBe("amr_diff");
     expect(getRecommendedRoutinesForArchetype("amr_diff").map((r) => r.id)).toContain(
       "amr_waypoint_patrol",
@@ -193,15 +192,16 @@ describe("HIYELX Cortex (Local-First VLA Planner), Archetype Routines & Multi-Sh
     }
   });
 
-  it("plans exact forward +X optical target lock for HIYELX Apollo G2 Pan-Tilt Gimbal", () => {
-    const { chain, groups } = loadProjectChain("hiyelx-apollo-g2");
-    expect(resolveChainArchetype(chain)).toBe("gimbal");
+  it("plans mobile manipulation routines and Cortex tasks for HIYELX Hera M6 Mobile Manipulator", () => {
+    const { chain, groups } = loadProjectChain("hiyelx-hera-m6");
+    expect(resolveChainArchetype(chain)).toBe("mobile_manipulator");
+    expect(chain.mobileBase).not.toBeNull();
+    expect(chain.joints).toHaveLength(6);
+    expect(getRecommendedRoutinesForArchetype("mobile_manipulator").map((r) => r.id)).toContain(
+      "pick_place",
+    );
 
-    const aim = solveGimbalAimAngles(chain, [0.55, 0.25, 0.35]);
-    expect(aim["pan_yaw"]).toBeGreaterThan(0.2);
-    expect(aim["tilt_pitch"]).toBeLessThan(0.0); // Looking upward tilts optical boresight -Y in right-handed Z-up!
-
-    const scene = findEnvironmentTemplate("env-tpl-optical-range")!.buildScene(0.42);
+    const scene = findEnvironmentTemplate("env-tpl-industrial-sort")!.buildScene(0.65);
     const evalNow = evaluateDynamicWorld(0, scene);
     const workpieces = evalNow.workpieces.map((w) => ({
       id: w.spec.id,
@@ -212,7 +212,8 @@ describe("HIYELX Cortex (Local-First VLA Planner), Archetype Routines & Multi-Sh
       color: w.spec.color,
       colorName: w.spec.colorName,
     }));
-    const routine = generateSmartRoutine("gimbal_track_targets", {
+    const cortexRes = planWithHiyelxCortex({
+      prompt: "Pick the blue cube and place it in the green zone",
       chain,
       robotGroups: groups,
       workpieces,
@@ -220,8 +221,8 @@ describe("HIYELX Cortex (Local-First VLA Planner), Archetype Routines & Multi-Sh
       obstacles: toWorkspaceObstacles(scene),
       dropZone: scene.dropZone,
     });
-    expect(routine.ok).toBe(true);
-    expect(routine.steps.length).toBeGreaterThanOrEqual(3);
+    expect(cortexRes.ok).toBe(true);
+    expect(cortexRes.steps.length).toBeGreaterThanOrEqual(4);
   });
 
   it("plans synchronized dual-arm bimanual routines with companionJoints for HIYELX Laocoon B8", () => {

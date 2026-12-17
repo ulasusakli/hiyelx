@@ -150,8 +150,8 @@ async def test_studio_host_library_seed_fork_publish_and_scaffold_config(tmp_pat
             "community/hiyelx/discobolus-a6@1.0.0",
             "community/hiyelx/kouros-s5@1.0.0",
             "community/hiyelx/laocoon-b8@1.0.0",
-            "community/hiyelx/nike-r2@1.0.0",
-            "community/hiyelx/apollo-g2@1.0.0",
+            "community/hiyelx/lagari-r2@1.0.0",
+            "community/hiyelx/hera-m6@1.0.0",
         } <= seeded_refs
 
         # Legacy alias ref resolves seamlessly to canonical sculpture design

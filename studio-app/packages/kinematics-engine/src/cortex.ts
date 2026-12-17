@@ -347,6 +347,18 @@ export function getCortexSamplePrompts(archetype: RobotArchetype): readonly {
       },
     ];
   }
+  if (archetype === "mobile_manipulator") {
+    return [
+      {
+        label: "TR · Mobil Hücre Taşıma",
+        prompt: "Mavi küpü al yeşil alana bırak, ardından kırmızı silindiri al mor alana bırak",
+      },
+      {
+        label: "EN · Mobile Cell Pick & Place",
+        prompt: "Pick the blue cube and place it in the green zone",
+      },
+    ];
+  }
   if (archetype === "amr_diff") {
     return [
       {
