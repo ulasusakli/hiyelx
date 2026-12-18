@@ -53,38 +53,44 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Modular simulated robotic arm resource. Place arm-1 at the world origin (0, 0, 0), then mount a gripper or wrist camera by setting that child component's frame parent to arm-1.",
+        "Modular multi-DOF articulated arm resource supporting HIYELX Discobolus A6 (6-DOF), Kouros S5 (5-DOF), and Hera M6 (6-DOF deck arm). Place at world origin (or mobile base deck) and mount grippers or wrist cameras via the Frame Tree.",
       hardwareNotes:
-        "Same application-level Motion API runs identically on simulated arms and real industrial/servo arms behind HAL.",
+        "Application code runs with 1:1 parity across HIYELX Pulse (50 Hz), HIYELX Forge (500 Hz MuJoCo), and physical robot drivers behind the HAL boundary.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    arm = machine.arm("arm-1")
+    await arm.move_joints([0, -25, 48, 0, 28, 0], label="ready")
+    print("Joint positions:", await arm.joint_positions())`,
       parameters: [
         {
           key: "arm-model",
           type: "string",
           defaultValue: '"discobolus-a6"',
-          description: 'Kinematic profile: "discobolus-a6" (6-DOF), "kouros-s5" (5-DOF), or "ur5e".',
+          description: 'Kinematic profile: "discobolus-a6" (6-DOF), "kouros-s5" (5-DOF), or "hera-m6".',
         },
         {
           key: "simulate-time",
           type: "boolean",
           defaultValue: "true",
-          description: "Simulate deterministic trajectory travel duration.",
+          description: "Simulate deterministic TOPP-RA trajectory travel duration.",
         },
         {
           key: "speed",
           type: "number",
           defaultValue: "1.5",
-          description: "Joint velocity multiplier (0.2 – 3.0).",
+          description: "Joint velocity multiplier (0.2 – 3.0×).",
         },
       ],
       examples: [
         {
-          title: "HIYELX Discobolus A6 (6-DOF Workcell Arm)",
-          description: "Standard 6-DOF industrial manipulator at world origin.",
+          title: "HIYELX Discobolus A6 (6-DOF Industrial Arm)",
+          description: "850 mm reach, 5 kg payload collaborative reference manipulator.",
           jsonConfig: { "arm-model": "discobolus-a6", "simulate-time": true, speed: 1.5 },
         },
         {
           title: "HIYELX Kouros S5 (5-DOF Benchtop Arm)",
-          description: "Compact 5-DOF desktop arm for rapid iteration.",
+          description: "Compact 460 mm reach desktop arm for rapid prototyping.",
           jsonConfig: { "arm-model": "kouros-s5", "simulate-time": true, speed: 1.5 },
         },
       ],
@@ -123,25 +129,34 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Standard articulated joint actuator for robotic arms, bimanual limbs, and pan-tilt gimbals. Supports per-machine zero_offset_rad, direction (+1/-1), and trim_rad calibration via robot.yaml.",
+        "Closed-loop articulated joint actuator powering HIYELX Discobolus A6, Kouros S5, Laocoon B8 dual arms, and Hera M6 deck manipulator. Supports per-joint zero_offset_rad, direction (+1/-1), and trim_rad calibration in robot.yaml.",
       hardwareNotes:
-        "Swap model to motor.dynamixel.xl430 (or any external Motor HAL driver) on physical benches without changing application code.",
+        "Swap model to motor.dynamixel.xl430 (or a vendor HAL motor driver) on physical hardware without changing Python application code.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    await machine.send_raw_command({
+        "action": "move_joints",
+        "units": "deg",
+        "values": {"joint_1": 30.0},
+    })
+    print("State:", await machine.state())`,
       parameters: [
-        { key: "min_angle_deg", type: "number", defaultValue: "-150", description: "Lower joint angle bound in degrees." },
-        { key: "max_angle_deg", type: "number", defaultValue: "150", description: "Upper joint angle bound in degrees." },
-        { key: "max_speed_deg_per_s", type: "number", defaultValue: "220", description: "Maximum angular speed in deg/s." },
-        { key: "max_torque_nm", type: "number", defaultValue: "3.5", description: "Peak torque limit in N·m." },
+        { key: "min_angle_deg", type: "number", defaultValue: "-150", description: "Lower software joint limit (deg)." },
+        { key: "max_angle_deg", type: "number", defaultValue: "150", description: "Upper software joint limit (deg)." },
+        { key: "max_speed_deg_per_s", type: "number", defaultValue: "220", description: "Maximum angular velocity (deg/s)." },
+        { key: "max_torque_nm", type: "number", defaultValue: "3.5", description: "Peak torque clamp before PolicyShield guard (N·m)." },
       ],
       examples: [
         {
-          title: "HIYELX Kouros S5 Desktop Joint",
-          description: "Compact servo bounds suitable for 5-DOF desktop manipulators.",
-          jsonConfig: { min_angle_deg: -120, max_angle_deg: 120, max_speed_deg_per_s: 200, max_torque_nm: 2.2 },
+          title: "HIYELX Discobolus A6 Shoulder",
+          description: "High-torque base/shoulder joint (45 N·m peak).",
+          jsonConfig: { min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 180, max_torque_nm: 45.0 },
         },
         {
-          title: "HIYELX Discobolus A6 Industrial Shoulder",
-          description: "Higher torque envelope for 6-DOF industrial reference arm.",
-          jsonConfig: { min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 180, max_torque_nm: 42.0 },
+          title: "HIYELX Kouros S5 / Laocoon B8 Joint",
+          description: "Responsive benchtop/bimanual servo envelope.",
+          jsonConfig: { min_angle_deg: -135, max_angle_deg: 135, max_speed_deg_per_s: 210, max_torque_nm: 14.0 },
         },
       ],
     },
@@ -178,18 +193,30 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Continuous-rotation brushless traction motor designed for wheeled AMR bases such as HIYELX Nike R2. Pairs cleanly with sim.encoder for closed-loop odometry.",
-      hardwareNotes: "Maps directly to CAN/FOC ESC drivers on physical mobile bases.",
+        "Continuous-rotation FOC brushless traction drive powering HIYELX Lagari R2 differential-drive AMRs and HIYELX Hera M6 mobile manipulator wheelbases. Pairs with sim.encoder for deterministic closed-loop odometry.",
+      hardwareNotes:
+        "Maps 1:1 to CAN/FOC ESC drivers on physical mobile bases. Enforce safe_stop() deceleration through PolicyShield.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    base = machine.base("mobile-base")
+    await base.set_velocity(linear_mps=0.35, angular_rad_s=0.0, duration_s=1.0)
+    await base.stop()`,
       parameters: [
         { key: "max_rpm", type: "number", defaultValue: "140", description: "Maximum continuous wheel speed (RPM)." },
         { key: "max_torque_nm", type: "number", defaultValue: "3.5", description: "Continuous torque rating (N·m)." },
-        { key: "wheel_radius_m", type: "number", defaultValue: "0.055", description: "Wheel radius in meters for odometry." },
+        { key: "wheel_radius_m", type: "number", defaultValue: "0.055", description: "Tire radius in meters for linear odometry." },
       ],
       examples: [
         {
-          title: "HIYELX Nike R2 Traction Wheel",
-          description: "Standard left/right wheel motor for differential-drive AMR.",
+          title: "HIYELX Lagari R2 Traction Wheel",
+          description: "Compact differential-drive AMR wheel (55 mm radius, 140 RPM).",
           jsonConfig: { max_rpm: 140, max_torque_nm: 3.5, wheel_radius_m: 0.055 },
+        },
+        {
+          title: "HIYELX Hera M6 Heavy Mobile Base Wheel",
+          description: "High-torque traction wheel for mobile manipulator chassis (85 mm radius).",
+          jsonConfig: { max_rpm: 120, max_torque_nm: 12.0, wheel_radius_m: 0.085 },
         },
       ],
     },
@@ -227,19 +254,32 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "End-of-arm parallel gripper supporting open/close motion steps, multi-object manipulation, and realistic grasp contact inside HIYELX Forge. Mount onto an arm by setting Frame parent to arm-1 (e.g. z = 196 mm).",
-      hardwareNotes: "Attach to an arm via Frame parent (e.g. parent: arm-1, z: 196 mm) or URDF tool0 mount.",
+        "ISO-9409 parallel jaw end-effector supporting open/grab commands, deterministic payload attachment, and 500 Hz MuJoCo condim=4 friction grasps on Discobolus A6, Kouros S5, Laocoon B8, and Hera M6.",
+      hardwareNotes:
+        "Mount onto an arm flange via Frame parent (e.g., parent: arm-1, z: 196 mm) or URDF tool0 mount.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    gripper = machine.gripper("gripper-1")
+    await gripper.open()
+    await gripper.close()
+    await gripper.set_aperture(0.04)`,
       parameters: [
-        { key: "grab_delay_ms", type: "number", defaultValue: "250", description: "Simulated actuation settle delay in milliseconds." },
-        { key: "min_aperture_m", type: "number", defaultValue: "0.0", description: "Closed jaw spacing in meters." },
-        { key: "max_aperture_m", type: "number", defaultValue: "0.08", description: "Maximum jaw opening in meters." },
-        { key: "max_force_n", type: "number", defaultValue: "30.0", description: "Maximum gripping force in Newtons." },
+        { key: "grab_delay_ms", type: "number", defaultValue: "250", description: "Simulated actuation settle delay (ms)." },
+        { key: "min_aperture_m", type: "number", defaultValue: "0.0", description: "Closed jaw spacing (m)." },
+        { key: "max_aperture_m", type: "number", defaultValue: "0.08", description: "Maximum jaw opening stroke (m)." },
+        { key: "max_force_n", type: "number", defaultValue: "30.0", description: "Maximum gripping force cap (N)." },
       ],
       examples: [
         {
-          title: "HIYELX Kouros S5 Desktop Jaw",
-          description: "Lightweight jaw bounds for desktop manipulation.",
-          jsonConfig: { min_aperture_m: 0.0, max_aperture_m: 0.06, max_force_n: 15.0 },
+          title: "HIYELX Discobolus A6 / Hera M6 Industrial Jaw",
+          description: "85 mm stroke, 40 N gripping force for industrial pick-and-place.",
+          jsonConfig: { grab_delay_ms: 220, min_aperture_m: 0.0, max_aperture_m: 0.085, max_force_n: 40.0 },
+        },
+        {
+          title: "HIYELX Kouros S5 Benchtop Jaw",
+          description: "Lightweight 60 mm jaw bounds for desktop assembly.",
+          jsonConfig: { grab_delay_ms: 250, min_aperture_m: 0.0, max_aperture_m: 0.06, max_force_n: 18.0 },
         },
       ],
     },
@@ -277,20 +317,31 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Reference physical motor driver shipping inside HIYELX. Preserves full API parity with sim.servo and supports per-joint zero_offset_rad, direction, and trim_rad calibration.",
+        "Reference physical smart-servo driver shipping inside HIYELX (Protocol 2.0 TTL). Preserves exact API parity with sim.servo and supports per-joint zero_offset_rad, direction, and trim_rad calibration.",
       hardwareNotes:
-        "Requires U2D2 / USB-RS485 adapter on physical benches. Always verify voltage and free travel with hiyelx hardware preflight before energizing.",
+        "Requires U2D2 / USB-RS485 adapter on physical benches. Always verify bus voltage and free travel with `uv run hiyelx hardware preflight` before energizing.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect("robot.yaml") as machine:
+    print("Resources:", await machine.resources())
+    await machine.send_raw_command({"action": "move_joints", "values": {"joint_1": 15.0}})
+    await machine.safe_stop()`,
       parameters: [
-        { key: "port", type: "string", defaultValue: '"/dev/ttyUSB0"', description: "Serial device path." },
-        { key: "baud_rate", type: "number", defaultValue: "57600", description: "Protocol 2.0 baud rate." },
-        { key: "motor_id", type: "number", defaultValue: "1", description: "Servo bus ID (1–252)." },
-        { key: "timeout_s", type: "number", defaultValue: "0.25", description: "Per-packet serial timeout in seconds." },
+        { key: "port", type: "string", defaultValue: '"/dev/ttyUSB0"', description: "Serial port path (Linux /dev/ttyUSB0 or macOS /dev/cu.usbserial-*)." },
+        { key: "baud_rate", type: "number", defaultValue: "57600", description: "Protocol 2.0 serial baud rate (57600 or 1000000)." },
+        { key: "motor_id", type: "number", defaultValue: "1", description: "DYNAMIXEL bus ID (1–252)." },
+        { key: "timeout_s", type: "number", defaultValue: "0.25", description: "Per-packet serial timeout (s)." },
       ],
       examples: [
         {
-          title: "Bench Joint #1 (macOS / Linux USB)",
-          description: "Standard 57,600 baud bench setup.",
+          title: "Bench Joint #1 (Linux USB-TTL)",
+          description: "Standard 57,600 baud single-servo verification setup.",
           jsonConfig: { port: "/dev/ttyUSB0", baud_rate: 57600, motor_id: 1, timeout_s: 0.25 },
+        },
+        {
+          title: "High-Speed Multi-Joint Bus (1 Mbps)",
+          description: "Low-latency 1,000,000 baud chain for 5-DOF Kouros physical builds.",
+          jsonConfig: { port: "/dev/ttyUSB0", baud_rate: 1000000, motor_id: 1, timeout_s: 0.15 },
         },
       ],
     },
@@ -325,15 +376,27 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Inertial sensor used for Apollo G2 gimbal horizon stabilization, Nike R2 chassis tilt protection, and Discobolus A6 wrist vibration telemetry.",
-      hardwareNotes: "Bind via bind_to: { mount: imu_mount } in robot.yaml.",
+        "6-axis MEMS inertial unit streaming orientation quaternion, angular velocity, and linear acceleration for HIYELX Lagari R2 chassis tilt protection, Discobolus A6 wrist vibration monitoring, and Hera M6 mobile stabilization.",
+      hardwareNotes:
+        "Bind via Frame parent (e.g., parent: joint_6) or URDF bind_to: { mount: imu_mount } in robot.yaml.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    imu = machine.imu("wrist_imu")
+    reading = await imu.read()
+    print("Orientation / Accel:", reading)`,
       parameters: [
-        { key: "sample_rate_hz", type: "number", defaultValue: "100.0", description: "Telemetry output rate in Hz." },
+        { key: "sample_rate_hz", type: "number", defaultValue: "100.0", description: "Telemetry sampling rate (Hz)." },
       ],
       examples: [
         {
-          title: "Apollo G2 Stabilization IMU",
-          description: "200 Hz inertial stream mounted on the gimbal optical head.",
+          title: "Discobolus A6 / Hera M6 Wrist IMU",
+          description: "100 Hz inertial feedback mounted on the tool flange.",
+          jsonConfig: { sample_rate_hz: 100.0 },
+        },
+        {
+          title: "Lagari R2 Chassis Tilt Guard",
+          description: "200 Hz high-rate chassis stability stream for AMR navigation.",
           jsonConfig: { sample_rate_hz: 200.0 },
         },
       ],
@@ -371,18 +434,30 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Measures obstacle clearance in front of mobile bases like HIYELX Nike R2 or workcell perimeter guards.",
-      hardwareNotes: "Bind to lidar_mount or wrist mount frame.",
+        "Optical LiDAR / rangefinder scanner measuring real-time obstacle clearance for HIYELX Lagari R2 AMRs, Hera M6 mobile bases, and fixed workcell safety perimeters. Integrates with Automation Triggers for automatic safe_stop().",
+      hardwareNotes:
+        "Bind to lidar_mount or front_bumper frame. In HIYELX Forge, raycasts evaluate directly against Working Environment obstacles.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    state = await machine.state()
+    print("World objects:", [obj.id for obj in state.world_objects])
+    await machine.safe_stop(reason="perimeter check")`,
       parameters: [
         { key: "min_range_m", type: "number", defaultValue: "0.05", description: "Minimum measurable distance (m)." },
-        { key: "max_range_m", type: "number", defaultValue: "4.0", description: "Maximum measurable distance (m)." },
-        { key: "fov_deg", type: "number", defaultValue: "60.0", description: "Sensor field of view (degrees)." },
+        { key: "max_range_m", type: "number", defaultValue: "4.0", description: "Maximum detection range (m)." },
+        { key: "fov_deg", type: "number", defaultValue: "60.0", description: "Horizontal field of view (deg)." },
       ],
       examples: [
         {
-          title: "Nike R2 Forward LiDAR Guard",
-          description: "4 m forward obstacle detection for AMR navigation.",
+          title: "HIYELX Lagari R2 Forward LiDAR",
+          description: "4 m forward obstacle guard (90° FOV) for warehouse AMR navigation.",
           jsonConfig: { min_range_m: 0.05, max_range_m: 4.0, fov_deg: 90.0 },
+        },
+        {
+          title: "HIYELX Hera M6 Wide-Area Perimeter Scanner",
+          description: "6 m wide-field obstacle detection for mobile manipulator docking.",
+          jsonConfig: { min_range_m: 0.08, max_range_m: 6.0, fov_deg: 120.0 },
         },
       ],
     },
@@ -415,16 +490,28 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
       ticks_per_rev: 2048,
     },
     documentation: {
-      overview: "Tracks wheel or joint rotation for closed-loop velocity estimation and AMR odometry.",
-      hardwareNotes: "Attach as an upstream dependency of wheel drive motors.",
+      overview:
+        "Optical quadrature rotary encoder delivering deterministic tick counts and angular position for HIYELX Lagari R2 and Hera M6 wheel odometry, or auxiliary conveyor shafts.",
+      hardwareNotes:
+        "Link upstream of traction motors via Connections & Links so encoder ticks initialize before velocity control.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    pose = await machine.base("mobile-base").pose()
+    print(f"Odometry x={pose.x:.3f} m, y={pose.y:.3f} m, theta={pose.theta:.2f} rad")`,
       parameters: [
-        { key: "ticks_per_rev", type: "number", defaultValue: "2048", description: "Encoder counts per revolution." },
+        { key: "ticks_per_rev", type: "number", defaultValue: "2048", description: "Quadrature counts per full revolution (CPR)." },
       ],
       examples: [
         {
-          title: "Nike R2 Wheel Encoder",
-          description: "2048 CPR quadrature wheel feedback.",
+          title: "HIYELX Lagari R2 Wheel Encoder",
+          description: "2048 CPR quadrature wheel odometry sensor.",
           jsonConfig: { ticks_per_rev: 2048 },
+        },
+        {
+          title: "HIYELX Hera M6 High-Precision Shaft Encoder",
+          description: "4096 CPR high-resolution wheel odometry for precision docking.",
+          jsonConfig: { ticks_per_rev: 4096 },
         },
       ],
     },
@@ -461,18 +548,30 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
     },
     documentation: {
       overview:
-        "Provides deterministic camera frame metadata bound to wrist_camera_mount, head_camera_mount, front_camera_mount, or gimbal camera_mount.",
-      hardwareNotes: "Local deterministic stream in Studio dev; drop-in swap for USB/V4L2 HAL driver.",
+        "Vendor-neutral RGB-D perception stream bound to wrist, overhead, or chassis camera mounts across Discobolus A6, Kouros S5, Laocoon B8, Lagari R2, and Hera M6. Exports aligned RGB + Depth frames for vision QA and LeRobot v2.1 episodes.",
+      hardwareNotes:
+        "Runs deterministically in local Studio simulation; swap seamlessly to USB/V4L2 or depth-camera HAL drivers on Edge Hardware.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect(api_key_file="api-key.json") as machine:
+    cam = machine.camera("wrist_camera")
+    frame = await cam.capture()
+    print(f"Captured {frame.width}x{frame.height} RGB-D frame")`,
       parameters: [
-        { key: "width", type: "number", defaultValue: "640", description: "Frame width in pixels." },
-        { key: "height", type: "number", defaultValue: "480", description: "Frame height in pixels." },
-        { key: "fps", type: "number", defaultValue: "30", description: "Target frame rate (Hz)." },
+        { key: "width", type: "number", defaultValue: "640", description: "Frame width (px)." },
+        { key: "height", type: "number", defaultValue: "480", description: "Frame height (px)." },
+        { key: "fps", type: "number", defaultValue: "30", description: "Target stream capture rate (FPS)." },
       ],
       examples: [
         {
-          title: "Wrist Inspection Camera",
-          description: "640×480 @ 30 FPS mounted on wrist_camera_mount.",
-          jsonConfig: { width: 640, height: 480, fps: 30 },
+          title: "Discobolus A6 / Hera M6 HD Wrist Camera",
+          description: "1280×720 @ 30 FPS mounted on wrist_camera_mount.",
+          jsonConfig: { width: 1280, height: 720, fps: 30 },
+        },
+        {
+          title: "Laocoon B8 / Lagari R2 Fast Perception Stream",
+          description: "640×480 @ 60 FPS low-latency tracking feed.",
+          jsonConfig: { width: 640, height: 480, fps: 60 },
         },
       ],
     },
@@ -504,15 +603,22 @@ export const HIYELX_COMPONENT_PROFILES: readonly ComponentCatalogProfile[] = [
       max_velocity_rad_s: 6.0,
     },
     documentation: {
-      overview: "Minimal deterministic Motor HAL stub intended for headless unit tests and driver bring-up.",
-      hardwareNotes: "Developer diagnostic stub — use sim.servo or sim.bldc for physical-twin machines.",
+      overview:
+        "Minimal zero-dependency Motor HAL stub intended for headless pytest CI pipelines, lifecycle testing, and driver protocol prototyping.",
+      hardwareNotes:
+        "Developer diagnostic stub — use sim.servo (arm joints) or sim.bldc (traction wheels) for 3D physics-twin machines.",
+      pythonExample: `from hiyelx import Machine
+
+async with await Machine.connect("robot.yaml") as machine:
+    print(await machine.resources())
+    await machine.safe_stop()`,
       parameters: [
-        { key: "max_velocity_rad_s", type: "number", defaultValue: "6.0", description: "Velocity clamp in rad/s." },
+        { key: "max_velocity_rad_s", type: "number", defaultValue: "6.0", description: "Velocity clamp (rad/s)." },
       ],
       examples: [
         {
           title: "CI Smoke Test Motor",
-          description: "Basic mock actuator for runtime lifecycle tests.",
+          description: "Basic mock actuator for runtime lifecycle & safe_stop tests.",
           jsonConfig: { max_velocity_rad_s: 6.0 },
         },
       ],
@@ -658,7 +764,7 @@ export const HIYELX_ROBOT_TEMPLATES: readonly RobotTemplateSpec[] = [
       "Desktop Physical-AI arm bound 1:1 to community/hiyelx/kouros-s5@1.0.0. Zero-offset flush link geometry engineered for Guided Calibration, teleoperation HIL, and LeRobot v2.1 episode capture.",
     simDisplayName: "HIYELX Kouros S5 · 5-DOF Physical-AI Arm",
     dofCount: 5,
-    recommendedEnvTemplateId: "env-tpl-industrial-sort",
+    recommendedEnvTemplateId: "env-tpl-desktop-kitting",
     mechanicalSpecs: {
       platformClass: "5-DOF Desktop Physical-AI Arm",
       reachMm: 450,
@@ -951,7 +1057,7 @@ export const HIYELX_ROBOT_TEMPLATES: readonly RobotTemplateSpec[] = [
       "Mobile manipulator bound 1:1 to community/hiyelx/hera-m6@1.0.0. Unifies 2-wheel AMR mobility with a full 6-DOF industrial manipulator for multi-station pick-transport-place, mobile inspection, and Forge 500 Hz CI.",
     simDisplayName: "HIYELX Hera M6 · Mobile Manipulator",
     dofCount: 8,
-    recommendedEnvTemplateId: "env-tpl-industrial-sort",
+    recommendedEnvTemplateId: "env-tpl-mobile-tending",
     mechanicalSpecs: {
       platformClass: "Mobile Manipulator (AMR + 6-DOF Arm)",
       reachMm: 750,

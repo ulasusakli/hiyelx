@@ -7,8 +7,13 @@ import {
   Server,
   ShieldCheck,
 } from "lucide-react";
-import type { RobotConfig } from "@hiyelx/config-engine";
-import { slugifyName, type MachineFleetRecord, type MachinePart } from "@hiyelx/workspace-engine";
+import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
+import {
+  normalizeComputeTarget,
+  slugifyName,
+  type MachineFleetRecord,
+  type MachinePart,
+} from "@hiyelx/workspace-engine";
 import { formatSimulationHost, resolveHiyelxSimEngine } from "./simulationEngines.ts";
 
 export type ConnectionNodeSelection = "studio" | "cloud" | "main" | "add_part" | string;
@@ -19,6 +24,7 @@ interface ConnectionTopologyCanvasProps {
   readonly subParts: readonly MachinePart[];
   readonly remoteParts: readonly MachinePart[];
   readonly robotConfig: RobotConfig | null;
+  readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly connectedOrigin: string | null;
   readonly selectedNode: ConnectionNodeSelection;
   readonly onSelectNode: (node: ConnectionNodeSelection) => void;
@@ -51,6 +57,7 @@ export function ConnectionTopologyCanvas({
   subParts,
   remoteParts,
   robotConfig,
+  workspacePhysicsEngine,
   connectedOrigin,
   selectedNode,
   onSelectNode,
@@ -77,35 +84,62 @@ export function ConnectionTopologyCanvas({
   const cloudRightX = BRIDGE_X + BRIDGE_W;
   const cloudCenterY = cloudTop + Math.round(CLOUD_H / 2);
 
-  const backend = robotConfig?.backend ?? "sim";
-  const simEngine = resolveHiyelxSimEngine(robotConfig?.physics_engine);
-  const isHardware = backend === "hardware";
+  const computeTarget = normalizeComputeTarget(machine.computeTarget);
+  const isHardware = computeTarget === "edge-hardware" || (robotConfig?.backend ?? "sim") === "hardware";
+  const simEngine = resolveHiyelxSimEngine(workspacePhysicsEngine ?? robotConfig?.physics_engine);
   const mainDisplayHost = isHardware
-    ? mainPart.host
-    : formatSimulationHost(machine.slug);
+    ? mainPart.host || `${machine.slug}.local`
+    : connectedOrigin
+      ? connectedOrigin.replace(/^https?:\/\//, "")
+      : mainPart.host || "127.0.0.1";
+  const effectiveStatus: MachinePart["status"] = connectedOrigin
+    ? "online"
+    : mainPart.status;
+  const statusLabel =
+    effectiveStatus === "online"
+      ? "ONLINE"
+      : effectiveStatus === "offline"
+        ? "OFFLINE"
+        : "SIM READY";
+  const statusDotClass =
+    effectiveStatus === "online"
+      ? "bg-emerald-500"
+      : effectiveStatus === "offline"
+        ? "bg-rose-500"
+        : "bg-blue-500";
+  const statusPillClass =
+    effectiveStatus === "online"
+      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+      : effectiveStatus === "offline"
+        ? "border-rose-200 bg-rose-50 text-rose-700"
+        : "border-blue-200 bg-blue-50 text-blue-700";
 
   return (
     <div
       aria-label="Connection Topology Canvas"
-      className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-xs"
+      className="overflow-hidden rounded-2xl border border-[#e2e5e9] bg-white shadow-2xs"
     >
       {/* Subtle Engineering Canvas Header Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eceef1] bg-[#fafafa] px-5 py-2.5">
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2 w-2" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+            {effectiveStatus !== "offline" && (
+              <span
+                className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${statusDotClass}`}
+              />
+            )}
+            <span className={`relative inline-flex h-2 w-2 rounded-full ${statusDotClass}`} />
           </span>
-          <span className="font-mono text-[10.5px] font-semibold tracking-wider text-slate-600 uppercase">
-            Local-First Topology
+          <span className="font-mono text-[10.5px] font-semibold tracking-wider text-slate-700 uppercase">
+            {computeTarget === "edge-hardware" ? "Edge Hardware Host" : "Local Runtime Host"}
           </span>
           <span className="h-3 w-px bg-slate-200" aria-hidden="true" />
           <span className="font-mono text-[10.5px] text-slate-500">
             {connectedOrigin
               ? `Direct SSE · ${connectedOrigin}`
               : isHardware
-                ? `Direct LAN · ${mainPart.host}`
-                : `${simEngine.brandName} · ${simEngine.tagline}`}
+                ? `Direct LAN · ${mainDisplayHost}`
+                : `${mainDisplayHost} · ${simEngine.brandName}`}
           </span>
         </div>
 
@@ -208,9 +242,14 @@ export function ConnectionTopologyCanvas({
             <path
               d={`M ${studioRightX} ${localLinkY} C ${studioRightX + 34} ${localLinkY}, ${mainLeftX - 34} ${localLinkY}, ${mainLeftX - 5} ${localLinkY}`}
               fill="none"
-              stroke="#10b981"
+              stroke={effectiveStatus === "offline" ? "#f59e0b" : "#10b981"}
               strokeWidth="2.25"
-              markerEnd="url(#conn-arrow-emerald)"
+              strokeDasharray={effectiveStatus === "offline" ? "6 4" : undefined}
+              markerEnd={
+                effectiveStatus === "offline"
+                  ? "url(#conn-arrow-slate)"
+                  : "url(#conn-arrow-emerald)"
+              }
             />
 
             {/* Branching Curves: Main Part -> Each Sub-Part & Remote Part */}
@@ -388,11 +427,14 @@ export function ConnectionTopologyCanvas({
               />
 
               <div className="flex items-center justify-between gap-2">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-white shadow-2xs">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#111317] text-white shadow-2xs">
                   <Server className="h-4.5 w-4.5" aria-hidden="true" />
                 </div>
-                <span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-[9.5px] font-semibold text-blue-700 uppercase">
-                  Main Part
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase ${statusPillClass}`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} aria-hidden="true" />
+                  {statusLabel}
                 </span>
               </div>
 
@@ -416,17 +458,11 @@ export function ConnectionTopologyCanvas({
                       : "bg-slate-100 text-slate-700"
                   }`}
                 >
-                  {isHardware ? "Hardware" : "Simulation"}
+                  {isHardware ? "Edge Hardware" : "Local Runtime"}
                 </span>
-                {isHardware ? (
-                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-slate-600">
-                    {mainPart.tickRateHz} Hz
-                  </span>
-                ) : (
-                  <span className="rounded-md bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700 ring-1 ring-blue-200/70">
-                    {simEngine.brandName}
-                  </span>
-                )}
+                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-slate-600">
+                  {mainPart.tickRateHz} Hz
+                </span>
               </div>
             </button>
           </div>

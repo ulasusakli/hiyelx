@@ -9,7 +9,6 @@ import {
   Sliders,
   User,
 } from "lucide-react";
-import type { PhysicsEngine } from "@hiyelx/config-engine";
 import {
   computeInitials,
   type AuthSession,
@@ -18,26 +17,6 @@ import {
 } from "@hiyelx/workspace-engine";
 
 export type AccountSettingsTab = "profile" | "authentication" | "preferences";
-
-const ENGINE_OPTIONS: readonly {
-  readonly id: PhysicsEngine;
-  readonly name: string;
-  readonly spec: string;
-  readonly description: string;
-}[] = [
-  {
-    id: "kinematic",
-    name: "HIYELX Pulse",
-    spec: "50 HZ · KINEMATIC",
-    description: "Deterministic real-time kinematic twin for instant 3D motion planning and SDK control.",
-  },
-  {
-    id: "mujoco",
-    name: "HIYELX Forge",
-    spec: "500 HZ · RIGID-BODY",
-    description: "High-frequency dynamics engine with gravity, joint torque limits, and contact verification.",
-  },
-];
 
 const MOTION_PROFILE_OPTIONS: readonly {
   readonly id: "toppra" | "s_curve" | "smooth";
@@ -101,9 +80,6 @@ export function AccountSettingsView({
   }, [profile?.userId]);
 
   if (!profile) return null;
-
-  const selectedEngine: PhysicsEngine =
-    profile.preferences.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
 
   function handleSaveIdentity(event: React.FormEvent) {
     event.preventDefault();
@@ -469,53 +445,7 @@ export function AccountSettingsView({
               </div>
 
               <div className="space-y-5 rounded-xl border border-[#e2e5e9] bg-white p-6">
-                <div className="space-y-2.5">
-                  <h2 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111317]">
-                    <Cpu className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                    Default Simulation Engine
-                  </h2>
-                  <div
-                    role="radiogroup"
-                    aria-label="Default simulation engine"
-                    className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-                  >
-                    {ENGINE_OPTIONS.map((eng) => {
-                      const checked = selectedEngine === eng.id;
-                      return (
-                        <button
-                          key={eng.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={checked}
-                          onClick={() => handlePreferenceChange({ defaultPhysicsEngine: eng.id })}
-                          className={`rounded-lg border p-3.5 text-left transition ${
-                            checked
-                              ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
-                              : "border-[#e2e5e9] bg-white hover:border-slate-400"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[#111317]">{eng.name}</span>
-                            <span
-                              className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
-                                checked
-                                  ? "bg-[#111317] text-white"
-                                  : "bg-[#f4f5f6] text-slate-500"
-                              }`}
-                            >
-                              {eng.spec}
-                            </span>
-                          </div>
-                          <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
-                            {eng.description}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-2 border-t border-[#eceef1] pt-5">
+                <div className="space-y-2">
                   <label
                     htmlFor="account-motion-profile"
                     className="block text-xs font-semibold text-[#111317]"
@@ -548,6 +478,16 @@ export function AccountSettingsView({
                         (opt) => opt.id === profile.preferences.defaultMotionProfile,
                       )?.detail
                     }
+                  </p>
+                </div>
+
+                <div className="flex items-start gap-2.5 rounded-lg border border-[#eceef1] bg-[#fafafa] px-3.5 py-3">
+                  <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    <span className="font-semibold text-[#111317]">Simulation Engine</span>{" "}
+                    (HIYELX Pulse 50 Hz / HIYELX Forge 500 Hz) is standardized at the{" "}
+                    <span className="font-semibold text-[#111317]">Workspace Settings → General</span>{" "}
+                    level so all machines in a workspace share a single physics baseline.
                   </p>
                 </div>
               </div>

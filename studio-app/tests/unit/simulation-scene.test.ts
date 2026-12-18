@@ -134,16 +134,24 @@ describe("HIYELX 3D Simulation Dynamic World (Conveyors & Accelerated Workpieces
     expect(placedMulti.workpieces[0]!.worldPos[1]).toBeCloseTo(0.16, 4);
   });
 
-  it("provides 5 robot-matched @hiyelx Verified v2 Environment Templates, semantic zones, multi-shape obstacles, and fail-closed YAML round-trip", () => {
-    expect(HIYELX_ENVIRONMENT_TEMPLATES).toHaveLength(5);
+  it("provides 10 robot-matched @hiyelx Verified v2 Environment Templates across all 5 flagship robots with fail-closed YAML round-trip", () => {
+    expect(HIYELX_ENVIRONMENT_TEMPLATES).toHaveLength(10);
     const ids = new Set(HIYELX_ENVIRONMENT_TEMPLATES.map((t) => t.id));
     expect(ids.size).toBe(HIYELX_ENVIRONMENT_TEMPLATES.length);
     for (const tpl of HIYELX_ENVIRONMENT_TEMPLATES) {
       expect(tpl.visibility).toBe("community");
       expect(tpl.publisher).toBe("hiyelx");
       expect(tpl.verified).toBe(true);
+      expect(tpl.recommendedRobots?.length ?? 0).toBeGreaterThanOrEqual(1);
     }
-    expect(ENVIRONMENT_ASSISTED_RECIPES.length).toBeGreaterThanOrEqual(3);
+    for (const robot of ["Discobolus A6", "Kouros S5", "Laocoon B8", "Lagari R2", "Hera M6"]) {
+      const matching = HIYELX_ENVIRONMENT_TEMPLATES.filter((t) =>
+        t.recommendedRobots?.includes(robot),
+      );
+      expect(matching.length).toBeGreaterThanOrEqual(2);
+    }
+    expect(JSON.stringify(ENVIRONMENT_ASSISTED_RECIPES)).not.toMatch(/Nike R2|Apollo G2/);
+    expect(ENVIRONMENT_ASSISTED_RECIPES.length).toBeGreaterThanOrEqual(5);
 
     // Industrial Sort template (Discobolus A6 / Kouros S5) has colored workpieces + semantic zones + prism obstacle
     const sortTpl = findEnvironmentTemplate("env-tpl-industrial-sort");

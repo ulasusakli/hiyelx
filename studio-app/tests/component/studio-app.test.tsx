@@ -127,12 +127,15 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeDisabled();
   });
 
-  it("creates starter machines via New Machine -> Import YAML / Starter and navigates via Command Palette", () => {
+  it("creates a robot-bound machine via single-flow New Machine and navigates via Command Palette", () => {
     render(<StudioApp />);
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
     const dialog = screen.getByRole("dialog", { name: "Create New Machine" });
-    fireEvent.click(within(dialog).getByRole("tab", { name: "Import YAML / Starter" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "+ single-sim-motor" }));
+    fireEvent.change(within(dialog).getByLabelText("Machine Name"), {
+      target: { value: "Lagari Patrol 02" },
+    });
+    fireEvent.click(within(dialog).getByRole("radio", { name: /HIYELX Lagari R2/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Machine" }));
     expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
@@ -266,7 +269,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
   it("operates simplified Motion Studio: bound directly to active machine (no model dropdown), Step/Cortex/Scene tabs, 50 Hz trajectory, and compact Planner Settings & Export popover", () => {
     enterDiscobolusMachine();
 
-    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
     expect(screen.getByLabelText("Motion Program Tree")).toBeInTheDocument();
     expect(screen.getByLabelText("3D Robot Kinematic Preview")).toBeInTheDocument();
@@ -302,7 +305,8 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
   it("runs Live 3D Simulation Stage with authoritative Forge Physics panel, Read-Only lock, Fault Injection -> safe_stop(), and Diagnostics link", () => {
     enterDiscobolusMachine();
 
-    fireEvent.click(screen.getByRole("button", { name: "Simulate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Run" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Physics" })).toBeInTheDocument();
@@ -370,7 +374,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
 
   it("compiles Turkish multi-step instructions in HIYELX Cortex VLA tab and executes archetype-aware Smart Routines + Scene quick-edit", () => {
     enterDiscobolusMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
     // 1. Open HIYELX Cortex tab and compile a bilingual multi-step sorting prompt
     fireEvent.click(screen.getByRole("tab", { name: /Cortex/ }));
@@ -397,7 +401,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
 
   it("hands off a Cortex-compiled 50 Hz trajectory into Simulate Run tab with Forge verification, Cortex task instruction, quick Drop Test Box, and Builder deep-link", () => {
     enterDiscobolusMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
     // Compile via HIYELX Cortex so taskInstruction flows into Simulate & Synthetic Data
     fireEvent.click(screen.getByRole("tab", { name: /Cortex/ }));
@@ -430,15 +434,16 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: /Edit Cell in Builder/ }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
 
-    // Return to Simulate and navigate back to Motion Plan
-    fireEvent.click(screen.getByRole("button", { name: "Simulate" }));
+    // Return to Physics Twin Stage via Command Palette and navigate back to Operate
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
     fireEvent.click(screen.getByRole("button", { name: /Edit Motion Plan/ }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
   });
 
   it("operates Motion Phase 2: 6-DOF RPY orientation IK, Tool (TCP) frame + Approach step, Named Poses, Ghost toggle, and Risk/Speed trajectory colors", () => {
     enterDiscobolusMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Motion" }));
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
     // Viewport Ghost toggle & Trajectory color mode switcher
     const ghostBtn = screen.getByRole("button", { name: "Ghost" });

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BookmarkPlus,
   Calendar,
   CheckCircle2,
   Cpu,
   Folder,
   Globe2,
-  HardDrive,
   Layers,
   Link2,
   Lock,
@@ -18,6 +18,7 @@ import {
   Sparkles,
   Star,
   Tag,
+  Trash2,
   Upload,
   UserCheck,
   X,
@@ -63,9 +64,38 @@ export interface AddComponentModalPayload {
 export type CatalogModalTab = "components" | "designs" | "templates";
 type NormalizedTab = "components" | "designs";
 type DesignsSubMode = "platforms" | "urdf_bind";
-type SourceFilter = "all" | CatalogVisibility;
-type TemplateFilter = "all" | "favorites" | CatalogVisibility;
+type SourceFilter = "all" | "workspace" | "community";
+type TemplateFilter = "all" | "favorites" | "community";
 type CategoryFilter = "all" | ComponentCatalogProfile["category"];
+
+const WORKSPACE_COMPONENTS_STORAGE_PREFIX = "hiyelx.workspace-components.v1.";
+
+function loadWorkspaceComponents(workspaceId: string | undefined): ComponentCatalogProfile[] {
+  if (!workspaceId || typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(`${WORKSPACE_COMPONENTS_STORAGE_PREFIX}${workspaceId}`);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ComponentCatalogProfile[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveWorkspaceComponents(
+  workspaceId: string | undefined,
+  profiles: readonly ComponentCatalogProfile[],
+): void {
+  if (!workspaceId || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${WORKSPACE_COMPONENTS_STORAGE_PREFIX}${workspaceId}`,
+      JSON.stringify(profiles),
+    );
+  } catch {
+    // Ignore storage quota errors in restricted environments
+  }
+}
 
 function normalizeTab(tab: CatalogModalTab): NormalizedTab {
   return tab === "components" ? "components" : "designs";
@@ -199,9 +229,14 @@ export function ComponentCatalogModal({
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [templateFilter, setTemplateFilter] = useState<TemplateFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-  const [selectedModel, setSelectedModel] = useState<string>(
+  const [workspaceProfiles, setWorkspaceProfiles] = useState<ComponentCatalogProfile[]>(() =>
+    loadWorkspaceComponents(workspace?.id),
+  );
+  const [selectedProfileKey, setSelectedProfileKey] = useState<string>(
     HIYELX_COMPONENT_PROFILES[0]?.model ?? "sim.arm",
   );
+  const [savePresetOpen, setSavePresetOpen] = useState(false);
+  const [presetNameDraft, setPresetNameDraft] = useState("");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
     HIYELX_ROBOT_TEMPLATES[0]?.id ?? "tpl-hiyelx-discobolus-a6",
   );
@@ -213,21 +248,33 @@ export function ComponentCatalogModal({
   const [frameParent, setFrameParent] = useState<string>("world");
 
   useEffect(() => {
+    setWorkspaceProfiles(loadWorkspaceComponents(workspace?.id));
+  }, [workspace?.id, open]);
+
+  useEffect(() => {
     if (open) {
       setActiveTab(normalizeTab(initialTab));
       setDesignsSubMode(initialDesignsSubMode);
       setFrameParent("world");
+      setSavePresetOpen(false);
     }
   }, [initialDesignsSubMode, initialTab, open]);
 
   const favoriteSet = useMemo(() => new Set(favoriteTemplateIds), [favoriteTemplateIds]);
 
+  const getProfileKey = (profile: ComponentCatalogProfile) =>
+    profile.visibility === "workspace"
+      ? `ws::${profile.partNumber ?? profile.name}::${profile.model}`
+      : profile.model;
+
   const visibleComponentPool = useMemo(
-    () =>
-      HIYELX_COMPONENT_PROFILES.filter(
+    () => [
+      ...workspaceProfiles,
+      ...HIYELX_COMPONENT_PROFILES.filter(
         (profile) => showInternalStubs || !profile.internalStub,
       ),
-    [showInternalStubs],
+    ],
+    [showInternalStubs, workspaceProfiles],
   );
 
   const filteredTemplates = useMemo(() => {
@@ -287,11 +334,11 @@ export function ComponentCatalogModal({
 
   const activeProfile = useMemo(
     () =>
-      filteredProfiles.find((p) => p.model === selectedModel) ??
+      filteredProfiles.find((p) => getProfileKey(p) === selectedProfileKey) ??
       filteredProfiles[0] ??
       visibleComponentPool[0] ??
       HIYELX_COMPONENT_PROFILES[0]!,
-    [filteredProfiles, selectedModel, visibleComponentPool],
+    [filteredProfiles, selectedProfileKey, visibleComponentPool],
   );
 
   const compatibleMounts = useMemo(
@@ -400,19 +447,52 @@ export function ComponentCatalogModal({
     onClose();
   }
 
+  function handleSaveToWorkspaceRegistry() {
+    if (!parsedSettingsResult.ok) return;
+    const cleanName = presetNameDraft.trim() || `${activeProfile.name} (${workspace?.name ?? "Workspace"})`;
+    const partCode = `WS-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+    const saved: ComponentCatalogProfile = {
+      ...activeProfile,
+      name: cleanName,
+      partNumber: partCode,
+      visibility: "workspace",
+      publisher: workspace?.slug ?? "workspace",
+      verified: false,
+      publishedAt: new Date().toISOString().slice(0, 10),
+      defaultSettings: parsedSettingsResult.value,
+      summary: `Workspace-scoped preset for ${workspace?.name ?? "this workspace"} based on ${activeProfile.model}.`,
+    };
+    const next = [saved, ...workspaceProfiles];
+    setWorkspaceProfiles(next);
+    saveWorkspaceComponents(workspace?.id, next);
+    setSelectedProfileKey(getProfileKey(saved));
+    setSourceFilter("workspace");
+    setSavePresetOpen(false);
+    setPresetNameDraft("");
+    onStatusMessage?.(`Saved "${cleanName}" to ${workspace?.name ?? "Workspace"} Registry.`);
+  }
+
+  function handleDeleteWorkspaceProfile(profile: ComponentCatalogProfile) {
+    const keyToDelete = getProfileKey(profile);
+    const next = workspaceProfiles.filter((p) => getProfileKey(p) !== keyToDelete);
+    setWorkspaceProfiles(next);
+    saveWorkspaceComponents(workspace?.id, next);
+    if (selectedProfileKey === keyToDelete) {
+      setSelectedProfileKey(HIYELX_COMPONENT_PROFILES[0]?.model ?? "sim.arm");
+    }
+    onStatusMessage?.(`Removed "${profile.name}" from Workspace Registry.`);
+  }
+
   const tierCounts = {
     all: visibleComponentPool.length,
-    community: visibleComponentPool.filter((p) => p.visibility === "community").length,
     workspace: visibleComponentPool.filter((p) => p.visibility === "workspace").length,
-    local: visibleComponentPool.filter((p) => p.visibility === "local").length,
+    community: visibleComponentPool.filter((p) => p.visibility === "community").length,
   };
 
   const templateCounts = {
     all: HIYELX_ROBOT_TEMPLATES.length,
     favorites: HIYELX_ROBOT_TEMPLATES.filter((t) => favoriteSet.has(t.id)).length,
     community: HIYELX_ROBOT_TEMPLATES.filter((t) => t.visibility === "community").length,
-    workspace: HIYELX_ROBOT_TEMPLATES.filter((t) => t.visibility === "workspace").length,
-    local: HIYELX_ROBOT_TEMPLATES.filter((t) => t.visibility === "local").length,
   };
 
   const activeTier = visibilityBadge(
@@ -544,19 +624,14 @@ export function ComponentCatalogModal({
                   [
                     { id: "all" as const, label: `All (${tierCounts.all})`, icon: Layers },
                     {
-                      id: "community" as const,
-                      label: `Community (${tierCounts.community})`,
-                      icon: Globe2,
-                    },
-                    {
                       id: "workspace" as const,
                       label: `Workspace (${tierCounts.workspace})`,
                       icon: Lock,
                     },
                     {
-                      id: "local" as const,
-                      label: `Local (${tierCounts.local})`,
-                      icon: HardDrive,
+                      id: "community" as const,
+                      label: `Community (${tierCounts.community})`,
+                      icon: Globe2,
                     },
                   ] as const
                 ).map((pill) => {
@@ -620,65 +695,96 @@ export function ComponentCatalogModal({
               <div className="flex min-h-0 flex-col overflow-y-auto bg-[#f8fafd] p-4 md:col-span-5">
                 {filteredProfiles.length === 0 ? (
                   <div className="my-auto rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
-                    <p className="text-xs font-semibold text-slate-800">No matching components</p>
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Adjust your category filter or search query.
+                    <p className="text-xs font-semibold text-slate-800">
+                      {sourceFilter === "workspace"
+                        ? `No Workspace records in ${workspace?.name ?? "this workspace"} yet`
+                        : "No matching components"}
                     </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                      {sourceFilter === "workspace"
+                        ? "Pick any Community HAL component, tune its JSON config, and click “Save to Workspace” to store a reusable preset for your team."
+                        : "Adjust your category filter or search query."}
+                    </p>
+                    {sourceFilter === "workspace" && (
+                      <button
+                        type="button"
+                        onClick={() => setSourceFilter("community")}
+                        className="mt-3 rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800"
+                      >
+                        Browse Community HAL
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-2">
                     {filteredProfiles.map((profile) => {
-                      const selected = profile.model === activeProfile.model;
+                      const profileKey = getProfileKey(profile);
+                      const selected = profileKey === getProfileKey(activeProfile);
                       const badge = visibilityBadge(
                         profile.visibility,
                         profile.publisher,
                         profile.verified,
                       );
                       return (
-                        <button
-                          key={profile.model}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => setSelectedModel(profile.model)}
-                          className={`flex w-full items-start gap-3 rounded-2xl border p-3 text-left transition ${
+                        <div
+                          key={profileKey}
+                          className={`flex w-full items-start gap-2 rounded-2xl border p-3 text-left transition ${
                             selected
                               ? "border-blue-500 bg-white ring-2 ring-blue-500/15"
                               : "border-slate-200/80 bg-white/90 hover:border-slate-300 hover:bg-white"
                           }`}
                         >
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50">
-                            <HardwareVisual
-                              model={profile.model}
-                              category={profile.category}
-                              size="sm"
-                            />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-semibold text-slate-950">
-                                {profile.name}
-                              </span>
-                              {profile.partNumber && (
-                                <span className="shrink-0 font-mono text-[9px] text-slate-400">
-                                  {profile.partNumber}
+                          <button
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => setSelectedProfileKey(profileKey)}
+                            className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                          >
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50">
+                              <HardwareVisual
+                                model={profile.model}
+                                category={profile.category}
+                                size="sm"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-xs font-semibold text-slate-950">
+                                  {profile.name}
                                 </span>
-                              )}
+                                {profile.partNumber && (
+                                  <span className="shrink-0 font-mono text-[9px] text-slate-400">
+                                    {profile.partNumber}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 truncate font-mono text-[10.5px] text-blue-600">
+                                {profile.model}
+                              </p>
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] text-slate-600 capitalize">
+                                  {profile.category}
+                                </span>
+                              </div>
                             </div>
-                            <p className="mt-0.5 truncate font-mono text-[10.5px] text-blue-600">
-                              {profile.model}
-                            </p>
-                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold ${badge.className}`}
-                              >
-                                {badge.label}
-                              </span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] text-slate-600 capitalize">
-                                {profile.category}
-                              </span>
-                            </div>
-                          </div>
-                        </button>
+                          </button>
+                          {profile.visibility === "workspace" && (
+                            <button
+                              type="button"
+                              aria-label={`Delete workspace preset ${profile.name}`}
+                              title="Delete from Workspace Registry"
+                              onClick={() => handleDeleteWorkspaceProfile(profile)}
+                              className="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -989,22 +1095,67 @@ export function ComponentCatalogModal({
                   </div>
                 </div>
 
-                <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!canInstall}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400"
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Add Component to Machine
-                  </button>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+                  <div className="flex items-center gap-2">
+                    {savePresetOpen ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          aria-label="Workspace preset name"
+                          value={presetNameDraft}
+                          onChange={(e) => setPresetNameDraft(e.target.value)}
+                          placeholder={`${activeProfile.name} Preset`}
+                          className="w-48 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={!parsedSettingsResult.ok}
+                          onClick={handleSaveToWorkspaceRegistry}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-40"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSavePresetOpen(false)}
+                          className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!parsedSettingsResult.ok}
+                        onClick={() => {
+                          setPresetNameDraft(`${activeProfile.name} (${workspace?.name ?? "Workspace"})`);
+                          setSavePresetOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-40"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        Save to Workspace
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!canInstall}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Add Component to Machine
+                    </button>
+                  </div>
                 </div>
               </form>
             </div>
@@ -1067,11 +1218,6 @@ export function ComponentCatalogModal({
                         id: "community" as const,
                         label: `Community (${templateCounts.community})`,
                         icon: Globe2,
-                      },
-                      {
-                        id: "local" as const,
-                        label: `Local (${templateCounts.local})`,
-                        icon: HardDrive,
                       },
                     ] as const
                   ).map((pill) => {

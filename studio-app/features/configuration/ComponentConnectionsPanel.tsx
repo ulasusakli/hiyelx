@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDownLeft,
+  ArrowRight,
   ArrowUpRight,
   Check,
   Cpu,
@@ -13,6 +15,31 @@ import {
 } from "lucide-react";
 import type { RobotConfig } from "@hiyelx/config-engine";
 import type { StudioEdgeKind } from "@hiyelx/graph-engine";
+
+function wouldCreateDependencyCycle(
+  sourceId: string,
+  targetId: string,
+  allComponents: RobotConfig["components"],
+): boolean {
+  if (sourceId === targetId) return true;
+  // Adding targetId.depends_on.push(sourceId) creates a cycle iff sourceId already transitively depends on targetId.
+  const depMap = new Map<string, readonly string[]>();
+  for (const comp of allComponents) {
+    depMap.set(comp.id, comp.depends_on);
+  }
+  const visited = new Set<string>();
+  const stack = [sourceId];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (cur === targetId) return true;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    for (const parent of depMap.get(cur) ?? []) {
+      stack.push(parent);
+    }
+  }
+  return false;
+}
 
 export interface ComponentRenderedEdge {
   readonly id: string;
@@ -75,11 +102,21 @@ export function ComponentConnectionsPanel({
   const incomingEdges = renderedEdges.filter((e) => e.target === component.id);
   const outgoingEdges = renderedEdges.filter((e) => e.source === component.id);
 
+  const pendingSource = direction === "upstream" ? resolvedPeerId : component.id;
+  const pendingTarget = direction === "upstream" ? component.id : resolvedPeerId;
+  const pendingWouldCycle = useMemo(
+    () =>
+      linkKind === "dependency" && resolvedPeerId
+        ? wouldCreateDependencyCycle(pendingSource, pendingTarget, allComponents)
+        : false,
+    [allComponents, linkKind, pendingSource, pendingTarget, resolvedPeerId],
+  );
+
   function handleQuickLinkSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (!resolvedPeerId) return;
-    const source = direction === "upstream" ? resolvedPeerId : component.id;
-    const target = direction === "upstream" ? component.id : resolvedPeerId;
+    if (!resolvedPeerId || pendingWouldCycle) return;
+    const source = pendingSource;
+    const target = pendingTarget;
 
     if (linkKind === "dependency") {
       const targetComp = allComponents.find((c) => c.id === target);
@@ -298,30 +335,56 @@ export function ComponentConnectionsPanel({
   return (
     <div
       aria-label="Component connections and joint links"
-      className="space-y-3 rounded-2xl border border-slate-200/90 bg-slate-50/70 p-3.5"
+      className="space-y-3 rounded-2xl border border-[#e2e5e9] bg-white p-3.5 shadow-2xs"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-900">
-          <Link2 className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-          03 · Connections &amp; Links
-        </span>
-        <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600 ring-1 ring-slate-200/80">
+        <div>
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#111317]">
+            <Link2 className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+            04 · Connections &amp; Links
+          </span>
+          <p className="mt-0.5 text-[10.5px] text-slate-500">
+            Startup order (<span className="font-mono">depends_on</span>) and live telemetry channels between components.
+          </p>
+        </div>
+        <span className="shrink-0 rounded-full border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
           {incomingEdges.length} in · {outgoingEdges.length} out
         </span>
       </div>
 
-        {/* Quick Link Builder right inside Drawer */}
+      {/* Visual Directional Signal-Flow Diagram Strip */}
+      <div className="grid grid-cols-11 items-center gap-1 rounded-xl border border-[#eceef1] bg-[#fafafa] px-2.5 py-2 text-center font-mono text-[9.5px]">
+        <div className="col-span-3 rounded-lg border border-blue-200/80 bg-blue-50/70 px-1.5 py-1 text-blue-800">
+          <span className="block font-semibold">Upstream</span>
+          <span className="text-[9px] text-blue-600">{incomingEdges.length} linked</span>
+        </div>
+        <div className="col-span-1 flex justify-center text-slate-400">
+          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+        </div>
+        <div className="col-span-3 truncate rounded-lg bg-[#111317] px-1.5 py-1 font-semibold text-white">
+          {component.id}
+        </div>
+        <div className="col-span-1 flex justify-center text-slate-400">
+          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+        </div>
+        <div className="col-span-3 rounded-lg border border-emerald-200/80 bg-emerald-50/70 px-1.5 py-1 text-emerald-800">
+          <span className="block font-semibold">Downstream</span>
+          <span className="text-[9px] text-emerald-600">{outgoingEdges.length} linked</span>
+        </div>
+      </div>
+
+        {/* Quick Link Builder right inside Drawer with Cycle Guard */}
         {otherComponents.length > 0 && (
           <form
             onSubmit={handleQuickLinkSubmit}
-            className="space-y-2 rounded-xl border border-slate-200/80 bg-white p-2.5"
+            className="space-y-2 rounded-xl border border-[#e2e5e9] bg-[#fafafa] p-2.5"
           >
             <div className="grid grid-cols-12 gap-1.5">
               <select
                 aria-label="Drawer link direction"
                 value={direction}
                 onChange={(e) => setDirection(e.target.value as "upstream" | "downstream")}
-                className="col-span-5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[10.5px] font-semibold text-slate-700 outline-none focus:border-blue-500"
+                className="col-span-5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 outline-none focus:border-blue-500"
               >
                 <option value="upstream">← Incoming</option>
                 <option value="downstream">→ Outgoing</option>
@@ -330,7 +393,7 @@ export function ComponentConnectionsPanel({
                 aria-label="Drawer link peer component"
                 value={resolvedPeerId}
                 onChange={(e) => setPeerId(e.target.value)}
-                className="col-span-7 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-900 outline-none focus:border-blue-500"
+                className="col-span-7 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-900 outline-none focus:border-blue-500"
               >
                 {otherComponents.map((other) => (
                   <option key={other.id} value={other.id}>
@@ -345,10 +408,10 @@ export function ComponentConnectionsPanel({
                 aria-label="Drawer link kind"
                 value={linkKind === "dependency" ? "dependency" : "data"}
                 onChange={(e) => setLinkKind(e.target.value as StudioEdgeKind)}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-blue-500"
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10.5px] text-slate-800 outline-none focus:border-blue-500"
               >
-                <option value="dependency">Depends On</option>
-                <option value="data">Channel</option>
+                <option value="dependency">Startup Order (depends_on)</option>
+                <option value="data">Data Channel (/topic)</option>
               </select>
               {linkKind !== "dependency" && (
                 <input
@@ -362,12 +425,23 @@ export function ComponentConnectionsPanel({
               )}
               <button
                 type="submit"
-                className="ml-auto inline-flex items-center gap-1 rounded-lg bg-slate-950 px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-blue-600"
+                disabled={pendingWouldCycle}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg bg-[#111317] px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-blue-600 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
               >
                 <Plus className="h-3 w-3" aria-hidden="true" />
                 Link
               </button>
             </div>
+
+            {pendingWouldCycle && (
+              <p
+                role="alert"
+                className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-medium text-amber-800"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                Cycle blocked: {pendingTarget} → {pendingSource} already exists in startup DAG.
+              </p>
+            )}
           </form>
         )}
 

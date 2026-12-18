@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Activity,
-  Box,
   ChevronLeft,
   Command,
   Compass,
@@ -79,12 +78,14 @@ import {
   createMachineRecord,
   ensureMachineRecordForProject,
   findMachineByProjectId,
+  findRobotTemplate,
   getLocationPath,
   getPartJobs,
   getPartModules,
   getPartServices,
   getPartTriggers,
   loadWorkspacePlatformState,
+  normalizeComputeTarget,
   promoteFragmentTag,
   registerEmailAccount,
   resolveStudioRuntimeEnv,
@@ -95,6 +96,7 @@ import {
   type FragmentAttachment,
   type FragmentDefinition,
   type LocationNode,
+  type MachineComputeTarget,
   type MachinePart,
   type MaintenanceWindow,
   type PartJobBlock,
@@ -140,6 +142,7 @@ import {
 import {
   buildProjectFromStarter,
   buildProjectFromV1Template,
+  buildProjectSnapshotFromRobotTemplate,
   createBlankFallbackProject,
   loadProjectLibrary,
   makeUniqueProjectId,
@@ -174,7 +177,7 @@ import {
 
 const queryClient = new QueryClient();
 
-type PrimaryWorkspaceSection = "configure" | "motion" | "simulate" | "connect" | "observe";
+type PrimaryWorkspaceSection = "configure" | "connect" | "operate" | "observe";
 
 const OBSERVE_SUBTABS: readonly {
   readonly id: StudioViewId;
@@ -192,9 +195,8 @@ function configModeForView(view: StudioViewId): MachineConfigMode {
 }
 
 function sectionForView(view: StudioViewId): PrimaryWorkspaceSection {
-  if (view === "kinematics") return "motion";
-  if (view === "simulation") return "simulate";
   if (view === "connect") return "connect";
+  if (view === "kinematics" || view === "simulation") return "operate";
   if (
     view === "replay" ||
     view === "monitor" ||
@@ -831,6 +833,16 @@ function StudioWorkbench() {
       ...prev,
       workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? next : ws)),
     }));
+    if (workspaceId === workspaceState.activeWorkspaceId && validation.ok) {
+      const nextEngine: PhysicsEngine =
+        next.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
+      if ((validation.config.physics_engine ?? "kinematic") !== nextEngine) {
+        applyConfigUpdate({
+          ...validation.config,
+          physics_engine: nextEngine,
+        });
+      }
+    }
   }
 
   function handleDeleteWorkspace(workspaceId: string) {
@@ -873,19 +885,54 @@ function StudioWorkbench() {
   }
 
   function handleCreateMachine(input: CreateMachineInput) {
-    const primaryProject = buildProjectFromV1Template(projects, {
-      projectName: input.machineName,
-      template: "blank",
-      physicsEngine: input.physicsEngine ?? "kinematic",
-    });
+    const targetWs =
+      workspaceState.workspaces.find((w) => w.id === input.workspaceId) ?? activeWorkspace;
+    const inheritedEngine: PhysicsEngine =
+      targetWs?.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
+    const selectedTemplate = input.robotTemplateId
+      ? findRobotTemplate(input.robotTemplateId)
+      : null;
+
+    const primaryProject = selectedTemplate
+      ? buildProjectSnapshotFromRobotTemplate({
+          projectId: makeUniqueProjectId(input.machineName, projects),
+          projectName: input.machineName,
+          templateSlug: selectedTemplate.id.replace(/^tpl-hiyelx-/, ""),
+          template: selectedTemplate,
+          physicsEngine: inheritedEngine,
+          updatedAt: new Date().toISOString(),
+        })
+      : buildProjectFromV1Template(projects, {
+          projectName: input.machineName,
+          template: "blank",
+          physicsEngine: inheritedEngine,
+        });
+
+    if (selectedTemplate) {
+      const envTpl = findEnvironmentTemplate(selectedTemplate.recommendedEnvTemplateId);
+      if (envTpl) {
+        setEnvironmentsByProject((prev) => ({
+          ...prev,
+          [primaryProject.id]: envTpl.buildScene(),
+        }));
+      }
+    }
+
+    const machineArchetype =
+      selectedTemplate?.category === "mobile"
+        ? "mobile"
+        : selectedTemplate?.category === "manipulator"
+          ? "manipulator"
+          : "custom";
+
     setProjects((prev) => [primaryProject, ...prev]);
     setWorkspaceState((prev) => {
       const machine = createMachineRecord({
         machineName: input.machineName,
         workspaceId: input.workspaceId,
         locationId: input.locationId,
-        archetype: "custom",
-        computeTarget: input.computeTarget ?? "local-sim",
+        archetype: machineArchetype,
+        computeTarget: input.computeTarget,
         primaryProjectId: primaryProject.id,
         existingMachines: prev.machines,
       });
@@ -1106,7 +1153,14 @@ function StudioWorkbench() {
     patch: Partial<
       Pick<
         MachinePart,
-        "name" | "host" | "tickRateHz" | "heartbeatTimeoutMs" | "prefix" | "remoteMachineRef" | "accessMode"
+        | "name"
+        | "host"
+        | "status"
+        | "tickRateHz"
+        | "heartbeatTimeoutMs"
+        | "prefix"
+        | "remoteMachineRef"
+        | "accessMode"
       >
     >,
   ) {
@@ -1125,6 +1179,52 @@ function StudioWorkbench() {
         },
       };
     });
+  }
+
+  function handleChangeComputeTarget(nextTarget: MachineComputeTarget) {
+    const normalized = normalizeComputeTarget(nextTarget);
+    const isEdge = normalized === "edge-hardware";
+    setWorkspaceState((prev) => {
+      const current = ensureMachineRecordForProject(activeProjectId, prev);
+      return {
+        ...prev,
+        machines: {
+          ...prev.machines,
+          [current.id]: {
+            ...current,
+            computeTarget: normalized,
+            parts: current.parts.map((part) => {
+              if (part.role !== "main") return part;
+              const nextHost = isEdge
+                ? part.host === "127.0.0.1" || !part.host.trim()
+                  ? `${current.slug}.local`
+                  : part.host
+                : "127.0.0.1";
+              const nextStatus: MachinePart["status"] = connectedOrigin
+                ? "online"
+                : isEdge
+                  ? "offline"
+                  : "simulated";
+              return {
+                ...part,
+                name: isEdge ? "Edge Linux / Jetson Host" : "Local Workstation Host",
+                host: nextHost,
+                status: nextStatus,
+              };
+            }),
+          },
+        },
+      };
+    });
+    if (validation.ok) {
+      const nextBackend: BackendMode = isEdge ? "hardware" : "sim";
+      if (validation.config.backend !== nextBackend) {
+        applyConfigUpdate({
+          ...validation.config,
+          backend: nextBackend,
+        });
+      }
+    }
   }
 
   function handleRemovePart(partId: string) {
@@ -2418,22 +2518,22 @@ function StudioWorkbench() {
       onRun: () => setActiveView("config"),
     },
     {
-      id: "view-kinematics",
-      label: "Switch to Kinematics & Motion Lab (Motion)",
+      id: "view-connect",
+      label: "Switch to Connect (Python SDK & Live API)",
+      group: "Navigation",
+      onRun: () => setActiveView("connect"),
+    },
+    {
+      id: "view-operate",
+      label: "Switch to Operate (3D Control & Kinematics)",
       group: "Navigation",
       onRun: () => setActiveView("kinematics"),
     },
     {
       id: "view-simulation",
-      label: "Switch to Live 3D Simulation Stage (Simulate)",
+      label: "Switch to Operate · Physics Twin Stage",
       group: "Navigation",
       onRun: () => setActiveView("simulation"),
-    },
-    {
-      id: "view-connect",
-      label: "Switch to Python SDK Connect (Connect)",
-      group: "Navigation",
-      onRun: () => setActiveView("connect"),
     },
     {
       id: "view-replay",
@@ -2490,9 +2590,8 @@ function StudioWorkbench() {
   }
 
   const userProfile = workspaceState.session.profile;
-  const headerPhysicsEngine: PhysicsEngine = validation.ok
-    ? (validation.config.physics_engine ?? "kinematic")
-    : "kinematic";
+  const headerPhysicsEngine: PhysicsEngine =
+    activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
   const headerResourceCount = validation.ok ? validation.config.components.length : 0;
   const headerFrameCount = validation.ok
     ? resolveMachineFrameTree(validation.config).nodes.length
@@ -2575,7 +2674,7 @@ function StudioWorkbench() {
           )}
         </div>
 
-        {/* Center: 5 Clean Primary Machine Workspaces (Shown Only Inside a Machine) */}
+        {/* Center: 4 Clean Primary Machine Workspaces (Configure · Connect · Operate · Observe) */}
         {!inFleetConsole && (
           <nav
             aria-label="Primary studio sections"
@@ -2584,9 +2683,8 @@ function StudioWorkbench() {
             {(
               [
                 { id: "configure" as const, label: "Configure", target: "configurator" as const, icon: Sliders },
-                { id: "motion" as const, label: "Motion", target: "kinematics" as const, icon: Compass },
-                { id: "simulate" as const, label: "Simulate", target: "simulation" as const, icon: Box },
                 { id: "connect" as const, label: "Connect", target: "connect" as const, icon: Plug },
+                { id: "operate" as const, label: "Operate", target: "kinematics" as const, icon: Compass },
                 { id: "observe" as const, label: "Observe", target: "replay" as const, icon: Activity },
               ] as const
             ).map((sec) => {
@@ -2609,15 +2707,15 @@ function StudioWorkbench() {
                     aria-hidden="true"
                   />
                   {sec.label}
-                  {sec.id === "simulate" && motionHandoff !== null && (
-                    <span
-                      title="50 Hz Motion Plan Loaded"
-                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                    />
-                  )}
                   {sec.id === "connect" && connectedOrigin !== null && (
                     <span
                       title={`Connected to ${connectedOrigin}`}
+                      className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                    />
+                  )}
+                  {sec.id === "operate" && motionHandoff !== null && (
+                    <span
+                      title="50 Hz Motion Plan Loaded"
                       className="h-1.5 w-1.5 rounded-full bg-emerald-500"
                     />
                   )}
@@ -2647,7 +2745,9 @@ function StudioWorkbench() {
           ) : (
             <span className="hidden items-center gap-1.5 rounded border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1 font-mono text-[10px] font-medium text-slate-600 md:inline-flex">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              HIYELX Pulse · 50 Hz
+              {activeWorkspace.defaultPhysicsEngine === "mujoco"
+                ? "HIYELX Forge · 500 Hz"
+                : "HIYELX Pulse · 50 Hz"}
             </span>
           )}
 
@@ -2958,6 +3058,8 @@ function StudioWorkbench() {
             onAddPart={handleAddPart}
             onUpdatePart={handleUpdatePart}
             onRemovePart={handleRemovePart}
+            onChangeComputeTarget={handleChangeComputeTarget}
+            onOpenWorkspaceSettings={() => handleOpenWorkspaceSettings("general")}
             onOpenMotion={() => setActiveView("kinematics")}
             onOpenSimulation={() => setActiveView("simulation")}
             onOpenConnect={handleOpenPythonConnect}
@@ -3022,26 +3124,36 @@ function StudioWorkbench() {
         {activeView === "connect" && (
           <section
             aria-label="Machine Python Connect View"
-            className="min-h-0 flex-1 overflow-y-auto bg-[#f6f8fb]"
+            className="min-h-0 flex-1 overflow-y-auto bg-[#f4f5f6]"
           >
-            <div className="mx-auto max-w-[1160px] space-y-4 px-6 py-6">
+            <div className="mx-auto max-w-[1180px] space-y-4 px-6 py-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="font-mono text-[10px] font-semibold tracking-[0.14em] text-slate-400 uppercase">
+                  <p className="font-mono text-[10px] font-semibold tracking-[0.14em] text-slate-500 uppercase">
                     {activeLocationBreadcrumb} · {activeMachineRecord.name}
                   </p>
-                  <h1 className="mt-0.5 text-lg font-semibold tracking-tight text-slate-950">
-                    Connect Python SDK
+                  <h1 className="mt-0.5 text-lg font-semibold tracking-tight text-[#111317]">
+                    Connect &amp; Python SDK
                   </h1>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setActiveView("kinematics")}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-blue-300 hover:text-blue-700"
+                    onClick={() => {
+                      setBuilderPanelRequest("connection");
+                      setActiveView("configurator");
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#d6dae0] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-[#111317] hover:text-[#111317]"
                   >
-                    <Compass className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                    Watch Live in Motion (3D Scene)
+                    Host Topology
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("kinematics")}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#111317] px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-slate-800"
+                  >
+                    <Compass className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    Watch Live in Motion (Operate)
                   </button>
                 </div>
               </div>
@@ -3049,9 +3161,22 @@ function StudioWorkbench() {
               <PythonConnectPanel
                 machine={activeMachineRecord}
                 robotConfig={validation.ok ? validation.config : null}
+                workspacePhysicsEngine={
+                  activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
+                }
                 connectedOrigin={connectedOrigin}
+                connectionError={connectionError}
                 apiClient={apiClientRef.current}
                 localApiKeyHint={activeCapabilityToken}
+                onConnectLaunchUrl={(url) => {
+                  void handleConnectLaunchUrl(url);
+                }}
+                onDisconnectLiveHost={handleDisconnectLiveHost}
+                onOpenTopology={() => {
+                  setBuilderPanelRequest("connection");
+                  setActiveView("configurator");
+                }}
+                onOpenOperate={() => setActiveView("kinematics")}
               />
             </div>
           </section>

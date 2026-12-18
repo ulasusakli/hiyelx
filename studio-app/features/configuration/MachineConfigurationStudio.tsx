@@ -60,9 +60,11 @@ import {
   getPartJobs,
   getPartServices,
   getPartTriggers,
+  normalizeComputeTarget,
   type AssistedSetupRecipe,
   type BuilderFolder,
   type LocationNode,
+  type MachineComputeTarget,
   type MachineFleetRecord,
   type MachinePart,
   type MaintenanceWindow,
@@ -100,8 +102,10 @@ import {
   resolveHiyelxSimEngine,
   type ForgeKernelStatus,
 } from "./simulationEngines.ts";
-import { BoundRobotSpecBanner, RobotPlatformGallery } from "./RobotPlatformGallery.tsx";
-import { WorkingEnvironmentPanel } from "./WorkingEnvironmentPanel.tsx";
+import {
+  resolveFlagshipRobotLabel,
+  WorkingEnvironmentPanel,
+} from "./WorkingEnvironmentPanel.tsx";
 
 export type MachineConfigMode = "connection" | "builder" | "code";
 
@@ -279,6 +283,8 @@ export function MachineConfigurationStudio({
   onAddPart,
   onUpdatePart,
   onRemovePart,
+  onChangeComputeTarget,
+  onOpenWorkspaceSettings,
   onOpenMotion,
   onOpenConnect,
 }: {
@@ -384,6 +390,7 @@ export function MachineConfigurationStudio({
         MachinePart,
         | "name"
         | "host"
+        | "status"
         | "tickRateHz"
         | "heartbeatTimeoutMs"
         | "prefix"
@@ -393,11 +400,14 @@ export function MachineConfigurationStudio({
     >,
   ) => void;
   readonly onRemovePart: (partId: string) => void;
+  readonly onChangeComputeTarget?: (target: MachineComputeTarget) => void;
+  readonly onOpenWorkspaceSettings?: () => void;
   readonly onOpenMotion?: () => void;
   readonly onOpenSimulation?: () => void;
   readonly onOpenConnect?: () => void;
 }) {
   void localApiKeyHint;
+  void onOpenMotion;
   const [activeMode, setActiveMode] = useState<MachineConfigMode>(
     initialBuilderPanel === "connection"
       ? "connection"
@@ -857,7 +867,16 @@ export function MachineConfigurationStudio({
       ? mainPart
       : machine.parts.find((p) => p.id === selectedConnectionNode) ?? null;
 
-  const cliStartCommand = `uv run hiyelx runtime start ./hiyelx.yaml --session ${machine.slug}`;
+  const normalizedComputeTarget = normalizeComputeTarget(machine.computeTarget);
+  const workspacePhysicsEngine: PhysicsEngine =
+    workspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
+  const effectiveMainStatus: MachinePart["status"] = connectedOrigin
+    ? "online"
+    : mainPart.status;
+  const cliStartCommand =
+    normalizedComputeTarget === "edge-hardware"
+      ? `uv run hiyelx run robot.yaml --host ${mainPart.host || `${machine.slug}.local`}`
+      : "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
 
   return (
     <section
@@ -871,15 +890,16 @@ export function MachineConfigurationStudio({
         aria-label="Configuration Sidebar"
         className="flex w-[296px] shrink-0 flex-col border-r border-slate-200/80 bg-white"
       >
-        {/* Clean 2-Mode Primary Switcher (Builder · Code) — Connect lives in top-level nav */}
-        <div className="border-b border-slate-100 px-3.5 py-3">
+        {/* 3-Tab Primary Switcher (Topology · Builder · Code) */}
+        <div className="border-b border-[#eceef1] px-3.5 py-3">
           <div
             role="tablist"
             aria-label="Machine configuration mode switcher"
-            className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-0.5"
+            className="grid grid-cols-3 gap-1 rounded-xl border border-[#e2e5e9] bg-[#f4f5f6] p-0.5"
           >
             {(
               [
+                { id: "connection" as const, label: "Topology", icon: Server },
                 { id: "builder" as const, label: "Builder", icon: Network },
                 { id: "code" as const, label: "Code", icon: Code2 },
               ] as const
@@ -893,14 +913,14 @@ export function MachineConfigurationStudio({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveMode(tab.id)}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+                  className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-semibold transition ${
                     active
-                      ? "bg-white text-slate-950 shadow-2xs"
-                      : "text-slate-500 hover:text-slate-900"
+                      ? "bg-white text-[#111317] shadow-2xs"
+                      : "text-slate-500 hover:text-[#111317]"
                   }`}
                 >
                   <Icon
-                    className={`h-3.5 w-3.5 shrink-0 ${active ? "text-blue-600" : "text-slate-400"}`}
+                    className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#111317]" : "text-slate-400"}`}
                     aria-hidden="true"
                   />
                   {tab.label}
@@ -910,10 +930,12 @@ export function MachineConfigurationStudio({
           </div>
         </div>
 
-        {/* LEFT SIDEBAR BODY — MODE 1: CONTEXTUAL CONNECTION NODE INSPECTOR */}
+        {/* LEFT SIDEBAR BODY — MODE 1: HARDWARE & LOCAL HOST TOPOLOGY INSPECTOR */}
         {activeMode === "connection" && (
           <ConnectionNodeInspector
             machineSlug={machine.slug}
+            computeTarget={normalizedComputeTarget}
+            workspacePhysicsEngine={workspacePhysicsEngine}
             mainPartId={mainPart.id}
             mainTickRateHz={mainPart.tickRateHz}
             selectedNode={selectedConnectionNode}
@@ -923,10 +945,13 @@ export function MachineConfigurationStudio({
             robotConfig={robotConfig}
             connectedOrigin={connectedOrigin}
             connectionError={connectionError}
+            apiClient={apiClient}
             forgeKernelStatus={forgeKernelStatus}
             cliStartCommand={cliStartCommand}
             onConnectLaunchUrl={onConnectLaunchUrl}
             onDisconnectLiveHost={onDisconnectLiveHost}
+            {...(onChangeComputeTarget ? { onChangeComputeTarget } : {})}
+            {...(onOpenWorkspaceSettings ? { onOpenWorkspaceSettings } : {})}
             onUpdateRobotMetadata={onUpdateRobotMetadata}
             onAddPart={onAddPart}
             onUpdatePart={onUpdatePart}
@@ -1547,39 +1572,6 @@ export function MachineConfigurationStudio({
             diagnostics={diagnostics}
           />
         )}
-
-        {/* Secondary Advanced Toggle: Multi-Part Topology & Runtime Node Settings */}
-        <div className="mt-auto border-t border-slate-100 p-2.5">
-          <button
-            type="button"
-            aria-pressed={activeMode === "connection"}
-            onClick={() =>
-              setActiveMode((prev) => (prev === "connection" ? "builder" : "connection"))
-            }
-            className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-[11.5px] font-medium transition ${
-              activeMode === "connection"
-                ? "bg-slate-900 text-white shadow-2xs"
-                : "text-slate-600 hover:bg-slate-100 hover:text-slate-950"
-            }`}
-          >
-            <span className="inline-flex items-center gap-2">
-              <Plug
-                className={`h-3.5 w-3.5 ${activeMode === "connection" ? "text-blue-400" : "text-slate-400"}`}
-                aria-hidden="true"
-              />
-              Parts &amp; Topology
-            </span>
-            <span
-              className={`rounded-full px-2 py-0.5 font-mono text-[9.5px] ${
-                activeMode === "connection"
-                  ? "bg-white/15 text-slate-200"
-                  : "bg-slate-100 text-slate-500"
-              }`}
-            >
-              {machine.parts.length} {machine.parts.length === 1 ? "part" : "parts"}
-            </span>
-          </button>
-        </div>
       </aside>
 
       {/* =========================================================================
@@ -1605,46 +1597,58 @@ export function MachineConfigurationStudio({
           </div>
         )}
 
-        {/* CENTER MODE 1: INTERACTIVE CONNECTION FLOWCHART */}
+        {/* CENTER MODE 1: INTERACTIVE HARDWARE & LOCAL HOST TOPOLOGY */}
         {activeMode === "connection" && (
           <div
             aria-label="Machine Connection Flowchart"
-            className="flex min-h-0 flex-1 flex-col overflow-y-auto p-6"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[#f4f5f6] p-6"
           >
             <div className="mx-auto w-full max-w-[1120px] space-y-5">
-              {/* Calm, Focused Header (Zero duplicate navigation buttons) */}
+              {/* Calm, Focused Header synced with Compute Host & Live Status */}
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
-                  <p className="font-mono text-[10.5px] font-semibold tracking-wider text-blue-600 uppercase">
-                    Connection Topology · Local-First
+                  <p className="font-mono text-[10.5px] font-semibold tracking-wider text-slate-500 uppercase">
+                    Hardware &amp; Local Host Topology ·{" "}
+                    {normalizedComputeTarget === "edge-hardware"
+                      ? "Edge Hardware"
+                      : "Local Runtime"}
                   </p>
-                  <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-950">
+                  <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#111317]">
                     {machine.name}
                   </h1>
                   <p className="mt-1 text-xs text-slate-500">
-                    Select any node on the topology canvas to inspect or edit connection parameters.
+                    Manage host target, live reachability, and sub/remote machine parts. Select any node to configure.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e2e5e9] bg-white px-3 py-1 font-mono text-[10.5px] font-medium text-slate-600">
+                    {resolveHiyelxSimEngine(workspacePhysicsEngine).brandName}
+                  </span>
                   <span
                     className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10.5px] font-semibold ${
-                      connectedOrigin
+                      effectiveMainStatus === "online"
                         ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                        : "border-slate-200 bg-white text-slate-600"
+                        : effectiveMainStatus === "offline"
+                          ? "border-rose-200 bg-rose-50 text-rose-700"
+                          : "border-blue-200 bg-blue-50 text-blue-700"
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        connectedOrigin ? "bg-emerald-500" : "bg-blue-500"
+                        effectiveMainStatus === "online"
+                          ? "bg-emerald-500"
+                          : effectiveMainStatus === "offline"
+                            ? "bg-rose-500"
+                            : "bg-blue-500"
                       }`}
                       aria-hidden="true"
                     />
-                    {connectedOrigin
-                      ? `Connected · ${mainPart.tickRateHz} Hz`
-                      : (robotConfig?.backend ?? "sim") === "hardware"
-                        ? `Hardware Ready · ${mainPart.tickRateHz} Hz`
-                        : `${resolveHiyelxSimEngine(robotConfig?.physics_engine).brandName} · Simulation Ready`}
+                    {effectiveMainStatus === "online"
+                      ? `Online · ${mainPart.host || "127.0.0.1"}`
+                      : effectiveMainStatus === "offline"
+                        ? `Offline · ${mainPart.host || `${machine.slug}.local`}`
+                        : `Simulated · ${mainPart.host || "127.0.0.1"}`}
                   </span>
                 </div>
               </div>
@@ -1656,6 +1660,7 @@ export function MachineConfigurationStudio({
                 subParts={subParts}
                 remoteParts={remoteParts}
                 robotConfig={robotConfig}
+                workspacePhysicsEngine={workspacePhysicsEngine}
                 connectedOrigin={connectedOrigin}
                 selectedNode={selectedConnectionNode}
                 onSelectNode={setSelectedConnectionNode}
@@ -1735,29 +1740,10 @@ export function MachineConfigurationStudio({
           </div>
         )}
 
-        {/* CENTER MODE 2: ROBOT-FIRST PLATFORM WORKBENCH / BUILDER FLOWCHART */}
+        {/* CENTER MODE 2: COMPONENT ARCHITECTURE BUILDER */}
         {activeMode === "builder" && (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f4f5f6]">
-            {components.length > 0 && (
-              <BoundRobotSpecBanner
-                designRef={robotConfig?.robot.design_ref ?? null}
-                componentCount={components.length}
-                onSwitchPlatform={() => {
-                  setCatalogDefaultFolderId(null);
-                  setCatalogInitialTab("designs");
-                  setCatalogInitialDesignsSubMode("platforms");
-                  setCatalogOpen(true);
-                }}
-                onOpenUrdfImport={() => {
-                  setCatalogDefaultFolderId(null);
-                  setCatalogInitialTab("designs");
-                  setCatalogInitialDesignsSubMode("urdf_bind");
-                  setCatalogOpen(true);
-                }}
-                {...(onOpenMotion ? { onOpenMotion } : {})}
-              />
-            )}
-            {/* Clean Flowchart Toolbar: DAG · Undo/Redo · Show/Hide Links · Motion/Simulate */}
+            {/* Clean Flowchart Toolbar: DAG · Undo/Redo · Show/Hide Links · Zoom */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#e2e5e9] bg-white px-4 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span
@@ -1926,34 +1912,31 @@ export function MachineConfigurationStudio({
                 )}
 
                 {components.length === 0 ? (
-                  <RobotPlatformGallery
-                    machineName={machine.name}
-                    activeDesignRef={robotConfig?.robot.design_ref ?? null}
-                    onBindPlatform={(template) => {
-                      onApplyRobotTemplate?.(template);
-                      const envTpl = findEnvironmentTemplate(template.recommendedEnvTemplateId);
-                      if (envTpl) {
-                        onChangeEnvironmentScene(envTpl.buildScene());
-                      }
-                      setActiveMode("builder");
-                      setInspector(null);
-                      setStatusBanner(
-                        `Bound "${template.name}" (${template.designRef ?? template.id}) — Ready for Motion & Simulation.`,
-                      );
-                    }}
-                    onOpenUrdfImport={() => {
-                      setCatalogDefaultFolderId(null);
-                      setCatalogInitialTab("designs");
-                      setCatalogInitialDesignsSubMode("urdf_bind");
-                      setCatalogOpen(true);
-                    }}
-                    onOpenHalComponents={() => {
-                      setCatalogDefaultFolderId(null);
-                      setCatalogInitialTab("components");
-                      setCatalogInitialDesignsSubMode("platforms");
-                      setCatalogOpen(true);
-                    }}
-                  />
+                  <div className="mx-auto my-auto flex max-w-md flex-col items-center rounded-2xl border border-dashed border-[#cfd5dd] bg-white px-7 py-8 text-center shadow-2xs">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#e2e5e9] bg-[#f4f5f6] text-[#111317]">
+                      <Cpu className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <h2 className="mt-3 text-sm font-semibold text-[#111317]">
+                      No components configured on {machine.name}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                      Add individual HAL components or switch to a HIYELX robot platform via{" "}
+                      <span className="font-medium text-slate-700">Add Component / Registry</span>.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatalogDefaultFolderId(null);
+                        setCatalogInitialTab("components");
+                        setCatalogInitialDesignsSubMode("platforms");
+                        setCatalogOpen(true);
+                      }}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Open Registry
+                    </button>
+                  </div>
                 ) : (
                   <div
                     style={{
@@ -2659,14 +2642,14 @@ export function MachineConfigurationStudio({
                             onRemoveEdge={handleRemoveRenderedEdge}
                           />
 
-                          {/* 04 · TREE FOLDER */}
-                          <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-slate-50/70 px-3.5 py-3">
+                          {/* 05 · TREE FOLDER */}
+                          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#e2e5e9] bg-white px-3.5 py-3 shadow-2xs">
                             <label
                               htmlFor="inspector-folder-select"
-                              className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold text-slate-900"
+                              className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold text-[#111317]"
                             >
                               <Folder className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
-                              04 · Tree Folder
+                              05 · Tree Folder
                             </label>
                             <select
                               id="inspector-folder-select"
@@ -2765,6 +2748,39 @@ export function MachineConfigurationStudio({
                                   <p className="leading-relaxed">
                                     {selectedComponentProfile.documentation.hardwareNotes}
                                   </p>
+                                </div>
+                              )}
+
+                              {/* Python SDK Quickstart Example */}
+                              {selectedComponentProfile.documentation?.pythonExample && (
+                                <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1117]">
+                                  <div className="flex items-center justify-between border-b border-slate-800 bg-[#161b22] px-3.5 py-2">
+                                    <span className="font-mono text-[10px] font-semibold text-blue-300 uppercase">
+                                      Python SDK Quickstart
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        copySnippet(
+                                          `doc-py-${selectedComponentProfile.model}`,
+                                          selectedComponentProfile.documentation?.pythonExample ?? "",
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-200 transition hover:bg-slate-700"
+                                    >
+                                      {copiedKey === `doc-py-${selectedComponentProfile.model}` ? (
+                                        <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                      ) : (
+                                        <Copy className="h-3 w-3" aria-hidden="true" />
+                                      )}
+                                      {copiedKey === `doc-py-${selectedComponentProfile.model}`
+                                        ? "Copied"
+                                        : "Copy"}
+                                    </button>
+                                  </div>
+                                  <pre className="overflow-x-auto p-3.5 font-mono text-[11px] leading-relaxed text-emerald-300">
+                                    {selectedComponentProfile.documentation.pythonExample}
+                                  </pre>
                                 </div>
                               )}
 
@@ -2899,6 +2915,9 @@ export function MachineConfigurationStudio({
                           scene={environmentScene}
                           onChangeScene={onChangeEnvironmentScene}
                           favoriteTemplateIds={favoriteTemplateIds}
+                          activeRobotName={resolveFlagshipRobotLabel(
+                            robotConfig?.robot.design_ref,
+                          )}
                           {...(onToggleFavoriteTemplate ? { onToggleFavoriteTemplate } : {})}
                           onClose={() => setInspector(null)}
                           onStatusMessage={setStatusBanner}

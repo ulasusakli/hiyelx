@@ -343,23 +343,79 @@ export function WorkspaceSettingsView({
                   />
                 </div>
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <label className="text-[11px] font-semibold text-slate-700">
-                    Default Simulation Engine
-                    <select
-                      aria-label="Workspace default simulation engine"
-                      value={defaultPhysics}
-                      onChange={(event) => {
-                        setDefaultPhysics(event.target.value as PhysicsEngine);
-                        setGeneralSaved(false);
-                      }}
-                      className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs font-normal text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+                <div className="space-y-2.5 border-t border-[#eceef1] pt-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="ws-sim-engine-select"
+                      className="text-[11px] font-semibold text-slate-700"
                     >
-                      <option value="kinematic">HIYELX Pulse · 50 Hz (Fast Kinematic)</option>
-                      <option value="mujoco">HIYELX Forge · 500 Hz (Rigid-Body Physics)</option>
-                    </select>
-                  </label>
+                      Workspace Simulation Engine
+                    </label>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      SINGLE SOURCE OF TRUTH · ALL MACHINES INHERIT
+                    </span>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Workspace default simulation engine"
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                  >
+                    {(
+                      [
+                        {
+                          id: "kinematic" as const,
+                          name: "HIYELX Pulse",
+                          spec: "50 HZ · KINEMATIC",
+                          detail: "Instant zero-setup local twin, FK/IK, and Python SDK loopback.",
+                        },
+                        {
+                          id: "mujoco" as const,
+                          name: "HIYELX Forge",
+                          spec: "500 HZ · RIGID-BODY",
+                          detail: "Full rigid-body contact dynamics, payload mass & torque limits.",
+                        },
+                      ] as const
+                    ).map((eng) => {
+                      const checked =
+                        (defaultPhysics === "mujoco" ? "mujoco" : "kinematic") === eng.id;
+                      return (
+                        <button
+                          key={eng.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={checked}
+                          onClick={() => {
+                            setDefaultPhysics(eng.id);
+                            setGeneralSaved(false);
+                          }}
+                          className={`rounded-lg border p-3 text-left transition ${
+                            checked
+                              ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
+                              : "border-[#e2e5e9] bg-white hover:border-slate-400"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[#111317]">{eng.name}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                checked
+                                  ? "bg-[#111317] text-white"
+                                  : "bg-[#f4f5f6] text-slate-500"
+                              }`}
+                            >
+                              {eng.spec}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                            {eng.detail}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
+                <div>
                   <label className="text-[11px] font-semibold text-slate-700">
                     Default Motion Profile
                     <select

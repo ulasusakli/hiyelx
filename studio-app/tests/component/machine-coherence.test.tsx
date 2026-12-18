@@ -23,17 +23,18 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
   it("shows honest empty states in Motion and Simulate for a brand-new blank machine, enforces design-first HAL governance, binds mount ports into robot.yaml, and unlocks live Motion after assigning a design", () => {
     render(<StudioApp />);
 
-    // 1. Create a brand-new blank machine via the 3-field New Machine modal
+    // 1. Create a brand-new blank machine via the single-flow New Machine modal
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
     fireEvent.change(screen.getByLabelText("Machine Name"), {
       target: { value: "Bespoke Optical Rig #09" },
     });
+    fireEvent.click(screen.getByRole("radio", { name: /Blank Machine/i }));
     fireEvent.click(screen.getByRole("button", { name: /Create Machine/ }));
     expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
 
-    // 2. Switch to Motion -> MUST NOT show phantom 5-DOF Kouros S5 or 3D Preview!
+    // 2. Switch to Operate -> MUST NOT show phantom 5-DOF Kouros S5 or 3D Preview!
     const primaryNav = screen.getByRole("navigation", { name: "Primary studio sections" });
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Operate" }));
 
     const motionEmpty = screen.getByLabelText("Unconfigured machine motion empty state");
     expect(motionEmpty).toBeInTheDocument();
@@ -41,8 +42,9 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
     expect(screen.queryByText(/HIYELX Kouros S5/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("3D Kinematic Preview")).not.toBeInTheDocument();
 
-    // 3. Switch to Simulate -> MUST NOT show phantom robot either!
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Simulate" }));
+    // 3. Switch to Physics Twin Stage via Command Palette -> MUST NOT show phantom robot either!
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
     const simEmpty = screen.getByLabelText("Unconfigured machine simulation empty state");
     expect(simEmpty).toBeInTheDocument();
     expect(simEmpty).toHaveTextContent("Bespoke Optical Rig #09");
@@ -88,8 +90,8 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
     expect(yamlEditor.value).toContain("design_ref: community/hiyelx/hera-m6@1.0.0");
     expect(yamlEditor.value).toContain("mount: wrist_camera_mount");
 
-    // 8. Switch to Motion -> unconfigured empty state is GONE and AMR + 6-DOF Hera M6 is active!
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
+    // 8. Switch to Operate -> unconfigured empty state is GONE and AMR + 6-DOF Hera M6 is active!
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Operate" }));
     expect(
       screen.queryByLabelText("Unconfigured machine motion empty state"),
     ).not.toBeInTheDocument();

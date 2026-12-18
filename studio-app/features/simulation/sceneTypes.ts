@@ -59,9 +59,19 @@ export function inferColorNameFromHex(hex: string): string {
   return best.colorName;
 }
 
+export type EnvironmentCategory =
+  | "manipulation"
+  | "assembly"
+  | "mobile"
+  | "mobile_manipulation"
+  | "sandbox";
+
 export interface EnvironmentTemplateSpec {
   readonly id: string;
   readonly name: string;
+  readonly category?: EnvironmentCategory;
+  readonly difficulty?: "Starter" | "Standard" | "Advanced";
+  readonly recommendedRobots?: readonly string[];
   readonly recommendedArchetypes?: readonly RobotArchetype[];
   readonly visibility: EnvironmentVisibility;
   readonly publisher: string;
@@ -668,6 +678,638 @@ export function createOpticalRangeScene(): SharedSimulationScene {
   };
 }
 
+export function createDesktopKittingScene(reachM = 0.46): SharedSimulationScene {
+  const s = Math.min(1.1, Math.max(0.8, reachM / 0.46));
+  const trayA: readonly [number, number, number] = [
+    Number((-0.18 * s).toFixed(2)),
+    Number((0.12 * s).toFixed(2)),
+    0.014,
+  ];
+  const trayB: readonly [number, number, number] = [
+    Number((-0.18 * s).toFixed(2)),
+    Number((-0.12 * s).toFixed(2)),
+    0.014,
+  ];
+  return {
+    conveyors: [],
+    workpieces: [
+      {
+        id: "blue-kit-1",
+        name: "Blue Module A",
+        shape: "cube",
+        position: [Number((0.22 * s).toFixed(2)), Number((0.1 * s).toFixed(2)), 0.02],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.036,
+        massKg: 0.12,
+        color: "#2563eb",
+        colorName: "blue",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "red-kit-2",
+        name: "Red Module B",
+        shape: "cube",
+        position: [Number((0.22 * s).toFixed(2)), Number((-0.1 * s).toFixed(2)), 0.02],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.036,
+        massKg: 0.12,
+        color: "#dc2626",
+        colorName: "red",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "yellow-peg-3",
+        name: "Yellow Pin C",
+        shape: "cylinder",
+        position: [Number((0.28 * s).toFixed(2)), 0.0, 0.02],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.034,
+        massKg: 0.09,
+        color: "#eab308",
+        colorName: "yellow",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+    ],
+    obstacles: [],
+    zones: [
+      {
+        id: "zone-kit-pick",
+        name: "Blue Feeder Tray",
+        kind: "pick",
+        shape: "rect",
+        position: [Number((0.24 * s).toFixed(2)), 0.0, 0.01],
+        sizeXyz: [0.16, 0.28, 0.01],
+        yawDeg: 0,
+        color: "#2563eb",
+        colorName: "blue",
+      },
+      {
+        id: "zone-green-place",
+        name: "Green Kit Slot A",
+        kind: "place",
+        shape: "rect",
+        position: trayA,
+        sizeXyz: [0.14, 0.14, 0.012],
+        yawDeg: 0,
+        color: "#10b981",
+        colorName: "green",
+      },
+      {
+        id: "zone-purple-place",
+        name: "Purple Kit Slot B",
+        kind: "place",
+        shape: "rect",
+        position: trayB,
+        sizeXyz: [0.14, 0.14, 0.012],
+        yawDeg: 0,
+        color: "#9333ea",
+        colorName: "purple",
+      },
+    ],
+    dropZone: trayA,
+  };
+}
+
+export function createPalletizingBayScene(reachM = 0.85): SharedSimulationScene {
+  const s = Math.min(1.2, Math.max(0.85, reachM / 0.85));
+  const palletPos: readonly [number, number, number] = [
+    Number((-0.34 * s).toFixed(2)),
+    0.0,
+    0.02,
+  ];
+  return {
+    conveyors: [
+      {
+        id: "conv-pallet-infeed",
+        name: "Carton Infeed Line",
+        position: [Number((0.36 * s).toFixed(2)), 0.0, 0.16],
+        lengthM: 0.9,
+        widthM: 0.22,
+        heightM: 0.16,
+        yawDeg: 90,
+        running: false,
+        speedMps: 0.08,
+        accelMps2: 0.0,
+        maxSpeedMps: 0.45,
+        loopRespawn: true,
+      },
+    ],
+    workpieces: [
+      {
+        id: "carton-01",
+        name: "Blue Carton #1",
+        shape: "box",
+        position: [Number((0.36 * s).toFixed(2)), -0.18, 0.19],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.08,
+        sizeXyz: [0.11, 0.08, 0.06],
+        massKg: 0.85,
+        color: "#2563eb",
+        colorName: "blue",
+        conveyorId: "conv-pallet-infeed",
+        beltOffsetM: -0.18,
+      },
+      {
+        id: "carton-02",
+        name: "Orange Carton #2",
+        shape: "box",
+        position: [Number((0.36 * s).toFixed(2)), 0.14, 0.19],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.08,
+        sizeXyz: [0.11, 0.08, 0.06],
+        massKg: 0.85,
+        color: "#ea580c",
+        colorName: "orange",
+        conveyorId: "conv-pallet-infeed",
+        beltOffsetM: 0.14,
+      },
+    ],
+    obstacles: [
+      {
+        id: "obs-light-curtain",
+        label: "Safety Light-Curtain Post",
+        shape: "cylinder",
+        x: 0.0,
+        y: Number((0.42 * s).toFixed(2)),
+        z: 0.28,
+        sizeM: 0.08,
+        sizeXyz: [0.08, 0.08, 0.56],
+        yawDeg: 0,
+        color: "#f43f5e",
+      },
+    ],
+    zones: [
+      {
+        id: "zone-green-place",
+        name: "Green Euro-Pallet Bay",
+        kind: "place",
+        shape: "rect",
+        position: palletPos,
+        sizeXyz: [0.34, 0.42, 0.02],
+        yawDeg: 0,
+        color: "#10b981",
+        colorName: "green",
+      },
+      {
+        id: "zone-pallet-pick",
+        name: "Carton Pick Station",
+        kind: "pick",
+        shape: "rect",
+        position: [Number((0.36 * s).toFixed(2)), 0.0, 0.165],
+        sizeXyz: [0.18, 0.46, 0.01],
+        yawDeg: 0,
+        color: "#2563eb",
+        colorName: "blue",
+      },
+      {
+        id: "zone-operator-keepout",
+        name: "Red Operator Curtain",
+        kind: "keep_out",
+        shape: "rect",
+        position: [0.0, Number((0.48 * s).toFixed(2)), 0.01],
+        sizeXyz: [0.5, 0.14, 0.45],
+        yawDeg: 0,
+        color: "#dc2626",
+        colorName: "red",
+      },
+    ],
+    dropZone: palletPos,
+  };
+}
+
+export function createPcbInspectionBenchScene(): SharedSimulationScene {
+  const passPos: readonly [number, number, number] = [-0.2, 0.16, 0.015];
+  return {
+    conveyors: [],
+    workpieces: [
+      {
+        id: "pcb-unit-1",
+        name: "Green PCB Assembly",
+        shape: "box",
+        position: [0.24, 0.0, 0.02],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.07,
+        sizeXyz: [0.09, 0.07, 0.018],
+        massKg: 0.1,
+        color: "#10b981",
+        colorName: "green",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "pcb-unit-2",
+        name: "Yellow Test Board",
+        shape: "box",
+        position: [0.24, -0.14, 0.02],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.07,
+        sizeXyz: [0.09, 0.07, 0.018],
+        massKg: 0.1,
+        color: "#eab308",
+        colorName: "yellow",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+    ],
+    obstacles: [
+      {
+        id: "obs-camera-gantry",
+        label: "Overhead Ring-Light Pillar",
+        shape: "cylinder",
+        x: 0.36,
+        y: 0.16,
+        z: 0.16,
+        sizeM: 0.055,
+        sizeXyz: [0.055, 0.055, 0.32],
+        yawDeg: 0,
+        color: "#64748b",
+      },
+    ],
+    zones: [
+      {
+        id: "zone-qc-stage",
+        name: "Yellow Vision QC Stage",
+        kind: "inspect",
+        shape: "circle",
+        position: [0.24, 0.0, 0.01],
+        sizeXyz: [0.16, 0.16, 0.01],
+        yawDeg: 0,
+        color: "#eab308",
+        colorName: "yellow",
+      },
+      {
+        id: "zone-green-place",
+        name: "Green Pass Bin",
+        kind: "place",
+        shape: "rect",
+        position: passPos,
+        sizeXyz: [0.14, 0.14, 0.014],
+        yawDeg: 0,
+        color: "#10b981",
+        colorName: "green",
+      },
+      {
+        id: "zone-reject-bin",
+        name: "Purple Rework Bin",
+        kind: "place",
+        shape: "rect",
+        position: [-0.2, -0.16, 0.015],
+        sizeXyz: [0.14, 0.14, 0.014],
+        yawDeg: 0,
+        color: "#9333ea",
+        colorName: "purple",
+      },
+    ],
+    dropZone: passPos,
+  };
+}
+
+export function createDualArmAssemblyScene(): SharedSimulationScene {
+  const outPos: readonly [number, number, number] = [0.34, 0.0, 0.24];
+  return {
+    conveyors: [],
+    workpieces: [
+      {
+        id: "housing-left",
+        name: "Blue Housing Shell",
+        shape: "box",
+        position: [0.22, 0.24, 0.26],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.052,
+        sizeXyz: [0.068, 0.05, 0.036],
+        massKg: 0.18,
+        color: "#2563eb",
+        colorName: "blue",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "core-right",
+        name: "Orange Actuator Core",
+        shape: "cylinder",
+        position: [0.22, -0.24, 0.26],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.042,
+        massKg: 0.16,
+        color: "#ea580c",
+        colorName: "orange",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "cap-left",
+        name: "Red Top Cap",
+        shape: "cube",
+        position: [0.32, 0.24, 0.26],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.04,
+        massKg: 0.09,
+        color: "#dc2626",
+        colorName: "red",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+    ],
+    obstacles: [
+      {
+        id: "obs-center-jig",
+        label: "Central Assembly Fixture",
+        shape: "box",
+        x: 0.26,
+        y: 0.0,
+        z: 0.12,
+        sizeM: 0.1,
+        sizeXyz: [0.1, 0.1, 0.2],
+        yawDeg: 0,
+        color: "#64748b",
+      },
+    ],
+    zones: [
+      {
+        id: "zone-left-feeder",
+        name: "Left Arm Feeder",
+        kind: "pick",
+        shape: "rect",
+        position: [0.26, 0.24, 0.23],
+        sizeXyz: [0.18, 0.14, 0.012],
+        yawDeg: 0,
+        color: "#2563eb",
+        colorName: "blue",
+      },
+      {
+        id: "zone-right-feeder",
+        name: "Right Arm Feeder",
+        kind: "pick",
+        shape: "rect",
+        position: [0.26, -0.24, 0.23],
+        sizeXyz: [0.18, 0.14, 0.012],
+        yawDeg: 0,
+        color: "#0891b2",
+        colorName: "cyan",
+      },
+      {
+        id: "zone-green-place",
+        name: "Green Finished Assembly",
+        kind: "place",
+        shape: "rect",
+        position: outPos,
+        sizeXyz: [0.16, 0.16, 0.014],
+        yawDeg: 0,
+        color: "#10b981",
+        colorName: "green",
+      },
+    ],
+    dropZone: outPos,
+  };
+}
+
+export function createWarehouseAislesScene(): SharedSimulationScene {
+  return {
+    conveyors: [],
+    workpieces: [
+      {
+        id: "tote-aisle-a",
+        name: "Blue Logistics Tote",
+        shape: "box",
+        position: [1.05, 0.72, 0.05],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.1,
+        sizeXyz: [0.14, 0.1, 0.09],
+        massKg: 2.0,
+        color: "#2563eb",
+        colorName: "blue",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "tote-aisle-b",
+        name: "Orange Dispatch Tote",
+        shape: "box",
+        position: [1.05, -0.72, 0.05],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.1,
+        sizeXyz: [0.14, 0.1, 0.09],
+        massKg: 1.8,
+        color: "#ea580c",
+        colorName: "orange",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+    ],
+    obstacles: [
+      {
+        id: "obs-rack-north",
+        label: "North Shelving Rack",
+        shape: "box",
+        x: 0.35,
+        y: 0.42,
+        z: 0.22,
+        sizeM: 0.2,
+        sizeXyz: [0.76, 0.18, 0.44],
+        yawDeg: 0,
+        color: "#475569",
+      },
+      {
+        id: "obs-rack-south",
+        label: "South Shelving Rack",
+        shape: "box",
+        x: 0.35,
+        y: -0.42,
+        z: 0.22,
+        sizeM: 0.2,
+        sizeXyz: [0.76, 0.18, 0.44],
+        yawDeg: 0,
+        color: "#475569",
+      },
+      {
+        id: "obs-pallet-pillar",
+        label: "End-Cap Support Column",
+        shape: "cylinder",
+        x: -0.68,
+        y: 0.0,
+        z: 0.22,
+        sizeM: 0.16,
+        sizeXyz: [0.16, 0.16, 0.44],
+        yawDeg: 0,
+        color: "#f43f5e",
+      },
+    ],
+    zones: [
+      {
+        id: "zone-wp-aisle-north",
+        name: "North Rack Dock",
+        kind: "waypoint",
+        shape: "rect",
+        position: [1.05, 0.72, 0.008],
+        sizeXyz: [0.36, 0.32, 0.012],
+        yawDeg: 0,
+        color: "#10b981",
+        colorName: "green",
+      },
+      {
+        id: "zone-wp-aisle-south",
+        name: "South Rack Dock",
+        kind: "waypoint",
+        shape: "rect",
+        position: [1.05, -0.72, 0.008],
+        sizeXyz: [0.36, 0.32, 0.012],
+        yawDeg: 0,
+        color: "#9333ea",
+        colorName: "purple",
+      },
+      {
+        id: "zone-wp-home",
+        name: "Home Charging Pad",
+        kind: "waypoint",
+        shape: "rect",
+        position: [-0.95, 0.0, 0.008],
+        sizeXyz: [0.34, 0.34, 0.012],
+        yawDeg: 0,
+        color: "#2563eb",
+        colorName: "blue",
+      },
+      {
+        id: "zone-forklift-keepout",
+        name: "Red Forklift Lane",
+        kind: "keep_out",
+        shape: "rect",
+        position: [0.35, 0.96, 0.008],
+        sizeXyz: [0.7, 0.22, 0.3],
+        yawDeg: 0,
+        color: "#dc2626",
+        colorName: "red",
+      },
+    ],
+    dropZone: [-0.95, 0.0, 0.008],
+  };
+}
+
+export function createMobileTendingFloorScene(): SharedSimulationScene {
+  const dropPos: readonly [number, number, number] = [0.85, -0.45, 0.38];
+  return {
+    conveyors: [],
+    workpieces: [
+      {
+        id: "billet-blue",
+        name: "Blue Machined Billet",
+        shape: "cylinder",
+        position: [0.82, 0.45, 0.42],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.052,
+        massKg: 0.65,
+        color: "#2563eb",
+        colorName: "blue",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+      {
+        id: "tote-yellow",
+        name: "Yellow Calibration Block",
+        shape: "cube",
+        position: [0.82, 0.32, 0.42],
+        velocity: [0, 0, 0],
+        acceleration: [0, 0, 0],
+        sizeM: 0.05,
+        massKg: 0.45,
+        color: "#eab308",
+        colorName: "yellow",
+        conveyorId: null,
+        beltOffsetM: 0,
+      },
+    ],
+    obstacles: [
+      {
+        id: "obs-center-barrier",
+        label: "Cell Divider Guard",
+        shape: "box",
+        x: 0.42,
+        y: 0.0,
+        z: 0.2,
+        sizeM: 0.16,
+        sizeXyz: [0.08, 0.36, 0.4],
+        yawDeg: 0,
+        color: "#f43f5e",
+      },
+      {
+        id: "obs-cnc-pedestal",
+        label: "CNC Pedestal Column",
+        shape: "box",
+        x: 1.05,
+        y: -0.45,
+        z: 0.18,
+        sizeM: 0.22,
+        sizeXyz: [0.24, 0.32, 0.36],
+        yawDeg: 0,
+        color: "#475569",
+      },
+      {
+        id: "obs-infeed-pedestal",
+        label: "Infeed Shelf Table",
+        shape: "box",
+        x: 1.05,
+        y: 0.42,
+        z: 0.18,
+        sizeM: 0.22,
+        sizeXyz: [0.24, 0.36, 0.36],
+        yawDeg: 0,
+        color: "#475569",
+      },
+    ],
+    zones: [
+      {
+        id: "zone-hera-pick",
+        name: "Infeed Shelf Pick",
+        kind: "pick",
+        shape: "rect",
+        position: [0.82, 0.42, 0.38],
+        sizeXyz: [0.24, 0.32, 0.015],
+        yawDeg: 0,
+        color: "#2563eb",
+        colorName: "blue",
+      },
+      {
+        id: "zone-green-place",
+        name: "Green CNC Chuck Drop",
+        kind: "place",
+        shape: "rect",
+        position: dropPos,
+        sizeXyz: [0.24, 0.3, 0.015],
+        yawDeg: 0,
+        color: "#10b981",
+        colorName: "green",
+      },
+      {
+        id: "zone-hera-dock",
+        name: "Hera Home Dock",
+        kind: "waypoint",
+        shape: "rect",
+        position: [-0.45, 0.0, 0.01],
+        sizeXyz: [0.42, 0.42, 0.012],
+        yawDeg: 0,
+        color: "#0891b2",
+        colorName: "cyan",
+      },
+    ],
+    dropZone: dropPos,
+  };
+}
+
 export function createDefaultSharedScene(reachM = 0.56): SharedSimulationScene {
   return createIndustrialSortScene(reachM);
 }
@@ -678,6 +1320,7 @@ export function createDefaultSceneForRobotArchetype(
 ): SharedSimulationScene {
   if (archetype === "bimanual") return createBimanualWorkbenchScene();
   if (archetype === "amr_diff") return createAmrNavigationArenaScene();
+  if (archetype === "mobile_manipulator") return createMobileTendingFloorScene();
   if (archetype === "gimbal") return createOpticalRangeScene();
   return createIndustrialSortScene(reachM);
 }
@@ -843,75 +1486,181 @@ export const HIYELX_ENVIRONMENT_TEMPLATES: readonly EnvironmentTemplateSpec[] = 
   {
     id: "env-tpl-industrial-sort",
     name: "Industrial Pick & Sort Cell",
+    category: "manipulation",
+    difficulty: "Standard",
+    recommendedRobots: ["Discobolus A6", "Kouros S5"],
+    recommendedArchetypes: ["arm"],
+    visibility: "community",
+    publisher: "hiyelx",
+    verified: true,
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
+    summary:
+      "Color-tagged Blue Cube, Red Cylinder, and Yellow Cube with Green & Purple Place Zones, infeed conveyor, and rectangular safety barrier.",
+    readme:
+      "Verified @hiyelx workcell designed for Discobolus A6, Kouros S5, and multi-step pick-and-place Python SDK workflows.",
+    buildScene: (reachM = 0.56) => createIndustrialSortScene(reachM),
+  },
+  {
+    id: "env-tpl-desktop-kitting",
+    name: "Precision Desktop Kitting Tray",
+    category: "manipulation",
+    difficulty: "Starter",
+    recommendedRobots: ["Kouros S5", "Discobolus A6"],
+    recommendedArchetypes: ["arm"],
+    visibility: "community",
+    publisher: "hiyelx",
+    verified: true,
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
+    summary:
+      "Compact 460 mm benchtop layout with feeder tray, 3 small color-coded modules, and dual Green/Purple kit slots. Ideal for first-time Pick & Place.",
+    readme:
+      "Beginner-friendly obstacle-free tabletop workspace tailored to HIYELX Kouros S5 and Discobolus A6 Python quickstarts.",
+    buildScene: (reachM = 0.46) => createDesktopKittingScene(reachM),
+  },
+  {
+    id: "env-tpl-palletizing-bay",
+    name: "CNC & Palletizing Bay",
+    category: "manipulation",
+    difficulty: "Advanced",
+    recommendedRobots: ["Discobolus A6", "Hera M6"],
     recommendedArchetypes: ["arm", "mobile_manipulator"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,
-    publishedAt: "2026-12-17",
-    version: "2.0.0",
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
     summary:
-      "Color-tagged Blue Cube, Red Cylinder, and Yellow Cube with Green & Purple Place Zones, infeed conveyor, and rectangular safety barrier.",
+      "Heavy-duty 850 mm reach cell with carton infeed conveyor, Euro-pallet drop bay, safety light-curtain pillar, and operator keep-out zone.",
     readme:
-      "Verified @hiyelx workcell designed for Discobolus A6, Kouros S5, Hera M6, and HIYELX Cortex multi-step pick-and-place commands.",
-    buildScene: (reachM = 0.56) => createIndustrialSortScene(reachM),
+      "Full-reach industrial palletizing scene calibrated for Discobolus A6 (5 kg payload) and Hera M6.",
+    buildScene: (reachM = 0.85) => createPalletizingBayScene(reachM),
+  },
+  {
+    id: "env-tpl-pcb-inspection",
+    name: "Optical QC & Inspection Bench",
+    category: "assembly",
+    difficulty: "Standard",
+    recommendedRobots: ["Kouros S5", "Discobolus A6"],
+    recommendedArchetypes: ["arm"],
+    visibility: "community",
+    publisher: "hiyelx",
+    verified: true,
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
+    summary:
+      "PCB visual inspection station featuring Yellow QC stage, overhead ring-light pillar obstacle, and Pass / Rework sorting bins.",
+    readme:
+      "Designed for wrist RGB-D camera capture (`camera.capture()`) and automated pass/reject sorting with Kouros S5 or Discobolus A6.",
+    buildScene: () => createPcbInspectionBenchScene(),
   },
   {
     id: "env-tpl-bimanual-workbench",
     name: "Bimanual Tabletop Workbench",
+    category: "assembly",
+    difficulty: "Standard",
+    recommendedRobots: ["Laocoon B8"],
     recommendedArchetypes: ["bimanual"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,
-    publishedAt: "2026-12-08",
-    version: "2.0.0",
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
     summary:
-      "Dual-arm bench layout with left/right workpieces, Center Handover Zone, and symmetric Green & Purple Place Zones.",
+      "Dual-arm bench layout with symmetric left/right workpieces, Center Handover Zone, and dual Green & Purple Place Zones.",
     readme:
       "Verified @hiyelx workbench tailored for HIYELX Laocoon B8 synchronized dual-arm sorting and center handover tasks.",
     buildScene: () => createBimanualWorkbenchScene(),
   },
   {
-    id: "env-tpl-amr-arena",
-    name: "AMR Navigation Arena",
-    recommendedArchetypes: ["amr_diff"],
+    id: "env-tpl-dual-arm-assembly",
+    name: "Dual-Arm Electronics Assembly",
+    category: "assembly",
+    difficulty: "Advanced",
+    recommendedRobots: ["Laocoon B8"],
+    recommendedArchetypes: ["bimanual"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,
-    publishedAt: "2026-12-08",
-    version: "2.0.0",
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
     summary:
-      "Conveyor-free 2.6 m × 2.6 m navigation arena with prism walls, cylindrical column, Station A/B/Dock waypoints, and Red Keep-Out Zone.",
+      "Left/right arm feeder trays, central assembly fixture jig, 3 mating enclosure parts, and finished-assembly output pad.",
     readme:
-      "Verified @hiyelx mobile navigation floor tailored for HIYELX Lagari R2 2D Hybrid A* waypoint patrols and keep-out avoidance.",
+      "Coordinated bimanual mating benchmark for HIYELX Laocoon B8 dual-arm assembly and 500 Hz Forge contact physics.",
+    buildScene: () => createDualArmAssemblyScene(),
+  },
+  {
+    id: "env-tpl-amr-arena",
+    name: "AMR Navigation Arena",
+    category: "mobile",
+    difficulty: "Starter",
+    recommendedRobots: ["Lagari R2", "Hera M6"],
+    recommendedArchetypes: ["amr_diff", "mobile_manipulator"],
+    visibility: "community",
+    publisher: "hiyelx",
+    verified: true,
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
+    summary:
+      "Open 2.6 m × 2.6 m navigation arena with corridor partition wall, cylindrical column, Station A/B/Dock waypoints, and Red Keep-Out Zone.",
+    readme:
+      "Verified @hiyelx mobile navigation floor tailored for HIYELX Lagari R2 waypoint patrols and keep-out avoidance.",
     buildScene: () => createAmrNavigationArenaScene(),
   },
   {
-    id: "env-tpl-optical-range",
-    name: "Optical Tracking & Inspection Range",
-    recommendedArchetypes: ["gimbal"],
+    id: "env-tpl-warehouse-aisles",
+    name: "Warehouse Aisle & Rack Corridor",
+    category: "mobile",
+    difficulty: "Advanced",
+    recommendedRobots: ["Lagari R2", "Hera M6"],
+    recommendedArchetypes: ["amr_diff", "mobile_manipulator"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,
-    publishedAt: "2026-12-08",
-    version: "2.0.0",
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
     summary:
-      "Elevated color-coded optical beacons and sector inspection zones calibrated for forward +X pan-tilt visual tracking.",
+      "Parallel shelving rack corridors, end-cap support column, North/South rack docks, Home Charging Pad, and Red Forklift Keep-Out Lane.",
     readme:
-      "Verified @hiyelx optical test range tailored for optical gimbal visual lock-on and sector sweep routines.",
-    buildScene: () => createOpticalRangeScene(),
+      "Structured intralogistics corridor scene for HIYELX Lagari R2 and Hera M6 multi-waypoint navigation routines.",
+    buildScene: () => createWarehouseAislesScene(),
+  },
+  {
+    id: "env-tpl-mobile-tending",
+    name: "Mobile Machine-Tending Floor",
+    category: "mobile_manipulation",
+    difficulty: "Standard",
+    recommendedRobots: ["Hera M6"],
+    recommendedArchetypes: ["mobile_manipulator"],
+    visibility: "community",
+    publisher: "hiyelx",
+    verified: true,
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
+    summary:
+      "Dual-station tending floor with Infeed Shelf Pick table, CNC Chuck Drop pedestal, divider guard, graspable billets, and Hera Home Dock.",
+    readme:
+      "Purpose-built for HIYELX Hera M6 (AMR + 6-DOF arm): drive to infeed shelf, pick billet, transit around divider, and load CNC chuck.",
+    buildScene: () => createMobileTendingFloorScene(),
   },
   {
     id: "env-tpl-clean-bench",
     name: "Clean Lab Floor",
+    category: "sandbox",
+    difficulty: "Starter",
+    recommendedRobots: ["Discobolus A6", "Kouros S5", "Laocoon B8", "Lagari R2", "Hera M6"],
     recommendedArchetypes: ["arm", "bimanual", "amr_diff", "mobile_manipulator", "gimbal"],
     visibility: "community",
     publisher: "hiyelx",
     verified: true,
-    publishedAt: "2026-12-08",
-    version: "2.0.0",
+    publishedAt: "2026-12-18",
+    version: "2.1.0",
     summary:
-      "Unobstructed free-space floor with a single Green Place Zone — start from scratch and add custom obstacles, zones, or parts.",
-    readme: "Verified @hiyelx clean floor. Add multi-shape obstacles, semantic zones, and color-tagged objects as needed.",
+      "Unobstructed free-space floor with a single Green Place Zone — ideal for baseline calibration or importing a custom environment.yaml.",
+    readme:
+      "Verified @hiyelx clean baseline floor. Switch to the Code tab to upload or edit your own environment.yaml v2 file.",
     buildScene: () => ({
       conveyors: [],
       workpieces: [],
@@ -937,21 +1686,30 @@ export const HIYELX_ENVIRONMENT_TEMPLATES: readonly EnvironmentTemplateSpec[] = 
 const LEGACY_ENV_TEMPLATE_MAP: Readonly<Record<string, string>> = {
   "env-tpl-conveyor-pick": "env-tpl-industrial-sort",
   "env-tpl-obstacle-course": "env-tpl-amr-arena",
+  "env-tpl-optical-range": "env-tpl-pcb-inspection",
 };
 
 export const ENVIRONMENT_ASSISTED_RECIPES: readonly EnvironmentAssistedRecipe[] = [
   {
     id: "env-assist-industrial-sort",
-    title: "Industrial Pick & Sort Cell (Cortex Ready)",
-    badge: "Arm · Multi-Zone",
+    title: "Industrial Pick & Sort Cell",
+    badge: "Discobolus A6 · Multi-Zone",
     description:
-      "Configures Blue Cube, Red Cylinder, Yellow Cube, Green & Purple Place Zones, infeed conveyor, and rectangular barrier.",
+      "Blue Cube, Red Cylinder, Yellow Cube, Green & Purple Place Zones, infeed conveyor, and rectangular barrier.",
     templateId: "env-tpl-industrial-sort",
+  },
+  {
+    id: "env-assist-desktop-kitting",
+    title: "Precision Desktop Kitting Tray",
+    badge: "Kouros S5 · Starter",
+    description:
+      "Compact tabletop feeder tray with 3 modules and dual kit slots for first-time Python Pick & Place.",
+    templateId: "env-tpl-desktop-kitting",
   },
   {
     id: "env-assist-bimanual-bench",
     title: "Bimanual Handover Workbench",
-    badge: "Dual-Arm · Handover",
+    badge: "Laocoon B8 · Dual-Arm",
     description:
       "Symmetric left/right workpieces, Center Handover Zone, and dual Green/Purple drop zones for Laocoon B8.",
     templateId: "env-tpl-bimanual-workbench",
@@ -959,18 +1717,18 @@ export const ENVIRONMENT_ASSISTED_RECIPES: readonly EnvironmentAssistedRecipe[] 
   {
     id: "env-assist-amr-arena",
     title: "AMR Corridor & Waypoint Arena",
-    badge: "Mobile · Hybrid A*",
+    badge: "Lagari R2 · Mobile",
     description:
-      "Clears conveyors and builds corridor partition walls, Station A/B/Dock waypoints, and Red Keep-Out zone for Nike R2.",
+      "Corridor partition walls, Station A/B/Dock waypoints, and Red Keep-Out zone for Lagari R2.",
     templateId: "env-tpl-amr-arena",
   },
   {
-    id: "env-assist-optical-range",
-    title: "Optical Gimbal Target Range",
-    badge: "Gimbal · Vision Lock",
+    id: "env-assist-mobile-tending",
+    title: "Mobile Machine-Tending Floor",
+    badge: "Hera M6 · AMR + Arm",
     description:
-      "Places elevated Blue/Red/Yellow optical beacons and inspection sectors for Apollo G2.",
-    templateId: "env-tpl-optical-range",
+      "Infeed shelf pick table, CNC chuck drop pedestal, divider barrier, and Hera Home Dock for mobile manipulation.",
+    templateId: "env-tpl-mobile-tending",
   },
 ];
 

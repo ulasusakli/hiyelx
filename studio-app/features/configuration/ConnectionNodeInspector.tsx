@@ -1,5 +1,7 @@
 import { useState } from "react";
 import {
+  Activity,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -15,12 +17,17 @@ import {
   Trash2,
   Wifi,
 } from "lucide-react";
+import type { StudioApiClient } from "@hiyelx/api-client";
 import type { BackendMode, PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
-import { slugifyName, type MachinePart } from "@hiyelx/workspace-engine";
+import {
+  normalizeComputeTarget,
+  slugifyName,
+  type MachineComputeTarget,
+  type MachinePart,
+} from "@hiyelx/workspace-engine";
 import type { ConnectionNodeSelection } from "./ConnectionTopologyCanvas.tsx";
 import {
   formatSimulationHost,
-  HIYELX_SIM_ENGINES,
   resolveHiyelxSimEngine,
   type ForgeKernelStatus,
 } from "./simulationEngines.ts";
@@ -35,6 +42,8 @@ export interface WorkspaceRemoteMachineOption {
 
 interface ConnectionNodeInspectorProps {
   readonly machineSlug: string;
+  readonly computeTarget: MachineComputeTarget;
+  readonly workspacePhysicsEngine: PhysicsEngine;
   readonly mainPartId: string;
   readonly mainTickRateHz: number;
   readonly selectedNode: ConnectionNodeSelection;
@@ -44,10 +53,13 @@ interface ConnectionNodeInspectorProps {
   readonly robotConfig: RobotConfig | null;
   readonly connectedOrigin: string | null;
   readonly connectionError: string | null;
+  readonly apiClient?: StudioApiClient | null;
   readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly cliStartCommand: string;
   readonly onConnectLaunchUrl: (url: string) => void;
   readonly onDisconnectLiveHost: () => void;
+  readonly onChangeComputeTarget?: (target: MachineComputeTarget) => void;
+  readonly onOpenWorkspaceSettings?: () => void;
   readonly onUpdateRobotMetadata: (patch: {
     backend?: BackendMode;
     physics_engine?: PhysicsEngine;
@@ -61,6 +73,7 @@ interface ConnectionNodeInspectorProps {
         MachinePart,
         | "name"
         | "host"
+        | "status"
         | "tickRateHz"
         | "heartbeatTimeoutMs"
         | "prefix"
@@ -78,6 +91,8 @@ const CUSTOM_REMOTE_VALUE = "__custom__";
 
 export function ConnectionNodeInspector({
   machineSlug,
+  computeTarget,
+  workspacePhysicsEngine,
   mainPartId,
   mainTickRateHz,
   selectedNode,
@@ -87,10 +102,13 @@ export function ConnectionNodeInspector({
   robotConfig,
   connectedOrigin,
   connectionError,
+  apiClient = null,
   forgeKernelStatus = null,
   cliStartCommand,
   onConnectLaunchUrl,
   onDisconnectLiveHost,
+  onChangeComputeTarget,
+  onOpenWorkspaceSettings,
   onUpdateRobotMetadata,
   onAddPart,
   onUpdatePart,
@@ -102,6 +120,11 @@ export function ConnectionNodeInspector({
   const [externalHostOpen, setExternalHostOpen] = useState(false);
   const [advancedTimingOpen, setAdvancedTimingOpen] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
+  const [pingResult, setPingResult] = useState<{
+    readonly ok: boolean;
+    readonly text: string;
+  } | null>(null);
+  const [pinging, setPinging] = useState(false);
 
   // Inline Add Part form state (stays inside Connection tab)
   const [newPartRole, setNewPartRole] = useState<"sub_part" | "remote_part">("sub_part");
@@ -112,8 +135,45 @@ export function ConnectionNodeInspector({
   );
   const [newPartAccess, setNewPartAccess] = useState<"read_only" | "read_write">("read_only");
 
-  const isHardware = (robotConfig?.backend ?? "sim") === "hardware";
-  const activeSimEngine = resolveHiyelxSimEngine(robotConfig?.physics_engine);
+  const normalizedComputeTarget = normalizeComputeTarget(computeTarget);
+  const isHardware =
+    normalizedComputeTarget === "edge-hardware" || (robotConfig?.backend ?? "sim") === "hardware";
+  const activeSimEngine = resolveHiyelxSimEngine(workspacePhysicsEngine);
+
+  async function handlePingHost(part: MachinePart) {
+    setPinging(true);
+    const start = performance.now();
+    try {
+      if (apiClient && connectedOrigin) {
+        const meta = await apiClient.fetchMeta();
+        const elapsed = Math.max(1, Math.round(performance.now() - start));
+        onUpdatePart(part.id, { status: "online" });
+        const msg = `Host reachable · v${meta.host_version} (${elapsed} ms)`;
+        setPingResult({ ok: true, text: msg });
+        onStatusMessage(msg);
+      } else if (!isHardware) {
+        const elapsed = Math.max(1, Math.round(performance.now() - start));
+        const nextStatus: MachinePart["status"] =
+          part.status === "online" ? "online" : "simulated";
+        onUpdatePart(part.id, { status: nextStatus });
+        const msg = `Local loopback 127.0.0.1 ready (${elapsed} ms · ${activeSimEngine.brandName})`;
+        setPingResult({ ok: true, text: msg });
+        onStatusMessage(msg);
+      } else {
+        const hostLabel = part.host || `${machineSlug}.local`;
+        const msg = `No live SSE session to ${hostLabel}. Start hiyelx-agent on host or attach Launch URL.`;
+        setPingResult({ ok: false, text: msg });
+        onStatusMessage(msg);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Host health ping failed";
+      setPingResult({ ok: false, text: msg });
+      onUpdatePart(part.id, { status: "offline" });
+      onStatusMessage(msg);
+    } finally {
+      setPinging(false);
+    }
+  }
 
   function handleCopyCli() {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -366,148 +426,179 @@ export function ConnectionNodeInspector({
             </div>
           </div>
 
-          {/* MAIN PART: Execution Mode Switch + Branded HIYELX Simulation Engines */}
-          {selectedPart.role === "main" && robotConfig && (
+          {/* MAIN PART: Compute Host + Live Status + Read-Only Workspace Simulation Engine */}
+          {selectedPart.role === "main" && (
             <div className="space-y-3">
+              {/* 1. Compute Host (1:1 synced with New Machine & Fleet Console) */}
               <div>
-                <p className="text-[11px] font-semibold text-slate-700">Execution Mode</p>
+                <p className="text-[11px] font-semibold text-slate-700">Compute Host</p>
                 <div
                   role="group"
-                  aria-label="Execution Mode"
+                  aria-label="Compute Host"
                   className="mt-1 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5"
                 >
                   {(
                     [
-                      { id: "sim" as const, label: "Simulation" },
-                      { id: "hardware" as const, label: "Hardware" },
+                      {
+                        id: "local-runtime" as const,
+                        label: "Local Runtime",
+                        hint: "127.0.0.1",
+                      },
+                      {
+                        id: "edge-hardware" as const,
+                        label: "Edge Hardware",
+                        hint: "Linux / Jetson",
+                      },
                     ] as const
-                  ).map((mode) => {
-                    const active = robotConfig.backend === mode.id;
+                  ).map((target) => {
+                    const active = normalizedComputeTarget === target.id;
                     return (
                       <button
-                        key={mode.id}
+                        key={target.id}
                         type="button"
                         aria-pressed={active}
-                        onClick={() => onUpdateRobotMetadata({ backend: mode.id })}
-                        className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                        onClick={() => {
+                          setPingResult(null);
+                          if (onChangeComputeTarget) {
+                            onChangeComputeTarget(target.id);
+                          } else {
+                            onUpdateRobotMetadata({
+                              backend: target.id === "edge-hardware" ? "hardware" : "sim",
+                            });
+                          }
+                          onStatusMessage(
+                            target.id === "edge-hardware"
+                              ? `Switched host to Edge Hardware (${selectedPart.host || `${machineSlug}.local`}).`
+                              : "Switched host to Local Runtime (127.0.0.1).",
+                          );
+                        }}
+                        className={`rounded-lg px-2 py-1.5 text-center transition ${
                           active
-                            ? "bg-white text-slate-950 shadow-2xs"
+                            ? "bg-white text-[#111317] shadow-2xs"
                             : "text-slate-500 hover:text-slate-900"
                         }`}
                       >
-                        {mode.label}
+                        <span className="block text-[11px] font-semibold">{target.label}</span>
+                        <span className="block font-mono text-[9.5px] text-slate-400">
+                          {target.hint}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* 2-Tier HIYELX Branded Simulation Engine Selector (Simulation Mode ONLY) */}
-              {!isHardware && (
-                <div className="space-y-2">
-                  <p className="text-[11px] font-semibold text-slate-700">Simulation Engine</p>
-                  <div
-                    role="radiogroup"
-                    aria-label="HIYELX Simulation Engine"
-                    className="space-y-2"
+              {/* 2. Live Host Status & Ping Diagnostics */}
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] font-semibold text-slate-700">
+                    Host Status
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pinging}
+                    onClick={() => {
+                      void handlePingHost(selectedPart);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 transition hover:border-[#111317] hover:text-[#111317] disabled:opacity-50"
                   >
-                    {HIYELX_SIM_ENGINES.map((engine) => {
-                      const active = activeSimEngine.id === engine.id;
-                      const isForge = engine.id === "forge";
-                      const forgeReady = isForge && forgeKernelStatus?.available === true;
-                      const forgeMissing = isForge && forgeKernelStatus?.available === false;
-                      const badgeText = forgeReady
-                        ? `Active · v${forgeKernelStatus.version ?? "3+"}`
-                        : forgeMissing
-                          ? "Install Kernel"
-                          : engine.statusBadge;
-                      const badgeClass =
-                        engine.readyNow || forgeReady
-                          ? "bg-emerald-50 text-emerald-700"
-                          : forgeMissing
-                            ? "bg-amber-50 text-amber-700"
-                            : "bg-indigo-50 text-indigo-700";
-
-                      return (
-                        <div key={engine.id} className="space-y-1.5">
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() =>
-                              onUpdateRobotMetadata({ physics_engine: engine.configValue })
-                            }
-                            className={`w-full rounded-xl border p-2.5 text-left transition ${
-                              active
-                                ? "border-blue-600 bg-blue-50/50 ring-2 ring-blue-500/12"
-                                : "border-slate-200 bg-white hover:border-blue-300"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-950">
-                                {engine.id === "pulse" ? (
-                                  <Cpu className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                                ) : (
-                                  <Sparkles
-                                    className="h-3.5 w-3.5 text-indigo-600"
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                {engine.brandName}
-                              </span>
-                              <span
-                                className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold ${badgeClass}`}
-                              >
-                                {badgeText}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[10.5px] leading-snug text-slate-500">
-                              {engine.description}
-                            </p>
-                          </button>
-
-                          {isForge && active && forgeMissing && (
-                            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-2.5 py-1.5">
-                              <code className="truncate font-mono text-[10px] text-amber-900">
-                                {forgeKernelStatus.installCommand ?? "uv add 'hiyelx[mujoco]'"}
-                              </code>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const cmd =
-                                    forgeKernelStatus.installCommand ?? "uv add 'hiyelx[mujoco]'";
-                                  if (typeof navigator !== "undefined" && navigator.clipboard) {
-                                    void navigator.clipboard.writeText(cmd);
-                                  }
-                                  onStatusMessage(`Copied Forge install command: ${cmd}`);
-                                }}
-                                className="shrink-0 rounded-md border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
-                              >
-                                Copy
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Auto-Managed HIYELX Virtual Simulation Address (Zero Hostname/Timing Clutter!) */}
-                  <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold text-slate-500 uppercase">
-                        Virtual Sim Host
-                      </span>
-                      <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-700">
-                        Auto
-                      </span>
-                    </div>
-                    <p className="mt-1 truncate font-mono text-[10.5px] text-slate-700">
-                      {formatSimulationHost(machineSlug)}
-                    </p>
-                  </div>
+                    <Activity className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                    {pinging ? "Pinging…" : "Ping Host"}
+                  </button>
                 </div>
-              )}
+
+                <div
+                  role="group"
+                  aria-label="Host online status"
+                  className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-white p-0.5"
+                >
+                  {(
+                    [
+                      { id: "online" as const, label: "Online", dot: "bg-emerald-500" },
+                      { id: "simulated" as const, label: "Simulated", dot: "bg-blue-500" },
+                      { id: "offline" as const, label: "Offline", dot: "bg-rose-500" },
+                    ] as const
+                  ).map((st) => {
+                    const effective = connectedOrigin ? "online" : selectedPart.status;
+                    const active = effective === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          onUpdatePart(selectedPart.id, { status: st.id });
+                          onStatusMessage(`Main host status set to ${st.label.toUpperCase()}.`);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md py-1 text-[10.5px] font-semibold transition ${
+                          active
+                            ? "bg-[#111317] text-white"
+                            : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                        }`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} aria-hidden="true" />
+                        {st.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {pingResult && (
+                  <p
+                    role="status"
+                    className={`rounded-lg border px-2 py-1 font-mono text-[10px] ${
+                      pingResult.ok
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : "border-amber-200 bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {pingResult.text}
+                  </p>
+                )}
+              </div>
+
+              {/* 3. Inherited Workspace Simulation Engine (Single Source of Truth — Read-Only) */}
+              <div
+                aria-label="Inherited Workspace Simulation Engine"
+                className="rounded-xl border border-slate-200 bg-white p-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
+                    Workspace Engine
+                  </span>
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-600">
+                    Inherited
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[#111317]">
+                    {activeSimEngine.id === "pulse" ? (
+                      <Cpu className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                    )}
+                    {activeSimEngine.brandName}
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {activeSimEngine.id === "forge" ? "500 Hz" : "50 Hz"}
+                  </span>
+                </div>
+                {activeSimEngine.id === "forge" && forgeKernelStatus?.available === false && (
+                  <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 font-mono text-[9.5px] text-amber-900">
+                    Install kernel: {forgeKernelStatus.installCommand ?? "uv add 'hiyelx[mujoco]'"}
+                  </p>
+                )}
+                {onOpenWorkspaceSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenWorkspaceSettings}
+                    className="mt-2 inline-flex items-center gap-1 text-[10.5px] font-semibold text-blue-600 hover:underline"
+                  >
+                    Change in Workspace Settings
+                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -552,14 +643,14 @@ export function ConnectionNodeInspector({
             </div>
           )}
 
-          {/* Hostname / Local IP (Hardware Mode for Main & Sub-Parts) */}
-          {selectedPart.role !== "remote_part" && isHardware && (
+          {/* Hostname / Local IP (Always visible for Main Part & Hardware Sub-Parts) */}
+          {(selectedPart.role === "main" || (selectedPart.role === "sub_part" && isHardware)) && (
             <div>
               <label
                 htmlFor="conn-part-host"
                 className="block text-[11px] font-semibold text-slate-700"
               >
-                Hostname / Local IP
+                {isHardware ? "Hostname / LAN IP" : "Local Host Address"}
               </label>
               <input
                 id="conn-part-host"
@@ -620,8 +711,8 @@ export function ConnectionNodeInspector({
             </>
           )}
 
-          {/* Hardware-Only Timing Controls (Hidden completely in Simulation!) */}
-          {isHardware && (
+          {/* Runtime Timing Controls (Always accessible on Main & Sub-Parts) */}
+          {selectedPart.role !== "remote_part" && (
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/50">
               <button
                 type="button"
@@ -692,12 +783,12 @@ export function ConnectionNodeInspector({
             </div>
           )}
 
-          {/* Hardware-Only Local Runtime CLI Snippet (for Main Part) */}
-          {selectedPart.role === "main" && isHardware && (
-            <div className="rounded-xl border border-slate-200 bg-slate-950 p-3 text-slate-100">
+          {/* Local / Edge Runtime CLI Snippet (Always visible on Main Part) */}
+          {selectedPart.role === "main" && (
+            <div className="rounded-xl border border-slate-200 bg-[#111317] p-3 text-slate-100">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[9.5px] font-semibold text-blue-300 uppercase">
-                  Hardware Runtime CLI
+                  {isHardware ? "Edge Host Agent CLI" : "Local StudioHost CLI"}
                 </span>
                 <button
                   type="button"

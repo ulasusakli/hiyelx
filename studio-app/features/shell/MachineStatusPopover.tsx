@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import type { LiveMachineState } from "@hiyelx/api-client";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
-import type { MachineFleetRecord } from "@hiyelx/workspace-engine";
+import { normalizeComputeTarget, type MachineFleetRecord } from "@hiyelx/workspace-engine";
 
 export interface MachineStatusPopoverProps {
   readonly machine: MachineFleetRecord;
@@ -50,9 +50,15 @@ export function MachineStatusPopover({
   const [launchUrlDraft, setLaunchUrlDraft] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const isLive = connectedOrigin !== null;
+  const mainPart = machine.parts.find((p) => p.role === "main") ?? machine.parts[0] ?? null;
+  const computeTarget = normalizeComputeTarget(machine.computeTarget);
+  const isLive = connectedOrigin !== null || mainPart?.status === "online";
+  const isOffline = !isLive && mainPart?.status === "offline";
   const partName = `${machine.slug}-main`;
   const worldObjectCount = liveExternalState?.world_objects?.length ?? 0;
+  const displayHost = connectedOrigin
+    ? connectedOrigin.replace("http://", "")
+    : mainPart?.host ?? (computeTarget === "edge-hardware" ? `${machine.slug}.local` : "127.0.0.1");
 
   const engineLabel =
     physicsEngine === "mujoco"
@@ -134,14 +140,18 @@ export function MachineStatusPopover({
         className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-wide transition ${
           isLive
             ? "border-emerald-300/90 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/90"
-            : "border-slate-200 bg-slate-100/90 text-slate-700 hover:border-slate-300 hover:bg-slate-200/70"
+            : isOffline
+              ? "border-rose-300/90 bg-rose-50 text-rose-800 hover:bg-rose-100/90"
+              : "border-slate-200 bg-slate-100/90 text-slate-700 hover:border-slate-300 hover:bg-slate-200/70"
         }`}
       >
         <Cpu
-          className={`h-3 w-3 ${isLive ? "text-emerald-600" : "text-slate-500"}`}
+          className={`h-3 w-3 ${
+            isLive ? "text-emerald-600" : isOffline ? "text-rose-600" : "text-slate-500"
+          }`}
           aria-hidden="true"
         />
-        <span>{isLive ? "ONLINE" : "LOCAL UI"}</span>
+        <span>{isLive ? "ONLINE" : isOffline ? "OFFLINE" : "LOCAL UI"}</span>
         {open ? (
           <ChevronUp className="h-3 w-3 opacity-75" aria-hidden="true" />
         ) : (
@@ -162,7 +172,7 @@ export function MachineStatusPopover({
                 {partName}
               </span>
               <span className="rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                main
+                {computeTarget === "edge-hardware" ? "edge" : "local"}
               </span>
             </div>
 
@@ -170,15 +180,17 @@ export function MachineStatusPopover({
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold ${
                 isLive
                   ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-slate-200 bg-slate-100 text-slate-600"
+                  : isOffline
+                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                    : "border-slate-200 bg-slate-100 text-slate-600"
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  isLive ? "bg-emerald-500" : "bg-slate-400"
+                  isLive ? "bg-emerald-500" : isOffline ? "bg-rose-500" : "bg-slate-400"
                 }`}
               />
-              {isLive ? "Live" : "UI Preview"}
+              {isLive ? "Live" : isOffline ? "Edge Offline" : "UI Preview"}
             </span>
           </div>
 
@@ -193,7 +205,7 @@ export function MachineStatusPopover({
             <div>
               <span className="block text-[10px] font-medium text-slate-400">Host</span>
               <span className="mt-0.5 block truncate font-mono text-[10.5px] font-semibold text-slate-800">
-                {connectedOrigin ? connectedOrigin.replace("http://", "") : "Standalone UI"}
+                {displayHost}
               </span>
             </div>
             <div>

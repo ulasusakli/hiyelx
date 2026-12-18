@@ -42,27 +42,27 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     expect(screen.getByRole("button", { name: "Workspace Settings" })).toBeInTheDocument();
   });
 
-  it("provisions a hardware-profiled machine (Target Compute Host + Simulation Engine) and supports Import YAML / Starter", () => {
+  it("provisions a single-flow machine (Robot Platform + 2-mode Compute Host, Workspace-inherited Simulation Engine, secondary YAML import)", () => {
     render(<StudioApp />);
 
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
     const dialog = screen.getByRole("dialog", { name: "Create New Machine" });
 
-    const modeTabs = within(dialog).getByRole("tablist", { name: "Machine creation mode" });
-    expect(within(modeTabs).getByRole("tab", { name: "Provision Host" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // Single-flow modal: NO redundant Provision/Import tab split and NO per-machine Simulation Engine picker
+    expect(within(dialog).queryByRole("tablist", { name: "Machine creation mode" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("radiogroup", { name: "Machine simulation engine" })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("HIYELX Pulse · 50 Hz");
+    expect(within(dialog).getByRole("button", { name: "Import robot.yaml" })).toBeInTheDocument();
 
-    const computeGroup = within(dialog).getByRole("radiogroup", { name: "Target compute host" });
-    const orinRadio = within(computeGroup).getByRole("radio", { name: /NVIDIA Jetson Orin/i });
-    fireEvent.click(orinRadio);
-    expect(orinRadio).toHaveAttribute("aria-checked", "true");
+    // 2 clean Compute Host modes: Local Runtime vs Edge Hardware
+    const computeGroup = within(dialog).getByRole("radiogroup", { name: "Compute host target" });
+    const edgeRadio = within(computeGroup).getByRole("radio", { name: /Edge Hardware/i });
+    fireEvent.click(edgeRadio);
+    expect(edgeRadio).toHaveAttribute("aria-checked", "true");
 
-    const engineGroup = within(dialog).getByRole("radiogroup", { name: "Machine simulation engine" });
-    const forgeRadio = within(engineGroup).getByRole("radio", { name: /Forge · 500Hz/i });
-    fireEvent.click(forgeRadio);
-    expect(forgeRadio).toHaveAttribute("aria-checked", "true");
+    // Pick Blank Machine to verify empty hardware spec plate
+    const robotGroup = within(dialog).getByRole("radiogroup", { name: "Robot platform selection" });
+    fireEvent.click(within(robotGroup).getByRole("radio", { name: /Blank Machine/i }));
 
     fireEvent.change(within(dialog).getByLabelText("Machine Name"), {
       target: { value: "Orin Cell 01" },
@@ -74,21 +74,13 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 
     const card = screen.getByRole("button", { name: "Orin Cell 01" });
-    expect(card).toHaveTextContent("JETSON ORIN");
-    expect(card).toHaveTextContent("HIYELX Forge");
+    expect(card).toHaveTextContent("EDGE · LINUX/JETSON");
+    expect(card).toHaveTextContent("HIYELX Pulse");
     expect(card).toHaveTextContent("orin-cell-01.local");
     expect(card).toHaveTextContent("No robot bound");
-
-    // Verify Import YAML / Starter tab inside New Machine modal
-    fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
-    const dialog2 = screen.getByRole("dialog", { name: "Create New Machine" });
-    const modeTabs2 = within(dialog2).getByRole("tablist", { name: "Machine creation mode" });
-    fireEvent.click(within(modeTabs2).getByRole("tab", { name: "Import YAML / Starter" }));
-    expect(within(dialog2).getByRole("button", { name: "Choose YAML File" })).toBeInTheDocument();
-    expect(within(dialog2).getByRole("button", { name: "+ single-sim-motor" })).toBeInTheDocument();
   });
 
-  it("renders industrial hardware spec plates, 5-tab machine navigation, and harmonized Observe/Simulate chrome", () => {
+  it("renders industrial hardware spec plates, 4-tab machine navigation (Configure · Connect · Operate · Observe), and harmonized Observe chrome", () => {
     seedDemoWorkspaceInStorage();
     render(<StudioApp />);
 
@@ -108,18 +100,22 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     fireEvent.click(discobolusCard);
     expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
 
+    // Clean 4-verb navigation: Configure -> Connect -> Operate -> Observe (no separate Simulate tab!)
     const primaryNav = screen.getByLabelText("Primary studio sections");
-    expect(within(primaryNav).getByRole("button", { name: "Configure" })).toBeInTheDocument();
-    expect(within(primaryNav).getByRole("button", { name: "Motion" })).toBeInTheDocument();
-    expect(within(primaryNav).getByRole("button", { name: "Simulate" })).toBeInTheDocument();
-    expect(within(primaryNav).getByRole("button", { name: "Connect" })).toBeInTheDocument();
-    expect(within(primaryNav).getByRole("button", { name: "Observe" })).toBeInTheDocument();
+    const navButtons = within(primaryNav).getAllByRole("button");
+    expect(navButtons.map((b) => b.textContent?.trim())).toEqual([
+      "Configure",
+      "Connect",
+      "Operate",
+      "Observe",
+    ]);
+    expect(within(primaryNav).queryByRole("button", { name: "Simulate" })).not.toBeInTheDocument();
 
     // Redundant right-header Python SDK button & noisy valid badge stay removed
     expect(screen.queryByRole("button", { name: "Open Python SDK Connect" })).not.toBeInTheDocument();
     expect(screen.queryByText("Config valid")).not.toBeInTheDocument();
 
-    // Top-level Connect workspace & quick jump to Motion 3D Scene
+    // Top-level Connect workspace & quick jump to Operate 3D Scene
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Connect" }));
     expect(screen.getByLabelText("Machine Python Connect View")).toBeInTheDocument();
     expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
@@ -145,49 +141,35 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
 
     fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
     expect(screen.getByText("No active faults")).toBeInTheDocument();
-
-    // Simulate stage removes legacy "3 · Physics Twin" pill clutter
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Simulate" }));
-    expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
-    expect(screen.queryByText(/3 · Physics Twin/)).not.toBeInTheDocument();
   });
 
-  it("delivers Robot-First Pre-Seed Configure showing all 5 flagship HIYELX platforms with 1-click binding and active hardware spec banner", () => {
+  it("binds HIYELX Hera M6 directly at machine creation and unlocks Bound Datasheet Banner + Dark 3D Stage in Operate", () => {
     render(<StudioApp />);
 
-    // 1. Provision a fresh machine -> opens directly into Robot-First Configure
+    // 1. Provision a machine with HIYELX Hera M6 selected directly inside New Machine modal
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
     const dialog = screen.getByRole("dialog", { name: "Create New Machine" });
     fireEvent.change(within(dialog).getByLabelText("Machine Name"), {
       target: { value: "Hera Mobile Cell #01" },
     });
+    const robotGroup = within(dialog).getByRole("radiogroup", { name: "Robot platform selection" });
+    expect(within(robotGroup).getByRole("radio", { name: /HIYELX Discobolus A6/i })).toBeInTheDocument();
+    expect(within(robotGroup).getByRole("radio", { name: /HIYELX Kouros S5/i })).toBeInTheDocument();
+    expect(within(robotGroup).getByRole("radio", { name: /HIYELX Laocoon B8/i })).toBeInTheDocument();
+    expect(within(robotGroup).getByRole("radio", { name: /HIYELX Lagari R2/i })).toBeInTheDocument();
+    fireEvent.click(within(robotGroup).getByRole("radio", { name: /HIYELX Hera M6/i }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Machine" }));
 
-    // 2. Robot Platform Binding Workbench shows all 5 flagship HIYELX platforms inline
-    const workbench = screen.getByLabelText("Robot Platform Binding Workbench");
-    expect(within(workbench).getByLabelText("Robot platform HIYELX Discobolus A6")).toBeInTheDocument();
-    expect(within(workbench).getByLabelText("Robot platform HIYELX Kouros S5")).toBeInTheDocument();
-    expect(within(workbench).getByLabelText("Robot platform HIYELX Laocoon B8")).toBeInTheDocument();
-    expect(within(workbench).getByLabelText("Robot platform HIYELX Lagari R2")).toBeInTheDocument();
-    const heraCard = within(workbench).getByLabelText("Robot platform HIYELX Hera M6");
-    expect(heraCard).toHaveTextContent("750 mm");
-    expect(heraCard).toHaveTextContent("3.5 kg");
-    expect(heraCard).toHaveTextContent("44.5 kg");
+    // 2. Lands directly on Configure → Builder cleanly (no bulky Robot Design banner)
+    expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Bound robot platform datasheet")).not.toBeInTheDocument();
 
-    // 3. 1-click Bind Platform on HIYELX Hera M6 -> transitions directly into configured datasheet banner
-    fireEvent.click(within(heraCard).getByRole("button", { name: "Bind HIYELX Hera M6" }));
-    const banner = screen.getByLabelText("Bound robot platform datasheet");
-    expect(banner).toHaveTextContent("HIYELX Hera M6");
-    expect(banner).toHaveTextContent("AMR + 6-DOF");
-    expect(banner).toHaveTextContent("community/hiyelx/hera-m6@1.0.0");
-
-    // 4. Verify Code tab carries exact design_ref and Drive in Motion unlocks live kinematics
+    // 3. Verify Code tab carries exact design_ref and top-level Operate opens Dark 3D Stage
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     const yamlEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     expect(yamlEditor.value).toContain("design_ref: community/hiyelx/hera-m6@1.0.0");
 
-    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
-    fireEvent.click(within(screen.getByLabelText("Bound robot platform datasheet")).getByRole("button", { name: /Drive in Motion/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
     expect(screen.getByLabelText("Active robot machine")).toHaveTextContent("AMR + 6-DOF");
     const stage3d = screen.getByRole("img", { name: "3D Robot Kinematic Preview" });

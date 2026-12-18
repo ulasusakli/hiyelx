@@ -28,6 +28,7 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     fireEvent.change(screen.getByLabelText("Machine Name"), {
       target: { value: "palletizer-101" },
     });
+    fireEvent.click(screen.getByRole("radio", { name: /Blank Machine/i }));
     fireEvent.click(screen.getByRole("button", { name: /Create Machine/ }));
 
     // 2. Open Builder -> Add arm-1 (sim.arm) and gripper-1 (sim.gripper) directly with ZERO template wall!
@@ -56,7 +57,7 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
 
     // 3. Open Motion (3D Scene) BEFORE parenting -> World Frame Tree shows BOTH arm-1 and gripper-1 as siblings under World!
     const primaryNav = screen.getByRole("navigation", { name: "Primary studio sections" });
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Operate" }));
     const worldTreeBefore = screen.getByLabelText("World Frame Tree");
     expect(worldTreeBefore).toHaveTextContent("arm-1");
     expect(worldTreeBefore).toHaveTextContent("gripper-1");
@@ -93,7 +94,7 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     fireEvent.click(screen.getByRole("button", { name: /Save robot\.yaml/i }));
 
     // 5. Open Motion (3D Scene) AFTER parenting -> World Frame Tree now has 1 root (arm-1) containing gripper-1 (+196 mm)!
-    fireEvent.click(within(primaryNav).getByRole("button", { name: "Motion" }));
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Operate" }));
     const worldTreeAfter = screen.getByLabelText("World Frame Tree");
     expect(worldTreeAfter).toHaveTextContent("1 root");
     expect(worldTreeAfter).toHaveTextContent("arm-1");

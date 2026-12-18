@@ -21,12 +21,13 @@ import {
   X,
 } from "lucide-react";
 import type { StarterTemplate } from "@hiyelx/project-engine";
-import type {
-  LocationNode,
-  MachineComputeTarget,
-  MachineFleetRecord,
-  StudioDeployMode,
-  Workspace,
+import {
+  normalizeComputeTarget,
+  type LocationNode,
+  type MachineComputeTarget,
+  type MachineFleetRecord,
+  type StudioDeployMode,
+  type Workspace,
 } from "@hiyelx/workspace-engine";
 import {
   classifyProjectCategory,
@@ -40,9 +41,8 @@ type CategoryFilter = "all" | ProjectCategory;
 type StatusFilter = "all" | "active" | "standby";
 
 const COMPUTE_LABELS: Readonly<Record<MachineComputeTarget, string>> = {
-  "local-sim": "LOCAL SIM HOST",
-  "jetson-orin": "JETSON ORIN",
-  "linux-edge": "LINUX EDGE x86",
+  "local-runtime": "LOCAL · 127.0.0.1",
+  "edge-hardware": "EDGE · LINUX/JETSON",
 };
 
 function getMachineRuntimeStatus(
@@ -655,7 +655,7 @@ export function ProjectsHubView({
                       machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
                     const hostLabel = mainPart?.host ?? `${machine.slug}.local`;
                     const computeLabel =
-                      COMPUTE_LABELS[machine.computeTarget ?? "local-sim"];
+                      COMPUTE_LABELS[normalizeComputeTarget(machine.computeTarget)];
                     const isBound = Boolean(summary && summary.componentCount > 0);
 
                     function openThisMachine() {

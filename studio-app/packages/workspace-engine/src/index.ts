@@ -116,6 +116,7 @@ export interface ComponentDocExample {
 export interface ComponentDocumentation {
   readonly overview: string;
   readonly hardwareNotes: string;
+  readonly pythonExample?: string;
   readonly parameters: readonly ComponentParameterDoc[];
   readonly examples: readonly ComponentDocExample[];
 }
@@ -354,7 +355,14 @@ export interface MachinePart {
   readonly jobs?: readonly PartJobBlock[];
 }
 
-export type MachineComputeTarget = "local-sim" | "jetson-orin" | "linux-edge";
+export type MachineComputeTarget = "local-runtime" | "edge-hardware";
+
+export function normalizeComputeTarget(raw?: string | null): MachineComputeTarget {
+  if (raw === "edge-hardware" || raw === "jetson-orin" || raw === "linux-edge") {
+    return "edge-hardware";
+  }
+  return "local-runtime";
+}
 
 /**
  * First-class HIYELX Machine entity inside a Team (Location).
@@ -1395,10 +1403,10 @@ export function createDemoWorkspacePlatformState(
       parts: [
         {
           id: "main-controller",
-          name: "Main Controller (IPC)",
+          name: "Local Workstation Host",
           role: "main",
           parentPartId: null,
-          host: "nuc-cell-a-01.local",
+          host: "127.0.0.1",
           remoteMachineRef: null,
           accessMode: "read_write",
           prefix: "",
@@ -2065,7 +2073,7 @@ export function createMachineRecord(options: {
     id = `machine-${baseSlug}-${suffix}`;
     suffix += 1;
   }
-  const computeTarget = options.computeTarget ?? "local-sim";
+  const computeTarget = normalizeComputeTarget(options.computeTarget);
   return {
     id,
     name: options.machineName.trim() || "HIYELX Machine",
@@ -2084,14 +2092,19 @@ export function createMachineRecord(options: {
     parts: [
       {
         id: "main-controller",
-        name: "Main Controller",
+        name:
+          computeTarget === "local-runtime"
+            ? "Local Workstation Host"
+            : "Edge Linux / Jetson Host",
         role: "main",
         parentPartId: null,
-        host: options.host?.trim() || `${baseSlug}.local`,
+        host:
+          options.host?.trim() ||
+          (computeTarget === "local-runtime" ? "127.0.0.1" : `${baseSlug}.local`),
         remoteMachineRef: null,
         accessMode: "read_write",
         prefix: "",
-        status: computeTarget === "local-sim" ? "simulated" : "offline",
+        status: computeTarget === "local-runtime" ? "simulated" : "offline",
         tickRateHz: 50,
         heartbeatTimeoutMs: 500,
         fragmentAttachments: [],

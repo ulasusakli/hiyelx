@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import { Box, Check, Code2, Compass, RotateCcw, Sliders } from "lucide-react";
+import {
+  Box,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Code2,
+  Compass,
+  Cylinder,
+  MinusCircle,
+  RotateCcw,
+  Sliders,
+} from "lucide-react";
 import {
   componentFrameSchema,
   createDefaultComponentFrame,
@@ -102,6 +114,12 @@ export function ComponentFramePanel({
   const [mode, setMode] = useState<FrameEditorTab>("form");
   const [jsonDraft, setJsonDraft] = useState<string>(() => formatFrameJson(currentFrame));
   const [jsonDirty, setJsonDirty] = useState(false);
+  const hasNonDefaultRotation =
+    currentFrame.orientation.value.th !== 0 ||
+    currentFrame.orientation.value.x !== 0 ||
+    currentFrame.orientation.value.y !== 0 ||
+    currentFrame.orientation.value.z !== 1;
+  const [rotationExpanded, setRotationExpanded] = useState<boolean>(hasNonDefaultRotation);
 
   useEffect(() => {
     setJsonDraft(formatFrameJson(currentFrame));
@@ -190,24 +208,64 @@ export function ComponentFramePanel({
   const geometryKind: GeometryKind = currentFrame.geometry?.type ?? "none";
   const pathText = buildFrameChainText(component.id, currentFrame, allComponents);
 
+  const COLLISION_SHAPES: readonly {
+    readonly id: GeometryKind;
+    readonly label: string;
+    readonly useCase: string;
+    readonly icon: typeof Box;
+  }[] = [
+    {
+      id: "none",
+      label: "None",
+      useCase: "Virtual / internal — no obstacle check",
+      icon: MinusCircle,
+    },
+    {
+      id: "box",
+      label: "Box",
+      useCase: "Cameras, grippers, rectangular bodies",
+      icon: Box,
+    },
+    {
+      id: "sphere",
+      label: "Sphere",
+      useCase: "Round domes, joints, safety bubbles",
+      icon: Circle,
+    },
+    {
+      id: "capsule",
+      label: "Capsule",
+      useCase: "Cylindrical arm links, tubes, shafts",
+      icon: Cylinder,
+    },
+  ];
+
+  const activeShapeMeta =
+    COLLISION_SHAPES.find((shape) => shape.id === geometryKind) ?? COLLISION_SHAPES[0]!;
+
   return (
     <div
       aria-label="Component Frame section"
-      className="space-y-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-3.5"
+      className="space-y-3 rounded-2xl border border-[#e2e5e9] bg-white p-3.5 shadow-2xs"
     >
-      {/* Header with Form | JSON toggle (matching Viam Frame section ergonomics) */}
+      {/* Header with Form | JSON toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <Compass className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-          <span className="text-[11px] font-semibold text-slate-950">
-            03 · Frame &amp; Geometry
-          </span>
+        <div>
+          <div className="flex items-center gap-1.5">
+            <Compass className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
+            <span className="text-[11px] font-semibold text-[#111317]">
+              03 · Frame &amp; Collision
+            </span>
+          </div>
+          <p className="mt-0.5 text-[10.5px] text-slate-500">
+            Mounting position relative to parent (mm) and simplified collision volume for the 3D Stage &amp; Motion Planner.
+          </p>
         </div>
 
         <div
           role="tablist"
           aria-label="Frame editor mode"
-          className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5"
+          className="inline-flex rounded-lg border border-[#e2e5e9] bg-[#f4f5f6] p-0.5"
         >
           <button
             type="button"
@@ -216,7 +274,7 @@ export function ComponentFramePanel({
             onClick={() => setMode("form")}
             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
               mode === "form"
-                ? "bg-indigo-600 text-white"
+                ? "bg-[#111317] text-white"
                 : "text-slate-600 hover:text-slate-950"
             }`}
           >
@@ -230,7 +288,7 @@ export function ComponentFramePanel({
             onClick={() => setMode("json")}
             className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
               mode === "json"
-                ? "bg-slate-950 text-white"
+                ? "bg-[#111317] text-white"
                 : "text-slate-600 hover:text-slate-950"
             }`}
           >
@@ -241,8 +299,8 @@ export function ComponentFramePanel({
       </div>
 
       {/* Live Resolved Frame Path Pill */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/70 bg-white px-2.5 py-1.5">
-        <span className="font-mono text-[10px] font-semibold text-indigo-700">{pathText}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1.5">
+        <span className="font-mono text-[10px] font-semibold text-blue-700">{pathText}</span>
         <span className="font-mono text-[9.5px] text-slate-500">
           t=({currentFrame.translation.x}, {currentFrame.translation.y}, {currentFrame.translation.z}
           ) mm
@@ -303,16 +361,16 @@ export function ComponentFramePanel({
             </select>
           </div>
 
-          {/* Translation (mm) */}
+          {/* Mount Offset / Translation (mm) */}
           <div>
             <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-              Translation (mm)
+              Mount Offset (mm)
             </p>
             <div className="mt-1 grid grid-cols-3 gap-2">
               {(["x", "y", "z"] as const).map((axis) => (
                 <div
                   key={axis}
-                  className="rounded-xl border border-slate-200 bg-white px-2 py-1.5"
+                  className="rounded-xl border border-slate-200 bg-[#fafafa] px-2 py-1.5"
                 >
                   <label
                     htmlFor={`frame-t-${axis}-${component.id}`}
@@ -337,86 +395,123 @@ export function ComponentFramePanel({
                         },
                       });
                     }}
-                    className="mt-0.5 w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
+                    className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-900 outline-none focus:border-blue-500"
                   />
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Orientation (ov_degrees) */}
-          <div>
-            <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-              Orientation (ov_degrees)
-            </p>
-            <div className="mt-1 grid grid-cols-4 gap-1.5">
-              {(
-                [
-                  { key: "x" as const, label: "OX" },
-                  { key: "y" as const, label: "OY" },
-                  { key: "z" as const, label: "OZ" },
-                  { key: "th" as const, label: "θ°" },
-                ] as const
-              ).map(({ key, label }) => (
-                <div
-                  key={key}
-                  className="rounded-xl border border-slate-200 bg-white px-2 py-1.5"
-                >
-                  <label
-                    htmlFor={`frame-ov-${key}-${component.id}`}
-                    className="block font-mono text-[9.5px] font-semibold text-slate-500"
-                  >
-                    {label}
-                  </label>
-                  <input
-                    id={`frame-ov-${key}-${component.id}`}
-                    aria-label={`Frame orientation ${key}`}
-                    type="number"
-                    step={key === "th" ? 5 : 0.1}
-                    value={currentFrame.orientation.value[key]}
-                    onChange={(event) => {
-                      const n = Number(event.target.value);
-                      if (!Number.isFinite(n)) return;
-                      const nextVal = {
-                        ...currentFrame.orientation.value,
-                        [key]: n,
-                      };
-                      if (nextVal.x === 0 && nextVal.y === 0 && nextVal.z === 0) return;
-                      commitFrame({
-                        ...currentFrame,
-                        orientation: {
-                          type: "ov_degrees",
-                          value: nextVal,
-                        },
-                      });
-                    }}
-                    className="mt-0.5 w-full rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Optional Collision Geometry (Box / Sphere / Capsule in mm) */}
-          <div className="space-y-2 rounded-xl border border-slate-200/80 bg-white p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-700">
-                <Box className="h-3 w-3 text-indigo-600" aria-hidden="true" />
-                Collision Geometry (mm)
+          {/* Optional Rotation (Collapsed by default when aligned with parent!) */}
+          <div className="rounded-xl border border-slate-200/80 bg-[#fafafa]">
+            <button
+              type="button"
+              aria-expanded={rotationExpanded}
+              onClick={() => setRotationExpanded((prev) => !prev)}
+              className="flex w-full items-center justify-between px-2.5 py-2 text-[10.5px] font-semibold text-slate-600 hover:text-slate-950"
+            >
+              <span>
+                Mount Rotation{" "}
+                <span className="font-mono font-normal text-slate-400">
+                  {hasNonDefaultRotation
+                    ? `(θ=${currentFrame.orientation.value.th}°)`
+                    : "(Aligned · 0°)"}
+                </span>
               </span>
-              <select
-                aria-label="Frame geometry shape"
-                value={geometryKind}
-                onChange={(event) =>
-                  handleGeometryKindChange(event.target.value as GeometryKind)
-                }
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10.5px] text-slate-800 outline-none focus:border-indigo-500"
-              >
-                <option value="none">None</option>
-                <option value="box">Box</option>
-                <option value="sphere">Sphere</option>
-                <option value="capsule">Capsule</option>
-              </select>
+              {rotationExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              )}
+            </button>
+            {rotationExpanded && (
+              <div className="grid grid-cols-4 gap-1.5 border-t border-slate-200/70 p-2.5">
+                {(
+                  [
+                    { key: "x" as const, label: "Axis X" },
+                    { key: "y" as const, label: "Axis Y" },
+                    { key: "z" as const, label: "Axis Z" },
+                    { key: "th" as const, label: "Roll θ°" },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <div
+                    key={key}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1"
+                  >
+                    <label
+                      htmlFor={`frame-ov-${key}-${component.id}`}
+                      className="block font-mono text-[9px] font-semibold text-slate-500"
+                    >
+                      {label}
+                    </label>
+                    <input
+                      id={`frame-ov-${key}-${component.id}`}
+                      aria-label={`Frame orientation ${key}`}
+                      type="number"
+                      step={key === "th" ? 5 : 0.1}
+                      value={currentFrame.orientation.value[key]}
+                      onChange={(event) => {
+                        const n = Number(event.target.value);
+                        if (!Number.isFinite(n)) return;
+                        const nextVal = {
+                          ...currentFrame.orientation.value,
+                          [key]: n,
+                        };
+                        if (nextVal.x === 0 && nextVal.y === 0 && nextVal.z === 0) return;
+                        commitFrame({
+                          ...currentFrame,
+                          orientation: {
+                            type: "ov_degrees",
+                            value: nextVal,
+                          },
+                        });
+                      }}
+                      className="mt-0.5 w-full rounded border border-slate-200 bg-slate-50 px-1 py-0.5 font-mono text-[11px] text-slate-900 outline-none focus:border-blue-500 focus:bg-white"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Simplified Collision Envelope (Visual 4-Choice Selector Explaining Each Shape) */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200/80 bg-[#fafafa] p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-800">
+                <Box className="h-3 w-3 text-blue-600" aria-hidden="true" />
+                Collision Envelope (mm)
+              </span>
+              <span className="font-mono text-[9.5px] text-slate-500">
+                {activeShapeMeta.useCase}
+              </span>
+            </div>
+
+            <div
+              role="radiogroup"
+              aria-label="Frame geometry shape"
+              className="grid grid-cols-4 gap-1.5"
+            >
+              {COLLISION_SHAPES.map((shape) => {
+                const Icon = shape.icon;
+                const active = geometryKind === shape.id;
+                return (
+                  <button
+                    key={shape.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => handleGeometryKindChange(shape.id)}
+                    className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-1.5 text-center transition ${
+                      active
+                        ? "border-[#111317] bg-[#111317] text-white shadow-2xs"
+                        : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="text-[10px] font-semibold">{shape.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {currentFrame.geometry?.type === "box" && (
