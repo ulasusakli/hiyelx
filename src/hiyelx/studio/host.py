@@ -1086,16 +1086,29 @@ class StudioHost:
 
     async def _history_runs_response(self) -> _Response:
         try:
-            runs = await self._list_history_runs()
+            persisted_runs = await self._list_history_runs()
             if (
-                type(runs) is not tuple
-                or len(runs) > 100
-                or any(not isinstance(cast(object, item), ReplayRunSummary) for item in runs)
+                type(persisted_runs) is not tuple
+                or len(persisted_runs) > 100
+                or any(
+                    not isinstance(cast(object, item), ReplayRunSummary)
+                    for item in persisted_runs
+                )
             ):
                 raise ValueError
+            live_runs = self._machine_control.list_replay_runs()
+            merged: list[ReplayRunSummary] = []
+            seen_ids: set[str] = set()
+            for item in (*live_runs, *persisted_runs):
+                if item.run_id in seen_ids:
+                    continue
+                seen_ids.add(item.run_id)
+                merged.append(item)
+                if len(merged) >= 100:
+                    break
             return _json_response(
                 {
-                    "runs": [item.to_document() for item in runs],
+                    "runs": [item.to_document() for item in merged],
                     "schema_version": STUDIO_SCHEMA_VERSION,
                 }
             )
@@ -1134,6 +1147,15 @@ class StudioHost:
 
     async def _run_replay_response(self, run_id: str) -> _Response:
         try:
+            live_timeline = self._machine_control.get_replay_timeline(
+                run_id,
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+            if live_timeline is not None:
+                return _json_response(
+                    live_timeline.to_document(),
+                    max_bytes=MAX_REPLAY_RESPONSE_BYTES,
+                )
             timeline = await self._get_run_replay(run_id)
             if (
                 not isinstance(cast(object, timeline), ReplayTimeline)

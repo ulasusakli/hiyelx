@@ -8,11 +8,14 @@ import {
   Check,
   Copy,
   Crosshair,
+  Crown,
+  Home,
   Navigation,
   Pencil,
   Play,
   Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
@@ -30,16 +33,20 @@ import {
   type JointPositions,
   type KinematicChainSpec,
   type MotionTaskStep,
-  type NamedPosePreset,
   type Pose2D,
   type RobotArchetype,
 } from "@hiyelx/kinematics-engine";
 import { STUDIO_DOCS_URL, studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
+import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
 import { resolveHiyelxSimEngine } from "../configuration/simulationEngines.ts";
 import { WorkingEnvironmentPanel } from "../configuration/WorkingEnvironmentPanel.tsx";
 import type { HostConnectionHealth } from "../shell/hostHealth.ts";
 import type { SharedSimulationScene } from "../simulation/sceneTypes.ts";
-import type { SavedPoseSlotIndex, SavedPoseSlotRecord } from "./savedPoses.ts";
+import {
+  getCustomPoseLimit,
+  getPosePlanDisplayName,
+  type SavedPoseRecord,
+} from "./savedPoses.ts";
 
 export type OperateDrawerTab = "live" | "control" | "scene";
 
@@ -71,6 +78,7 @@ interface OperateRightDrawerProps {
   readonly maxGripM: number;
   readonly activeBasePose2D: Pose2D;
   readonly activeTargetFrameId: string;
+  readonly liveTcpPose: { readonly x: number; readonly y: number; readonly z: number };
   readonly targetPos: { readonly x: number; readonly y: number; readonly z: number };
   readonly targetRpy: { readonly roll: number; readonly pitch: number; readonly yaw: number };
   readonly orientationLocked: boolean;
@@ -81,19 +89,34 @@ interface OperateRightDrawerProps {
   };
   readonly steps: readonly MotionTaskStep[];
   readonly selectedStepId: string;
-  readonly namedPoses: readonly NamedPosePreset[];
-  readonly savedPoseSlots: readonly SavedPoseSlotRecord[];
-  readonly activePoseSlot: SavedPoseSlotIndex | null;
+  readonly workspacePlanTier: WorkspacePlanTier;
+  readonly savedPoses: readonly SavedPoseRecord[];
+  readonly activePoseSlot: number | null;
   readonly activeRoutineId: string | null;
   readonly scene: SharedSimulationScene;
   readonly activeRobotLabel: string | null;
   readonly generatedPython: string;
   readonly onOpenConnect?: () => void;
+  readonly onOpenObserve?: () => void;
   readonly onOpenBuilderEnvironment?: () => void;
-  readonly onSendHome: () => void;
-  readonly onGoToSavedPose: (slot: SavedPoseSlotRecord) => void;
-  readonly onSaveCurrentPoseSlot: (slot: SavedPoseSlotIndex, name: string) => void;
-  readonly onResetSavedPoses: () => void;
+  readonly onOpenWorkspaceSettings?: () => void;
+  readonly onResetScene: () => void;
+  readonly onClearLiveEvents: () => void;
+  readonly onGoToSavedPose: (pose: SavedPoseRecord) => void;
+  readonly onCreateSavedPose: (input: {
+    readonly name: string;
+    readonly jointsDeg: Readonly<Record<string, number>>;
+    readonly basePose2D?: Pose2D;
+  }) => { readonly ok: boolean; readonly error?: string; readonly pose?: SavedPoseRecord };
+  readonly onUpdateSavedPose: (
+    slot: number,
+    input: {
+      readonly name: string;
+      readonly jointsDeg: Readonly<Record<string, number>>;
+      readonly basePose2D?: Pose2D;
+    },
+  ) => void;
+  readonly onDeleteSavedPose: (slot: number) => void;
   readonly onSafeStop: () => void;
   readonly onClearSafeStop?: () => void;
   readonly onJogJoint: (name: string, valueRad: number) => void;
@@ -102,7 +125,6 @@ interface OperateRightDrawerProps {
   readonly onNudgeTarget: (axis: "x" | "y" | "z", delta: number) => void;
   readonly onToggleOrientationLock: (locked: boolean) => void;
   readonly onPlanAmrGoal2D: (goal: Pose2D) => void;
-  readonly onApplyNamedPose: (preset: NamedPosePreset) => void;
   readonly onRunSmartRoutine: (routineId: string) => void;
   readonly onSelectStep: (step: MotionTaskStep) => void;
   readonly onRecordStep: () => void;
@@ -137,24 +159,29 @@ export function OperateRightDrawer({
   maxGripM,
   activeBasePose2D,
   activeTargetFrameId,
+  liveTcpPose,
   targetPos,
   orientationLocked,
   lastIkMeta,
   steps,
   selectedStepId,
-  namedPoses,
-  savedPoseSlots,
+  workspacePlanTier,
+  savedPoses,
   activePoseSlot,
   activeRoutineId,
   scene,
   activeRobotLabel,
   generatedPython,
   onOpenConnect,
+  onOpenObserve,
   onOpenBuilderEnvironment,
-  onSendHome,
+  onOpenWorkspaceSettings,
+  onResetScene,
+  onClearLiveEvents,
   onGoToSavedPose,
-  onSaveCurrentPoseSlot,
-  onResetSavedPoses,
+  onCreateSavedPose,
+  onUpdateSavedPose,
+  onDeleteSavedPose,
   onSafeStop,
   onClearSafeStop,
   onJogJoint,
@@ -163,7 +190,6 @@ export function OperateRightDrawer({
   onNudgeTarget,
   onToggleOrientationLock,
   onPlanAmrGoal2D,
-  onApplyNamedPose,
   onRunSmartRoutine,
   onSelectStep,
   onRecordStep,
@@ -175,8 +201,19 @@ export function OperateRightDrawer({
   const [teachMode, setTeachMode] = useState<"cartesian" | "joints">("cartesian");
   const [routinesOpen, setRoutinesOpen] = useState(false);
   const [copiedSdk, setCopiedSdk] = useState(false);
-  const [editingSlot, setEditingSlot] = useState<SavedPoseSlotIndex | null>(null);
-  const [editingSlotName, setEditingSlotName] = useState("");
+  const [copiedTelemetryKind, setCopiedTelemetryKind] = useState<"pose" | "joints" | null>(null);
+  const [copiedPoseSlot, setCopiedPoseSlot] = useState<number | null>(null);
+  const [poseFeedback, setPoseFeedback] = useState<string | null>(null);
+  const [showUpgradeNotice, setShowUpgradeNotice] = useState(false);
+  const [addingPose, setAddingPose] = useState(false);
+  const [editingSlot, setEditingSlot] = useState<number | null>(null);
+  const [draftPoseName, setDraftPoseName] = useState("");
+  const [draftJointsDeg, setDraftJointsDeg] = useState<Record<string, number>>({});
+  const [draftBasePose, setDraftBasePose] = useState<{ x: number; y: number; yawDeg: number }>({
+    x: 0,
+    y: 0,
+    yawDeg: 0,
+  });
   const [amrGoalX, setAmrGoalX] = useState(0.75);
   const [amrGoalY, setAmrGoalY] = useState(0.35);
   const [amrGoalYawDeg, setAmrGoalYawDeg] = useState(0);
@@ -184,140 +221,545 @@ export function OperateRightDrawer({
   const radToDeg = 180 / Math.PI;
   const simEngine = resolveHiyelxSimEngine(workspacePhysicsEngine);
   const routines = getRecommendedRoutinesForArchetype(archetype);
+  const includeBasePose = archetype === "amr_diff" || archetype === "mobile_manipulator";
+  const customPoseLimit = getCustomPoseLimit(workspacePlanTier);
+  const planDisplayName = getPosePlanDisplayName(workspacePlanTier);
+  const builtinZeroPose = savedPoses.find((p) => p.builtin || p.slot === 1) ?? savedPoses[0];
+  const customPoses = savedPoses.filter((p) => !p.builtin && p.slot >= 2);
+  const atQuotaLimit = customPoseLimit !== null && customPoses.length >= customPoseLimit;
 
-  const renderSavedPosesCard = (compactHint?: boolean) => (
+  function flashPoseFeedback(msg: string) {
+    setPoseFeedback(msg);
+    setTimeout(() => {
+      setPoseFeedback((curr) => (curr === msg ? null : curr));
+    }, 2200);
+  }
+
+  function snapshotLiveJointsDeg(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const j of chain.joints) {
+      out[j.name] = Number(((activeJoints[j.name] ?? 0) * radToDeg).toFixed(1));
+    }
+    return out;
+  }
+
+  function snapshotLiveBaseDraft() {
+    return {
+      x: Number(activeBasePose2D.x.toFixed(2)),
+      y: Number(activeBasePose2D.y.toFixed(2)),
+      yawDeg: Math.round(activeBasePose2D.theta * radToDeg),
+    };
+  }
+
+  function openAddPoseComposer() {
+    if (atQuotaLimit) {
+      setShowUpgradeNotice(true);
+      setAddingPose(false);
+      setEditingSlot(null);
+      return;
+    }
+    setShowUpgradeNotice(false);
+    setEditingSlot(null);
+    setDraftPoseName(`Pose ${customPoses.length + 1}`);
+    setDraftJointsDeg(snapshotLiveJointsDeg());
+    setDraftBasePose(snapshotLiveBaseDraft());
+    setAddingPose(true);
+  }
+
+  function openEditPoseComposer(pose: SavedPoseRecord) {
+    setShowUpgradeNotice(false);
+    setAddingPose(false);
+    setEditingSlot(pose.slot);
+    setDraftPoseName(pose.name);
+    const nextJ: Record<string, number> = {};
+    for (const j of chain.joints) {
+      nextJ[j.name] = Number((pose.jointsDeg[j.name] ?? 0).toFixed(1));
+    }
+    setDraftJointsDeg(nextJ);
+    setDraftBasePose(
+      pose.basePose2D
+        ? {
+            x: Number(pose.basePose2D.x.toFixed(2)),
+            y: Number(pose.basePose2D.y.toFixed(2)),
+            yawDeg: Math.round(pose.basePose2D.theta * radToDeg),
+          }
+        : snapshotLiveBaseDraft(),
+    );
+  }
+
+  function submitAddPose() {
+    const cleanName = draftPoseName.trim() || `Pose ${customPoses.length + 1}`;
+    const res = onCreateSavedPose({
+      name: cleanName,
+      jointsDeg: draftJointsDeg,
+      ...(includeBasePose
+        ? {
+            basePose2D: {
+              x: draftBasePose.x,
+              y: draftBasePose.y,
+              theta: (draftBasePose.yawDeg * Math.PI) / 180,
+            },
+          }
+        : {}),
+    });
+    if (!res.ok) {
+      setShowUpgradeNotice(true);
+      setAddingPose(false);
+      return;
+    }
+    setAddingPose(false);
+    setShowUpgradeNotice(false);
+    flashPoseFeedback(`Saved "${res.pose?.name ?? cleanName}"`);
+  }
+
+  function submitEditPose(pose: SavedPoseRecord) {
+    const cleanName = draftPoseName.trim() || pose.name;
+    onUpdateSavedPose(pose.slot, {
+      name: cleanName,
+      jointsDeg: draftJointsDeg,
+      ...(includeBasePose
+        ? {
+            basePose2D: {
+              x: draftBasePose.x,
+              y: draftBasePose.y,
+              theta: (draftBasePose.yawDeg * Math.PI) / 180,
+            },
+          }
+        : {}),
+    });
+    setEditingSlot(null);
+    flashPoseFeedback(`Updated "${cleanName}"`);
+  }
+
+  function captureLiveIntoExistingPose(pose: SavedPoseRecord) {
+    const liveJoints = snapshotLiveJointsDeg();
+    onUpdateSavedPose(pose.slot, {
+      name: pose.name,
+      jointsDeg: liveJoints,
+      ...(includeBasePose ? { basePose2D: { ...activeBasePose2D } } : {}),
+    });
+    flashPoseFeedback(`Captured live pose → "${pose.name}"`);
+  }
+
+  const renderPoseCoordinateEditor = (mode: "create" | "edit", pose?: SavedPoseRecord) => (
     <div
-      aria-label="Saved robot pose slots"
-      className={studioCardClass(false, "space-y-2 p-3")}
+      aria-label={mode === "create" ? "New saved pose form" : `Edit saved pose ${pose?.name ?? ""}`}
+      className="space-y-2.5 rounded-xl border border-[#2563eb]/40 bg-blue-50/40 p-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-          <Bookmark className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
-          Saved Poses (5 Slots)
+      <div className="flex items-center gap-1.5">
+        <input
+          type="text"
+          aria-label={mode === "create" ? "New pose name" : `Edit pose name`}
+          placeholder="e.g. Pick Ready, Inspect, Drop..."
+          value={draftPoseName}
+          maxLength={40}
+          onChange={(e) => setDraftPoseName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (mode === "create") submitAddPose();
+              else if (pose) submitEditPose(pose);
+            } else if (e.key === "Escape") {
+              setAddingPose(false);
+              setEditingSlot(null);
+            }
+          }}
+          className="min-w-0 flex-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111317] outline-none focus:border-[#2563eb]"
+        />
+        <button
+          type="button"
+          title="Capture current live robot angles"
+          onClick={() => {
+            setDraftJointsDeg(snapshotLiveJointsDeg());
+            setDraftBasePose(snapshotLiveBaseDraft());
+          }}
+          className={studioButtonClass("secondary", "xs", "shrink-0")}
+        >
+          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+          Live
+        </button>
+        <button
+          type="button"
+          aria-label="Cancel pose editor"
+          onClick={() => {
+            setAddingPose(false);
+            setEditingSlot(null);
+          }}
+          className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      {includeBasePose && (
+        <div className="grid grid-cols-3 gap-1.5 font-mono text-[9.5px]">
+          <label className="rounded-lg border border-[#e2e5e9] bg-white px-2 py-1">
+            <span className="block text-[8.5px] text-slate-400">X (m)</span>
+            <input
+              type="number"
+              step={0.05}
+              aria-label="Pose base X"
+              value={draftBasePose.x}
+              onChange={(e) =>
+                setDraftBasePose((p) => ({ ...p, x: Number(e.target.value) || 0 }))
+              }
+              className="w-full bg-transparent font-semibold text-[#111317] outline-none"
+            />
+          </label>
+          <label className="rounded-lg border border-[#e2e5e9] bg-white px-2 py-1">
+            <span className="block text-[8.5px] text-slate-400">Y (m)</span>
+            <input
+              type="number"
+              step={0.05}
+              aria-label="Pose base Y"
+              value={draftBasePose.y}
+              onChange={(e) =>
+                setDraftBasePose((p) => ({ ...p, y: Number(e.target.value) || 0 }))
+              }
+              className="w-full bg-transparent font-semibold text-[#111317] outline-none"
+            />
+          </label>
+          <label className="rounded-lg border border-[#e2e5e9] bg-white px-2 py-1">
+            <span className="block text-[8.5px] text-slate-400">Yaw°</span>
+            <input
+              type="number"
+              step={5}
+              aria-label="Pose base Yaw"
+              value={draftBasePose.yawDeg}
+              onChange={(e) =>
+                setDraftBasePose((p) => ({ ...p, yawDeg: Number(e.target.value) || 0 }))
+              }
+              className="w-full bg-transparent font-semibold text-[#111317] outline-none"
+            />
+          </label>
+        </div>
+      )}
+
+      {archetype !== "amr_diff" && chain.joints.length > 0 && (
+        <div className="grid grid-cols-3 gap-1 font-mono text-[9.5px]">
+          {chain.joints.map((j) => (
+            <label
+              key={j.name}
+              className="rounded-lg border border-[#e2e5e9] bg-white px-1.5 py-1"
+            >
+              <span className="block truncate text-[8.5px] text-slate-400">{j.name}</span>
+              <input
+                type="number"
+                step={1}
+                aria-label={`Pose angle ${j.name}`}
+                value={draftJointsDeg[j.name] ?? 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setDraftJointsDeg((prev) => ({
+                    ...prev,
+                    [j.name]: Number.isFinite(val) ? val : 0,
+                  }));
+                }}
+                className="w-full bg-transparent font-semibold text-[#111317] tabular-nums outline-none"
+              />
+            </label>
+          ))}
+        </div>
+      )}
+
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <span className="font-mono text-[9px] text-slate-500">
+          2-way synced with Python SDK
         </span>
         <button
           type="button"
-          onClick={onResetSavedPoses}
-          title="Restore 5 default robot pose slots"
-          className="font-mono text-[9.5px] text-slate-400 hover:text-[#111317]"
+          aria-label={mode === "create" ? "Confirm save new pose" : "Confirm update pose"}
+          onClick={() => {
+            if (mode === "create") submitAddPose();
+            else if (pose) submitEditPose(pose);
+          }}
+          className={studioButtonClass("primary", "xs", "font-semibold")}
         >
-          Reset
+          <Save className="h-3 w-3" aria-hidden="true" />
+          {mode === "create" ? "Save Pose" : "Update Pose"}
         </button>
       </div>
-      <div className="grid grid-cols-1 gap-1">
-        {savedPoseSlots.map((slot) => {
-          const isEditing = editingSlot === slot.slot;
-          const isActive = activePoseSlot === slot.slot;
-          if (isEditing) {
+    </div>
+  );
+
+  const renderSavedPosesCard = (compactHint?: boolean) => (
+    <div
+      aria-label="Saved robot poses"
+      className={studioCardClass(false, "space-y-2.5 p-3")}
+    >
+      {/* Card Header + Plan Quota Pill + Add Button */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Bookmark className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
+          <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+            Saved Poses
+          </span>
+          <span
+            aria-label="Saved poses plan quota"
+            className={`rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
+              customPoseLimit === null
+                ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                : atQuotaLimit
+                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                  : "border-[#e2e5e9] bg-[#fafafa] text-slate-500"
+            }`}
+          >
+            {customPoseLimit === null
+              ? `${customPoses.length} · ${planDisplayName} Unlimited`
+              : `${customPoses.length}/${customPoseLimit} · ${planDisplayName}`}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label="Add new saved pose"
+          onClick={openAddPoseComposer}
+          className={studioButtonClass(atQuotaLimit ? "secondary" : "primary", "xs", "font-semibold")}
+        >
+          <Plus className="h-3 w-3" aria-hidden="true" />
+          Save Pose
+        </button>
+      </div>
+
+      {/* Pro Upgrade Prompt when Free user hits 3 custom pose cap */}
+      {showUpgradeNotice && customPoseLimit !== null && (
+        <div
+          role="status"
+          aria-label="Saved poses plan limit notice"
+          className="flex items-start justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[10.5px] text-amber-950"
+        >
+          <div className="flex items-start gap-2">
+            <Crown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Free plan limit reached ({customPoseLimit}/{customPoseLimit} custom poses)
+              </p>
+              <p className="leading-snug text-amber-900/80">
+                Delete or edit an existing pose, or upgrade to{" "}
+                <strong className="font-semibold">Pro</strong> for unlimited saved poses per robot.
+              </p>
+              {onOpenWorkspaceSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenWorkspaceSettings}
+                  className="font-mono text-[9.5px] font-semibold text-amber-900 underline underline-offset-2 hover:text-[#111317]"
+                >
+                  Manage Plan in Workspace Settings →
+                </button>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss plan notice"
+            onClick={() => setShowUpgradeNotice(false)}
+            className="rounded p-0.5 text-amber-700 hover:bg-amber-100"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Inline Add New Pose Composer */}
+      {addingPose && renderPoseCoordinateEditor("create")}
+
+      {/* Pose List: Always Built-In Zero + User's Custom Poses (Zero Filler Slots!) */}
+      <div className="space-y-1.5">
+        {builtinZeroPose && (
+          <div
+            className={`group flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-all ${
+              activePoseSlot === builtinZeroPose.slot
+                ? "border-[#2563eb] bg-blue-50/60 shadow-2xs"
+                : "border-[#e2e5e9] bg-[#fafafa] hover:border-[#cfd5dd] hover:bg-white"
+            }`}
+          >
+            <button
+              type="button"
+              aria-label="Move to saved pose: Zero"
+              onClick={() => onGoToSavedPose(builtinZeroPose)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
+              <span
+                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                  activePoseSlot === builtinZeroPose.slot
+                    ? "bg-[#2563eb] text-white"
+                    : "bg-[#111317] text-white"
+                }`}
+              >
+                <Home className="h-3 w-3" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[11.5px] font-semibold text-[#111317]">
+                    {builtinZeroPose.name}
+                  </span>
+                  <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[8.5px] font-medium text-slate-600">
+                    Default
+                  </span>
+                </div>
+                <span className="block truncate font-mono text-[9.5px] text-slate-400">
+                  {builtinZeroPose.basePose2D
+                    ? "(0.00, 0.00) m · 0°"
+                    : chain.joints.map(() => "0°").slice(0, 6).join(" · ")}
+                </span>
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-label="Copy Python call for Zero"
+              title='Copy await cell.go_to_pose("Zero")'
+              onClick={() => {
+                void navigator.clipboard?.writeText('await cell.go_to_pose("Zero")');
+                setCopiedPoseSlot(builtinZeroPose.slot);
+                setTimeout(() => setCopiedPoseSlot((c) => (c === builtinZeroPose.slot ? null : c)), 1400);
+              }}
+              className="rounded-md p-1 text-slate-400 transition-colors hover:bg-white hover:text-[#111317]"
+            >
+              {copiedPoseSlot === builtinZeroPose.slot ? (
+                <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        )}
+
+        {customPoses.length === 0 && !addingPose ? (
+          <div className="rounded-xl border border-dashed border-[#d6dae0] bg-[#fafafa]/70 px-3 py-2.5 text-center">
+            <p className="text-[11px] font-medium text-slate-600">No custom poses saved yet</p>
+            <p className="mt-0.5 text-[10px] text-slate-400">
+              Jog the robot or click <strong className="font-semibold text-[#111317]">+ Save Pose</strong>{" "}
+              to bookmark positions for Studio &amp; Python.
+            </p>
+          </div>
+        ) : (
+          customPoses.map((pose) => {
+            const isEditing = editingSlot === pose.slot;
+            const isActive = activePoseSlot === pose.slot;
+            if (isEditing) {
+              return <div key={pose.slot}>{renderPoseCoordinateEditor("edit", pose)}</div>;
+            }
+            const previewText = pose.basePose2D
+              ? `(${pose.basePose2D.x.toFixed(2)}, ${pose.basePose2D.y.toFixed(2)}) m · ${Math.round(pose.basePose2D.theta * radToDeg)}°`
+              : chain.joints
+                  .slice(0, 5)
+                  .map((j) => `${Math.round(pose.jointsDeg[j.name] ?? 0)}°`)
+                  .join(" · ");
+
             return (
               <div
-                key={slot.slot}
-                className="space-y-1.5 rounded-lg border border-[#2563eb] bg-blue-50/40 p-2"
+                key={pose.slot}
+                className={`group flex items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 transition-all ${
+                  isActive
+                    ? "border-[#2563eb] bg-blue-50/50 shadow-2xs"
+                    : "border-[#e2e5e9] bg-white hover:border-[#cfd5dd] hover:shadow-2xs"
+                }`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-[#111317] font-mono text-[9px] font-bold text-white">
-                    {slot.slot}
+                <button
+                  type="button"
+                  aria-label={`Move to saved pose: ${pose.name}`}
+                  onClick={() => onGoToSavedPose(pose)}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <span
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg font-mono text-[10px] font-bold ${
+                      isActive
+                        ? "bg-[#2563eb] text-white"
+                        : "bg-slate-100 text-slate-700 group-hover:bg-slate-200"
+                    }`}
+                  >
+                    {pose.name.slice(0, 1).toUpperCase()}
                   </span>
-                  <input
-                    type="text"
-                    aria-label={`Pose slot ${slot.slot} name`}
-                    value={editingSlotName}
-                    maxLength={32}
-                    onChange={(e) => setEditingSlotName(e.target.value)}
-                    className="min-w-0 flex-1 rounded border border-[#d6dae0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#111317] outline-none focus:border-[#2563eb]"
-                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[11.5px] font-semibold text-[#111317]">
+                        {pose.name}
+                      </span>
+                      {pose.updatedBy === "python_sdk" && (
+                        <span className="rounded bg-emerald-100 px-1 py-0.2 font-mono text-[8.5px] font-semibold text-emerald-700">
+                          SDK
+                        </span>
+                      )}
+                    </div>
+                    <span className="block truncate font-mono text-[9.5px] text-slate-400">
+                      {previewText}
+                    </span>
+                  </div>
+                </button>
+
+                <div className="flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
-                    aria-label={`Cancel editing slot ${slot.slot}`}
-                    onClick={() => setEditingSlot(null)}
-                    className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+                    aria-label={`Update pose ${pose.name} with current position`}
+                    title="Capture current live pose into this bookmark"
+                    onClick={() => captureLiveIntoExistingPose(pose)}
+                    className="rounded-md p-1 text-slate-400 transition-colors hover:bg-blue-50 hover:text-[#2563eb]"
                   >
-                    <X className="h-3 w-3" aria-hidden="true" />
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
                   </button>
-                </div>
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-mono text-[9px] text-slate-500">
-                    Captures current live pose → syncs with Python SDK
-                  </span>
                   <button
                     type="button"
-                    aria-label={`Save current pose to slot ${slot.slot}`}
-                    onClick={() => {
-                      const nextName = editingSlotName.trim() || slot.name;
-                      onSaveCurrentPoseSlot(slot.slot, nextName);
-                      setEditingSlot(null);
-                    }}
-                    className={studioButtonClass("primary", "xs", "font-semibold")}
+                    aria-label={`Edit pose ${pose.name}`}
+                    title="Rename or edit angles"
+                    onClick={() => openEditPoseComposer(pose)}
+                    className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-[#111317]"
                   >
-                    <Save className="h-3 w-3" aria-hidden="true" />
-                    Save Current
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Copy Python call for ${pose.name}`}
+                    title={`Copy await cell.go_to_pose("${pose.name}")`}
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(`await cell.go_to_pose("${pose.name}")`);
+                      setCopiedPoseSlot(pose.slot);
+                      setTimeout(() => setCopiedPoseSlot((c) => (c === pose.slot ? null : c)), 1400);
+                    }}
+                    className="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-[#111317]"
+                  >
+                    {copiedPoseSlot === pose.slot ? (
+                      <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete pose ${pose.name}`}
+                    title="Delete saved pose"
+                    onClick={() => {
+                      onDeleteSavedPose(pose.slot);
+                      flashPoseFeedback(`Deleted "${pose.name}"`);
+                    }}
+                    className="rounded-md p-1 text-slate-400 transition-colors hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </div>
               </div>
             );
-          }
-
-          const previewText = slot.basePose2D
-            ? `(${slot.basePose2D.x.toFixed(2)}, ${slot.basePose2D.y.toFixed(2)})m`
-            : Object.values(slot.jointsDeg)
-                .slice(0, 4)
-                .map((d) => `${Math.round(d)}°`)
-                .join(" ");
-
-          return (
-            <div
-              key={slot.slot}
-              className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 transition-colors ${
-                isActive
-                  ? "border-[#2563eb] bg-blue-50/50"
-                  : "border-[#eceef1] bg-[#fafafa] hover:border-[#cfd5dd]"
-              }`}
-            >
-              <button
-                type="button"
-                aria-label={`Move to saved pose ${slot.slot}: ${slot.name}`}
-                onClick={() => onGoToSavedPose(slot)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                <span
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono text-[9px] font-bold ${
-                    isActive ? "bg-[#2563eb] text-white" : "bg-[#e9ecef] text-slate-700"
-                  }`}
-                >
-                  {slot.slot}
-                </span>
-                <span className="truncate text-[11px] font-semibold text-[#111317]">
-                  {slot.name}
-                </span>
-                {slot.updatedBy === "python_sdk" && (
-                  <span className="rounded bg-emerald-100 px-1 font-mono text-[8.5px] font-semibold text-emerald-700">
-                    SDK
-                  </span>
-                )}
-                <span className="ml-auto truncate font-mono text-[9.5px] text-slate-400">
-                  {previewText}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={`Edit pose slot ${slot.slot}`}
-                title="Rename or capture current pose into this slot"
-                onClick={() => {
-                  setEditingSlot(slot.slot);
-                  setEditingSlotName(slot.name);
-                }}
-                className="rounded p-1 text-slate-400 hover:bg-white hover:text-[#111317]"
-              >
-                <Pencil className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </div>
-          );
-        })}
+          })
+        )}
       </div>
-      {!compactHint && (
-        <p className="font-mono text-[9.5px] text-slate-400">
-          Python: <code className="text-slate-600">await cell.go_to_pose(&quot;{savedPoseSlots[1]?.name ?? "Home"}&quot;)</code>
+
+      {/* Live Confirmation Feedback or Compact Python SDK Hint */}
+      {poseFeedback ? (
+        <p
+          role="status"
+          aria-label="Saved pose status"
+          className="flex items-center gap-1 font-mono text-[9.5px] font-semibold text-emerald-700"
+        >
+          <Check className="h-3 w-3" aria-hidden="true" />
+          {poseFeedback}
         </p>
+      ) : (
+        !compactHint && (
+          <p className="font-mono text-[9.5px] text-slate-400">
+            Python:{" "}
+            <code className="text-slate-600">
+              await cell.go_to_pose(&quot;{customPoses[0]?.name ?? "Zero"}&quot;)
+            </code>
+          </p>
+        )
       )}
     </div>
   );
@@ -380,10 +822,28 @@ export function OperateRightDrawer({
                 </div>
                 <p className="font-mono text-[10px] text-emerald-800">
                   {connectedOrigin} · {simEngine.brandName}
+                  {liveExternalState?.environment_obstacle_count
+                    ? ` · ${liveExternalState.environment_obstacle_count} obstacle${liveExternalState.environment_obstacle_count === 1 ? "" : "s"} synced`
+                    : ""}
                 </p>
-                <p className="text-[11px] leading-relaxed text-emerald-900/90">
-                  Scripts running in your IDE drive this 3D stage in real time.
-                </p>
+                {liveExternalState?.last_source === "python_sdk" &&
+                liveExternalState.last_command ? (
+                  <div
+                    aria-label="Active Python step indicator"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white/90 px-2 py-1 font-mono text-[10px]"
+                  >
+                    <span className="truncate font-semibold text-emerald-800">
+                      ▶ {liveExternalState.last_command}
+                    </span>
+                    <span className="shrink-0 text-[9px] text-emerald-600">
+                      rev {liveExternalState.revision}
+                    </span>
+                  </div>
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-emerald-900/90">
+                    Scripts running in your IDE drive this 3D stage in real time.
+                  </p>
+                )}
               </div>
             ) : (
               <div className={studioCardClass(false, "space-y-2.5 bg-[#fafafa] p-3.5")}>
@@ -449,11 +909,13 @@ export function OperateRightDrawer({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={onSendHome}
+                aria-label="Reset scene and return to Zero"
+                title="Clear SDK world objects, clear motion trail, and return to Zero"
+                onClick={onResetScene}
                 className={studioButtonClass("secondary", "xs", "flex-1")}
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                Home (Zero)
+                Reset Scene
               </button>
               <button
                 type="button"
@@ -481,18 +943,72 @@ export function OperateRightDrawer({
               </button>
             </div>
 
-            {/* 5 Editable & Clickable Saved Pose Slots (2-way synced with Python SDK) */}
+            {/* Saved Poses (Built-in Zero + Free 3 / Pro Unlimited Custom Poses) */}
             {renderSavedPosesCard(false)}
 
-            {/* Live Joint / Base Telemetry Table */}
-            <div className={studioCardClass(false, "overflow-hidden")}>
-              <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                  Live Telemetry
-                </span>
-                <span className="font-mono text-[9.5px] text-slate-400">
-                  {liveExternalState ? `rev ${liveExternalState.revision}` : `frame: ${activeTargetFrameId}`}
-                </span>
+            {/* Live Joint / Base Telemetry Table + 1-Click Teach-to-Code + Joint Limit Bars */}
+            <div aria-label="Live robot telemetry" className={studioCardClass(false, "overflow-hidden")}>
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
+                    Live Telemetry
+                  </span>
+                  <span className="font-mono text-[9px] text-slate-400">
+                    {liveExternalState ? `rev ${liveExternalState.revision}` : activeTargetFrameId}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={archetype === "amr_diff" ? "Copy Pose2D snippet" : "Copy Pose3D snippet"}
+                    onClick={() => {
+                      const snippet =
+                        archetype === "amr_diff"
+                          ? `Pose2D(x=${activeBasePose2D.x.toFixed(3)}, y=${activeBasePose2D.y.toFixed(3)}, heading_deg=${(activeBasePose2D.theta * radToDeg).toFixed(1)})`
+                          : `Pose3D(x=${liveTcpPose.x.toFixed(3)}, y=${liveTcpPose.y.toFixed(3)}, z=${liveTcpPose.z.toFixed(3)})`;
+                      void navigator.clipboard?.writeText(snippet);
+                      setCopiedTelemetryKind("pose");
+                      setTimeout(() => setCopiedTelemetryKind((k) => (k === "pose" ? null : k)), 1400);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 transition hover:border-[#2563eb] hover:text-[#2563eb]"
+                  >
+                    {copiedTelemetryKind === "pose" ? (
+                      <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-2.5 w-2.5" aria-hidden="true" />
+                    )}
+                    {copiedTelemetryKind === "pose"
+                      ? "Copied"
+                      : archetype === "amr_diff"
+                        ? "Pose2D"
+                        : "Pose3D"}
+                  </button>
+                  {archetype !== "amr_diff" && chain.joints.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="Copy JointPose snippet"
+                      onClick={() => {
+                        const degs = chain.joints
+                          .map((j) => ((activeJoints[j.name] ?? 0) * radToDeg).toFixed(1))
+                          .join(", ");
+                        void navigator.clipboard?.writeText(`JointPose.degrees(${degs})`);
+                        setCopiedTelemetryKind("joints");
+                        setTimeout(
+                          () => setCopiedTelemetryKind((k) => (k === "joints" ? null : k)),
+                          1400,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 transition hover:border-[#2563eb] hover:text-[#2563eb]"
+                    >
+                      {copiedTelemetryKind === "joints" ? (
+                        <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-2.5 w-2.5" aria-hidden="true" />
+                      )}
+                      {copiedTelemetryKind === "joints" ? "Copied" : "JointPose"}
+                    </button>
+                  )}
+                </div>
               </div>
               {archetype === "amr_diff" ? (
                 <div className="grid grid-cols-3 gap-2 p-3 text-center font-mono text-[11px]">
@@ -514,13 +1030,43 @@ export function OperateRightDrawer({
               ) : (
                 <div className="divide-y divide-[#eceef1] font-mono text-[10.5px]">
                   {chain.joints.map((j) => {
-                    const deg = (activeJoints[j.name] ?? 0) * radToDeg;
+                    const rad = activeJoints[j.name] ?? 0;
+                    const deg = rad * radToDeg;
+                    const span = Math.max(0.01, j.limit.upperRad - j.limit.lowerRad);
+                    const pct = Math.max(0, Math.min(100, ((rad - j.limit.lowerRad) / span) * 100));
+                    const edgeRatio = Math.max(
+                      Math.abs(rad / Math.max(0.01, Math.abs(j.limit.upperRad))),
+                      Math.abs(rad / Math.max(0.01, Math.abs(j.limit.lowerRad))),
+                    );
+                    const barColor =
+                      edgeRatio >= 0.95
+                        ? "bg-rose-500"
+                        : edgeRatio >= 0.85
+                          ? "bg-amber-500"
+                          : "bg-[#2563eb]";
+                    const valColor =
+                      edgeRatio >= 0.95
+                        ? "text-rose-600"
+                        : edgeRatio >= 0.85
+                          ? "text-amber-700"
+                          : "text-[#111317]";
                     return (
-                      <div key={j.name} className="flex items-center justify-between px-3 py-1.5">
-                        <span className="text-slate-600">{j.name}</span>
-                        <span className="font-semibold text-[#111317] tabular-nums">
-                          {deg.toFixed(1)}°
-                        </span>
+                      <div key={j.name} className="space-y-1 px-3 py-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-600">{j.name}</span>
+                          <span className={`font-semibold tabular-nums ${valColor}`}>
+                            {deg.toFixed(1)}°
+                          </span>
+                        </div>
+                        <div
+                          aria-label={`${j.name} limit bar`}
+                          className="h-1 w-full overflow-hidden rounded-full bg-slate-100"
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all duration-75 ${barColor}`}
+                            style={{ width: `${pct.toFixed(1)}%` }}
+                          />
+                        </div>
                       </div>
                     );
                   })}
@@ -536,7 +1082,7 @@ export function OperateRightDrawer({
               )}
             </div>
 
-            {/* Incoming IDE Command Stream */}
+            {/* Incoming IDE Command Stream + Observe Bridge */}
             <div
               aria-label="Live IDE command stream"
               className={studioCardClass(false, "overflow-hidden")}
@@ -546,9 +1092,21 @@ export function OperateRightDrawer({
                   <Activity className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
                   IDE Command Stream
                 </span>
-                <span className="font-mono text-[9.5px] text-slate-400">
-                  {liveEvents.length} event{liveEvents.length === 1 ? "" : "s"}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[9.5px] text-slate-400">
+                    {liveEvents.length} event{liveEvents.length === 1 ? "" : "s"}
+                  </span>
+                  {liveEvents.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="Clear IDE command stream"
+                      onClick={onClearLiveEvents}
+                      className="font-mono text-[9.5px] font-medium text-slate-400 hover:text-[#111317]"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
               {liveEvents.length === 0 ? (
                 <div className="space-y-1.5 p-3 text-[11px] text-slate-500">
@@ -578,6 +1136,24 @@ export function OperateRightDrawer({
                   ))}
                 </ul>
               )}
+              {onOpenObserve && (
+                <div className="flex items-center justify-between gap-2 border-t border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                  <span className="font-mono text-[9.5px] text-slate-500">
+                    {liveExternalState?.recorded_run_count
+                      ? `${liveExternalState.recorded_run_count} recorded run${liveExternalState.recorded_run_count === 1 ? "" : "s"}`
+                      : "Program runs auto-record to Observe"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Open live runs in Observe"
+                    onClick={onOpenObserve}
+                    className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-[#2563eb] hover:underline"
+                  >
+                    Open in Observe
+                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
             </div>
           </>
         )}
@@ -590,61 +1166,52 @@ export function OperateRightDrawer({
             {/* 5 Editable Pose Slots (capture right while jogging!) */}
             {renderSavedPosesCard(true)}
 
-            {/* Quick Poses + 1-Click Smart Routines */}
-            <div className={studioCardClass(false, "space-y-2.5 p-3")}>
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                  Quick Poses &amp; Routines
+            {/* Smart Routines (No duplicate Quick Poses — Saved Poses card above is the single source of truth!) */}
+            <div className={studioCardClass(false, "flex items-center justify-between gap-2 p-2.5")}>
+              <div className="min-w-0">
+                <span className="block font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Smart Routines
                 </span>
-                <div className="relative">
-                  <button
-                    type="button"
-                    aria-label="Smart routines"
-                    aria-expanded={routinesOpen}
-                    onClick={() => setRoutinesOpen((v) => !v)}
-                    className={studioButtonClass("secondary", "xs")}
-                  >
-                    <Sparkles className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
-                    Routines
-                  </button>
-                  {routinesOpen && (
-                    <div
-                      aria-label="Archetype smart routines"
-                      className="absolute right-0 z-30 mt-1.5 w-60 space-y-1 rounded-xl border border-[#d6dae0] bg-white p-1.5 shadow-xl"
-                    >
-                      {routines.map((rt) => (
-                        <button
-                          key={rt.id}
-                          type="button"
-                          onClick={() => {
-                            onRunSmartRoutine(rt.id);
-                            setRoutinesOpen(false);
-                          }}
-                          className={`w-full rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
-                            activeRoutineId === rt.id
-                              ? "bg-blue-50 text-[#1d4ed8]"
-                              : "hover:bg-[#f4f5f6]"
-                          }`}
-                        >
-                          <p className="text-[11px] font-semibold text-[#111317]">{rt.label}</p>
-                          <p className="text-[10px] text-slate-500">{rt.description}</p>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <span className="block truncate text-[10.5px] text-slate-500">
+                  1-click test sequences calibrated for this robot
+                </span>
               </div>
-              <div className="flex flex-wrap gap-1">
-                {namedPoses.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => onApplyNamedPose(preset)}
-                    className={studioButtonClass("secondary", "xs")}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label="Smart routines"
+                  aria-expanded={routinesOpen}
+                  onClick={() => setRoutinesOpen((v) => !v)}
+                  className={studioButtonClass("secondary", "xs")}
+                >
+                  <Sparkles className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
+                  Routines
+                </button>
+                {routinesOpen && (
+                  <div
+                    aria-label="Archetype smart routines"
+                    className="absolute right-0 z-30 mt-1.5 w-60 space-y-1 rounded-xl border border-[#d6dae0] bg-white p-1.5 shadow-xl"
                   >
-                    {preset.label}
-                  </button>
-                ))}
+                    {routines.map((rt) => (
+                      <button
+                        key={rt.id}
+                        type="button"
+                        onClick={() => {
+                          onRunSmartRoutine(rt.id);
+                          setRoutinesOpen(false);
+                        }}
+                        className={`w-full rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
+                          activeRoutineId === rt.id
+                            ? "bg-blue-50 text-[#1d4ed8]"
+                            : "hover:bg-[#f4f5f6]"
+                        }`}
+                      >
+                        <p className="text-[11px] font-semibold text-[#111317]">{rt.label}</p>
+                        <p className="text-[10px] text-slate-500">{rt.description}</p>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

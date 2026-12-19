@@ -470,9 +470,10 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(ghostBtn);
     expect(ghostBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Control tab: Named Poses + Lock RPY + Record Waypoint
+    // Control tab: Saved Poses (Zero default + Add Pose) + Lock RPY + Record Waypoint
     fireEvent.click(screen.getByRole("tab", { name: "Control" }));
-    fireEvent.click(screen.getByRole("button", { name: "Ready" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to saved pose: Zero" }));
+    expect(screen.getByRole("button", { name: "Add new saved pose" })).toBeInTheDocument();
     const lockRpy = screen.getByLabelText("Lock RPY") as HTMLInputElement;
     expect(lockRpy.checked).toBe(false);
     fireEvent.click(lockRpy);

@@ -535,11 +535,10 @@ class HelloRobotProgram(HiyelxProgram):
             print("Target frame:", cell.target_frame)
 
         async with cell.step("saved-poses"):
-            slots = await cell.poses.list()
-            for slot in slots:
-                print(f"  Slot {slot.slot}: {slot.name} -> {slot.joints_deg}")
-            await cell.go_to_pose(2, speed=MotionSpeed.PRECISION)
-            await cell.go_to_pose(1, speed=MotionSpeed.PRECISION)
+            poses = await cell.poses.list()
+            for pose in poses:
+                print(f"  {pose.name} -> {pose.joints_deg}")
+            await cell.go_to_pose("Zero", speed=MotionSpeed.PRECISION)
 
 
 if __name__ == "__main__":
@@ -640,7 +639,7 @@ class MobileTendingProgram(HiyelxProgram):
             await cell.move_to(REACH_POSE, speed=MotionSpeed.PRECISION)
             await cell.grasp(BILLET)
             await cell.dwell(0.25)
-            await cell.go_to_pose("Home", speed=MotionSpeed.NOMINAL)
+            await cell.go_to_pose("Zero", speed=MotionSpeed.NOMINAL)
 
         async with cell.step("drive-to-drop"):
             await cell.drive_to(DROP_DOCK, speed=MotionSpeed.NOMINAL)
@@ -742,7 +741,7 @@ if __name__ == "__main__":
     if (hasArm) {
       quickLines.push(
         '        elif cmd == "pose":',
-        '            target = sys.argv[2] if len(sys.argv) > 2 else "Home"',
+        '            target = sys.argv[2] if len(sys.argv) > 2 else "Zero"',
         "            slot = await machine.poses.get(int(target) if target.isdigit() else target)",
         `            await machine.arm("${armId}").move_joints(dict(slot.joints_deg), smooth=True, speed=0.45, label=f"pose:{slot.name}")`,
         '        elif cmd == "wave":',
@@ -779,9 +778,9 @@ if __name__ == "__main__":
         id: "hello_robot",
         label: "Hello Robot",
         filename: "hello_robot.py",
-        goal: "Inspect resources, list the 5 Saved Pose Slots, and glide smoothly between Home & Zero.",
+        goal: "Inspect resources, list saved poses (Zero + custom), and glide smoothly to Zero.",
         runCommand: "uv run python hello_robot.py",
-        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]\n  Slot 1: Zero · Slot 2: Home · … (5 slots)`,
+        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]\n  Zero -> {…}`,
         code: helloCode,
       },
       primaryTemplate,
@@ -789,8 +788,8 @@ if __name__ == "__main__":
         id: "quickstart",
         label: "Quickstart CLI",
         filename: scriptFilename,
-        goal: "Trigger smooth single commands (resources, poses, pose Home, wave, zero, grip, box) from your terminal.",
-        runCommand: `uv run python ${scriptFilename} ${hasArm ? "pose Home" : hasMobileBase ? "drive" : "resources"}`,
+        goal: "Trigger smooth single commands (resources, poses, pose Zero, wave, zero, grip, box) from your terminal.",
+        runCommand: `uv run python ${scriptFilename} ${hasArm ? "pose Zero" : hasMobileBase ? "drive" : "resources"}`,
         expectedOutput: "Command acknowledged · watch Operate (3D) glide smoothly in real time.",
         code: quickLines.join("\n"),
       },

@@ -100,27 +100,30 @@ Always match the motion speed profile to the risk and precision of the phase:
 
 ---
 
-## 5. Saved Pose Slots (5 Editable Presets per Robot)
+## 5. Saved Poses (Built-In `Zero` + Custom Poses)
 
-Every HIYELX robot exposes **5 persistent, editable pose slots** (`1..5`, defaulting to `Zero`, `Home`, `Pick Ready`, `Place Ready`, `Stow`) synchronized two-way between **HIYELX Studio → Operate** and the Python SDK:
+Every HIYELX robot starts with the built-in **`Zero`** reference pose (slot `1`), and lets you bookmark custom poses synchronized two-way between **HIYELX Studio → Operate** and the Python SDK (**Free**: up to 3 custom poses; **Pro**: unlimited):
 
 ```python
 async def run(self, cell: RobotCell) -> None:
-    # Inspect all 5 slots configured in Studio or Python
-    for slot in await cell.poses.list():
-        print(f"Slot {slot.slot}: {slot.name} -> {slot.joints_deg}")
+    # Inspect Zero + any custom poses saved in Studio or Python
+    for pose in await cell.poses.list():
+        print(f"{pose.name} -> {pose.joints_deg}")
 
-    # Glide smoothly to a saved pose by slot number (1..5) or name
-    await cell.go_to_pose("Home", speed=MotionSpeed.NOMINAL)
-    await cell.go_to_pose(3, speed=MotionSpeed.PRECISION)
+    # Create or update a custom pose from code (immediately visible in Studio Operate!)
+    await cell.add_pose("Conveyor Pick", JointPose.degrees(25, -40, 62, 0, 58, 0))
+    # Or capture the robot's current live joint angles
+    await cell.add_pose("Drop Hover")
 
-    # Update slot 3 from code (immediately synced to Studio Operate!)
-    await cell.save_pose(3, "Conveyor Pick", JointPose.degrees(25, -40, 62, 0, 58, 0))
-    # Or capture the robot's current live joint angles into slot 4
-    await cell.save_pose(4, "Drop Hover")
+    # Glide smoothly to a saved pose by name or slot
+    await cell.go_to_pose("Conveyor Pick", speed=MotionSpeed.PRECISION)
+    await cell.go_to_pose("Zero", speed=MotionSpeed.NOMINAL)
+
+    # Remove a custom pose when no longer needed (`Zero` is protected)
+    await cell.delete_pose("Drop Hover")
 ```
 
-For low-level `Machine` access, use `machine.poses.list()`, `machine.poses.get(slot_or_name)`, `machine.poses.save(slot, name, joints_deg)`, and `machine.poses.save_current(slot, name)`.
+For low-level `Machine` access, use `machine.poses.list()`, `machine.poses.get(slot_or_name)`, `machine.poses.add(name, joints_deg)`, `machine.poses.save(slot, name, joints_deg)`, `machine.poses.save_current(slot, name)`, and `machine.poses.delete(slot_or_name)`.
 
 ---
 

@@ -70,6 +70,8 @@ export interface WebGLRobotStageProps {
   readonly colliding?: boolean;
   readonly showDome?: boolean;
   readonly showTrail?: boolean;
+  /** Increment to clear the live GPU motion trail buffer (e.g. on Reset Scene). */
+  readonly trailResetKey?: number;
   readonly showObstacles?: boolean;
   readonly showFrames?: boolean;
   readonly trajectoryColorMode?: TrajectoryColorMode;
@@ -1656,6 +1658,26 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     worldZUpRoot.add(ghostMountHost);
     let currentGhostRig: BuiltRobotRig | null = null;
 
+    // Zero-allocation 60 FPS Live TCP / Base Motion Trail (pre-allocated GPU ring buffer)
+    const MAX_LIVE_TRAIL_POINTS = 240;
+    const liveTrailPositions = new Float32Array(MAX_LIVE_TRAIL_POINTS * 3);
+    const liveTrailGeom = new THREE.BufferGeometry();
+    const liveTrailAttr = new THREE.BufferAttribute(liveTrailPositions, 3);
+    liveTrailAttr.setUsage(THREE.DynamicDrawUsage);
+    liveTrailGeom.setAttribute("position", liveTrailAttr);
+    liveTrailGeom.setDrawRange(0, 0);
+    const liveTrailMat = new THREE.LineBasicMaterial({
+      color: "#0ea5e9",
+      transparent: true,
+      opacity: 0.85,
+    });
+    const liveTrailLine = new THREE.Line(liveTrailGeom, liveTrailMat);
+    liveTrailLine.frustumCulled = false;
+    liveTrailLine.visible = false;
+    worldZUpRoot.add(liveTrailLine);
+    let liveTrailCount = 0;
+    let lastTrailResetKey = latestPropsRef.current.trailResetKey ?? 0;
+
     // Translucent Workspace Reach Dome
     const domeMesh = new THREE.Mesh(
       new THREE.SphereGeometry(1, 36, 20, 0, Math.PI * 2, 0, Math.PI * 0.5),
@@ -2310,37 +2332,76 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         robotMountHost.rotation.set(0, 0, displayedBase.theta);
       }
 
-      // Keep grasped/attached Python SDK objects rigidly locked to the 60 FPS smoothed flange!
-      if (attachedLiveObjEntries.length > 0) {
-        const fkFrames = computeForwardKinematicsFrames(p.chain, displayedJoints);
-        const flange = fkFrames[fkFrames.length - 1] ?? {
-          position: [0, 0, 0] as Vec3,
-          rotation: WORLD_IDENTITY_MAT3,
-        };
-        let flangePos: Vec3 = flange.position;
-        let flangeRot: Mat3 = flange.rotation;
-        if (rig.archetype === "mobile_manipulator" && p.basePose2D) {
-          const c = Math.cos(displayedBase.theta);
-          const s = Math.sin(displayedBase.theta);
-          const baseRot: Mat3 = [
-            [c, -s, 0],
-            [s, c, 0],
-            [0, 0, 1],
-          ];
-          flangePos = transformPoint(baseRot, [displayedBase.x, displayedBase.y, 0], flange.position);
-          flangeRot = multiplyMat3(baseRot, flange.rotation);
-        } else if (p.frameTree?.armBaseTransform) {
-          const base = p.frameTree.armBaseTransform;
-          flangePos = transformPoint(base.rotation, base.positionM, flange.position);
-          flangeRot = multiplyMat3(base.rotation, flange.rotation);
+      // Keep grasped/attached Python SDK objects rigidly locked to the 60 FPS smoothed flange,
+      // and append live TCP/Base world positions into the zero-allocation 60 FPS motion trail.
+      const needsTrailSample = Boolean(p.showTrail);
+      const resetKey = p.trailResetKey ?? 0;
+      if (resetKey !== lastTrailResetKey || chainSwitched || !needsTrailSample) {
+        lastTrailResetKey = resetKey;
+        liveTrailCount = 0;
+        liveTrailGeom.setDrawRange(0, 0);
+      }
+      liveTrailLine.visible = needsTrailSample;
+
+      if (attachedLiveObjEntries.length > 0 || needsTrailSample) {
+        let tipPos: Vec3 = [displayedBase.x, displayedBase.y, 0.04];
+        let tipRot: Mat3 = WORLD_IDENTITY_MAT3;
+        if (rig.archetype !== "amr_diff") {
+          const fkFrames = computeForwardKinematicsFrames(p.chain, displayedJoints);
+          const flange = fkFrames[fkFrames.length - 1] ?? {
+            position: [0, 0, 0] as Vec3,
+            rotation: WORLD_IDENTITY_MAT3,
+          };
+          tipPos = flange.position;
+          tipRot = flange.rotation;
+          if (rig.archetype === "mobile_manipulator" && p.basePose2D) {
+            const c = Math.cos(displayedBase.theta);
+            const s = Math.sin(displayedBase.theta);
+            const baseRot: Mat3 = [
+              [c, -s, 0],
+              [s, c, 0],
+              [0, 0, 1],
+            ];
+            tipPos = transformPoint(baseRot, [displayedBase.x, displayedBase.y, 0], flange.position);
+            tipRot = multiplyMat3(baseRot, flange.rotation);
+          } else if (p.frameTree?.armBaseTransform) {
+            const base = p.frameTree.armBaseTransform;
+            tipPos = transformPoint(base.rotation, base.positionM, flange.position);
+            tipRot = multiplyMat3(base.rotation, flange.rotation);
+          }
         }
+
         for (const entry of attachedLiveObjEntries) {
           const [ox, oy, oz, th] = entry.obj.orientation_ov_deg;
           const localRot = orientationVectorDegreesToMat3({ x: ox, y: oy, z: oz, th });
-          const worldPos = transformPoint(flangeRot, flangePos, entry.obj.position_m);
-          const worldRot = multiplyMat3(flangeRot, localRot);
+          const worldPos = transformPoint(tipRot, tipPos, entry.obj.position_m);
+          const worldRot = multiplyMat3(tipRot, localRot);
           entry.group.position.set(worldPos[0], worldPos[1], worldPos[2]);
           entry.group.quaternion.copy(mat3ToThreeQuaternion(worldRot));
+        }
+
+        if (needsTrailSample) {
+          let shouldAppend = liveTrailCount === 0;
+          if (!shouldAppend) {
+            const lastIdx = (liveTrailCount - 1) * 3;
+            const dx = tipPos[0] - liveTrailPositions[lastIdx]!;
+            const dy = tipPos[1] - liveTrailPositions[lastIdx + 1]!;
+            const dz = tipPos[2] - liveTrailPositions[lastIdx + 2]!;
+            shouldAppend = dx * dx + dy * dy + dz * dz > 0.005 * 0.005;
+          }
+          if (shouldAppend) {
+            if (liveTrailCount >= MAX_LIVE_TRAIL_POINTS) {
+              liveTrailPositions.copyWithin(0, 3);
+              liveTrailCount = MAX_LIVE_TRAIL_POINTS - 1;
+            }
+            const writeIdx = liveTrailCount * 3;
+            liveTrailPositions[writeIdx] = tipPos[0];
+            liveTrailPositions[writeIdx + 1] = tipPos[1];
+            liveTrailPositions[writeIdx + 2] = tipPos[2];
+            liveTrailCount += 1;
+            liveTrailAttr.needsUpdate = true;
+            liveTrailGeom.setDrawRange(0, liveTrailCount);
+          }
         }
       }
 
@@ -3238,6 +3299,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       disposeChildren(ghostMountHost);
       disposeChildren(dynamicGroup);
       disposeChildren(pathGroup);
+      liveTrailGeom.dispose();
+      liveTrailMat.dispose();
       frameGripperMat.dispose();
       frameGeometryFillMat.dispose();
       frameGeometryWireMat.dispose();

@@ -330,30 +330,23 @@ async def test_hiyelx_program_local_yaml_parity_and_clear_safe_stop(tmp_path: Pa
 
 @pytest.mark.asyncio
 async def test_saved_pose_slots_two_way_sync_and_validation(tmp_path: Path) -> None:
-    """Every robot exposes 5 persistent editable pose slots synced 2-way with Studio & SDK."""
+    """Every robot starts with only built-in `Zero` and supports dynamic custom poses 2-way."""
     asset_root = _create_web_root(tmp_path)
     async with StudioHost(asset_root) as host:
         machine = await Machine.connect(host.launch_url)
         async with machine:
-            # 1. Default 5 slots are immediately available
+            # 1. Only built-in Zero exists by default (clean list, zero dummy poses)
             slots = await machine.poses.list()
-            assert [s.slot for s in slots] == [1, 2, 3, 4, 5]
-            assert [s.name for s in slots] == [
-                "Zero",
-                "Home",
-                "Pick Ready",
-                "Place Ready",
-                "Stow",
-            ]
+            assert [s.slot for s in slots] == [1]
+            assert [s.name for s in slots] == ["Zero"]
 
-            # 2. Save custom pose via high-level RobotCell and glide smoothly to it by name & slot
+            # 2. Add a custom pose via high-level RobotCell and glide smoothly to it by name
             cell = await RobotCell.from_machine(machine, realtime=False, verbose=False)
-            saved = await cell.save_pose(
-                3,
+            saved = await cell.add_pose(
                 "Conveyor Pick",
                 JointPose.degrees(25.0, -40.0, 62.0, 0.0, 58.0, 0.0),
             )
-            assert saved.slot == 3
+            assert saved.slot == 2
             assert saved.name == "Conveyor Pick"
             assert saved.updated_by == "python_sdk"
             assert saved.joints_deg["shoulder_pan"] == pytest.approx(25.0)
@@ -365,17 +358,35 @@ async def test_saved_pose_slots_two_way_sync_and_validation(tmp_path: Path) -> N
             assert after_pick.joint_positions_deg["shoulder_lift"] == pytest.approx(-40.0, abs=0.2)
             assert after_pick.joint_positions_deg["elbow_flex"] == pytest.approx(62.0, abs=0.2)
 
-            # 3. Capture current live pose into slot 4 without passing explicit angles
-            captured = await machine.poses.save_current(4, "Captured Drop")
-            assert captured.slot == 4
+            # 3. Capture current live pose into a new custom pose without passing angles
+            captured = await cell.add_pose("Captured Drop")
+            assert captured.slot == 3
             assert captured.name == "Captured Drop"
             assert captured.joints_deg["shoulder_pan"] == pytest.approx(25.0, abs=0.2)
 
-            # 4. Glide back to Slot 1 (Zero) by slot index
-            after_zero = await cell.go_to_pose(1, duration_s=0.1)
+            # 4. Pro-scale unlimited custom poses (6+ custom poses supported on StudioHost)
+            for idx in range(4, 9):
+                extra = await cell.add_pose(
+                    f"Station {idx}",
+                    JointPose.degrees(float(idx * 5), -20.0, 40.0, 0.0, 30.0, 0.0),
+                )
+                assert extra.slot == idx
+            assert len(await machine.poses.list()) == 8
+
+            # 5. Delete custom pose cleanly; built-in Zero stays protected
+            await cell.delete_pose("Captured Drop")
+            with pytest.raises(MachineCommandError):
+                await machine.poses.get("Captured Drop")
+            with pytest.raises(MachineCommandError):
+                await cell.delete_pose("Zero")
+            with pytest.raises(MachineCommandError):
+                await cell.delete_pose(1)
+
+            # 6. Glide back to built-in Zero
+            after_zero = await cell.go_to_pose("Zero", duration_s=0.1)
             assert all(abs(v) < 1e-4 for v in after_zero.joint_positions_rad.values())
 
-            # 5. Studio UI sync (`sync_named_poses`) round-trips cleanly
+            # 7. Studio UI sync (`sync_named_poses`) round-trips cleanly & preserves Zero
             await machine.send_raw_command(
                 {
                     "action": "sync_named_poses",
@@ -399,28 +410,167 @@ async def test_saved_pose_slots_two_way_sync_and_validation(tmp_path: Path) -> N
             assert studio_slot.slot == 2
             assert studio_slot.updated_by == "studio"
 
-            # 6. Validation failure paths fail closed
+            # 8. Validation failure paths fail closed
             with pytest.raises(MachineCommandError):
                 await machine.poses.save(0, "Invalid", [0, 0, 0, 0, 0, 0])
             with pytest.raises(MachineCommandError):
-                await machine.poses.save(6, "Invalid", [0, 0, 0, 0, 0, 0])
+                await machine.poses.save(200, "Invalid", [0, 0, 0, 0, 0, 0])
             with pytest.raises(MachineCommandError):
                 await machine.poses.save(2, "   ", [0, 0, 0, 0, 0, 0])
             with pytest.raises(MachineCommandError):
                 await machine.poses.get("Nonexistent Pose")
 
-    # 7. Offline local robot.yaml parity (same 5-slot poses + release-retract cycle!)
+    # 9. Offline local robot.yaml parity (Zero-only default, add/go_to/delete, protect Zero)
     robot_yaml = tmp_path / "robot.yaml"
     robot_yaml.write_text(_DISCOBOLUS_YAML, encoding="utf-8")
     async with await Machine.connect(robot_yaml) as local_machine:
         local_cell = await RobotCell.from_machine(local_machine, realtime=False, verbose=False)
         local_slots = await local_cell.poses.list()
-        assert len(local_slots) == 5
-        await local_cell.save_pose(
-            5,
+        assert [s.name for s in local_slots] == ["Zero"]
+        await local_cell.add_pose(
             "Local Inspect",
             JointPose.degrees(10.0, -20.0, 35.0, 0.0, 40.0, 0.0),
         )
         local_after = await local_cell.go_to_pose("Local Inspect", duration_s=0.1)
         assert local_after.joint_positions_deg["joint_1"] == pytest.approx(10.0, abs=0.2)
         assert local_after.joint_positions_deg["joint_2"] == pytest.approx(-20.0, abs=0.2)
+        await local_cell.delete_pose("Local Inspect")
+        assert [s.name for s in await local_cell.poses.list()] == ["Zero"]
+        with pytest.raises(MachineCommandError):
+            await local_cell.delete_pose("Zero")
+
+
+@pytest.mark.asyncio
+async def test_environment_obstacle_sync_and_live_observe_run_recording(tmp_path: Path) -> None:
+    """Working Environment obstacles block colliding paths and programs record to Observe."""
+    import asyncio
+    from typing import Any, cast
+    from urllib.request import Request, urlopen
+
+    def _fetch_json(url: str, headers: dict[str, str]) -> dict[str, Any]:
+        with urlopen(Request(url, headers=headers), timeout=5.0) as resp:
+            return cast(dict[str, Any], json.loads(resp.read().decode("utf-8")))
+
+    asset_root = _create_web_root(tmp_path)
+    async with StudioHost(asset_root) as host:
+        machine = await Machine.connect(host.launch_url)
+        async with machine:
+            # 1. Sync a blocking Working Environment obstacle directly at target (0.28, -0.10, 0.16)
+            await machine.send_raw_command(
+                {
+                    "action": "sync_environment",
+                    "obstacles": [
+                        {
+                            "id": "obs-blocker",
+                            "name": "Safety Wall Blocker",
+                            "shape": "box",
+                            "position_m": [0.28, -0.10, 0.16],
+                            "size_m": [0.20, 0.20, 0.20],
+                        }
+                    ],
+                }
+            )
+            with pytest.raises(MachineCommandError, match="motion_collision"):
+                await machine.motion.plan_and_execute(
+                    0.28,
+                    -0.10,
+                    0.16,
+                    frame="tool0",
+                    realtime=False,
+                )
+
+            # 2. Switch to a clear divider; HiyelxProgram succeeds & auto-records to Observe
+            await machine.send_raw_command(
+                {
+                    "action": "sync_environment",
+                    "obstacles": [
+                        {
+                            "id": "obs-divider-wall",
+                            "name": "Safety Divider Prism",
+                            "shape": "box",
+                            "position_m": [0.0, 0.29, 0.09],
+                            "size_m": [0.055, 0.16, 0.18],
+                        }
+                    ],
+                }
+            )
+
+            class RecordedCellProgram(HiyelxProgram):
+                name = "observe-recorded-cycle"
+
+                async def run(self, cell: RobotCell) -> None:
+                    async with cell.step("reach-clear"):
+                        await cell.move_to(Pose3D(x=0.28, y=-0.10, z=0.24))
+                    async with cell.step("return-zero"):
+                        await cell.go_to_pose("Zero", duration_s=0.1)
+
+            report = await RecordedCellProgram().run_program(
+                machine,
+                realtime=False,
+                verbose=False,
+            )
+            assert report.status == "completed"
+
+            # 3. Verify GET /api/v1/history/runs + /replay expose live program & collision fault
+            token = str(host.export_credentials()["key"])
+            headers = {"X-HIYELX-Studio-Capability": token}
+            runs_doc = await asyncio.to_thread(
+                _fetch_json,
+                f"{host.origin}/api/v1/history/runs",
+                headers,
+            )
+            runs = cast(list[dict[str, Any]], runs_doc["runs"])
+            assert len(runs) >= 2
+            latest_run = next(r for r in runs if r["session_id"] == "observe-recorded-cycle")
+            assert latest_run["result"] == "completed"
+            assert latest_run["event_count"] >= 4
+
+            timeline_doc = await asyncio.to_thread(
+                _fetch_json,
+                f"{host.origin}/api/v1/history/runs/{latest_run['run_id']}/replay",
+                headers,
+            )
+            assert timeline_doc["fault_count"] == 0
+            frames = cast(list[dict[str, Any]], timeline_doc["frames"])
+            event_types = [str(f["event_type"]) for f in frames]
+            assert "program_start" in event_types
+            assert "program_step" in event_types
+            assert "program_finish" in event_types
+
+            # Verify the earlier collision fault was recorded too
+            fault_run = next(r for r in runs if r["result"] == "runtime_failed")
+            fault_timeline = await asyncio.to_thread(
+                _fetch_json,
+                f"{host.origin}/api/v1/history/runs/{fault_run['run_id']}/replay",
+                headers,
+            )
+            assert int(fault_timeline["fault_count"]) >= 1
+            fault_frames = cast(list[dict[str, Any]], fault_timeline["frames"])
+            assert any(f["fault_code"] == "MOTION_COLLISION" for f in fault_frames)
+
+    # 4. Offline local robot.yaml parity for sync_environment collision enforcement
+    robot_yaml = tmp_path / "robot.yaml"
+    robot_yaml.write_text(_DISCOBOLUS_YAML, encoding="utf-8")
+    async with await Machine.connect(robot_yaml) as local_machine:
+        await local_machine.send_raw_command(
+            {
+                "action": "sync_environment",
+                "obstacles": [
+                    {
+                        "id": "local-blocker",
+                        "name": "Local Blocker",
+                        "shape": "box",
+                        "position_m": [0.28, -0.10, 0.16],
+                        "size_m": [0.20, 0.20, 0.20],
+                    }
+                ],
+            }
+        )
+        with pytest.raises(MachineCommandError):
+            await local_machine.motion.plan_and_execute(
+                0.28,
+                -0.10,
+                0.16,
+                frame="tool0",
+                realtime=False,
+            )

@@ -162,6 +162,7 @@ import { SimulationStageView } from "../../../../features/simulation/SimulationS
 import {
   createDefaultSharedScene,
   findEnvironmentTemplate,
+  toWorkspaceObstacles,
   type RealToSimHandoff,
   type SharedMotionHandoff,
   type SharedSimulationScene,
@@ -2524,6 +2525,28 @@ function StudioWorkbench() {
     startLiveSessionStream(client, sessionId);
   }
 
+  // Sync active Working Environment obstacles & keep-out zones live into StudioHost collision planner
+  useEffect(() => {
+    const client = apiClientRef.current;
+    if (!connectedOrigin || client === null) return;
+    const obstacles = toWorkspaceObstacles(sharedScene).map((obs) => ({
+      id: obs.id,
+      name: obs.name,
+      shape: obs.shape ?? "box",
+      position_m: [obs.position[0], obs.position[1], obs.position[2]] as const,
+      ...(obs.sizeXyz
+        ? { size_m: [obs.sizeXyz[0], obs.sizeXyz[1], obs.sizeXyz[2]] as const }
+        : {}),
+      radius_m: obs.radiusM,
+    }));
+    void client
+      .sendMachineCommand({
+        action: "sync_environment",
+        obstacles,
+      })
+      .catch(() => {});
+  }, [connectedOrigin, sharedScene]);
+
   async function handleRefreshHistoryRuns() {
     const client = apiClientRef.current;
     if (client === null) return;
@@ -3212,6 +3235,7 @@ function StudioWorkbench() {
             workspacePhysicsEngine={
               activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
             }
+            workspacePlanTier={activeWorkspace.planTier}
             configRevision={savedConfigRevision}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
@@ -3219,6 +3243,11 @@ function StudioWorkbench() {
             onOpenBuilderDesigns={handleOpenBuilderDesigns}
             onOpenBuilderComponents={handleOpenBuilderComponents}
             onOpenConnect={handleOpenPythonConnect}
+            onOpenObserve={() => {
+              void handleRefreshHistoryRuns();
+              setActiveView("replay");
+            }}
+            onOpenWorkspaceSettings={() => handleOpenWorkspaceSettings("general")}
             onEditComponentFrame={handleOpenBuilderComponent}
           />
         )}

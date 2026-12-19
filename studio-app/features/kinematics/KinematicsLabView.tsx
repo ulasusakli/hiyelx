@@ -4,6 +4,7 @@ import {
   Copy,
   Cpu,
   Download,
+  Keyboard,
   Link2,
   Moon,
   PanelRightClose,
@@ -23,6 +24,7 @@ import type {
 } from "@hiyelx/api-client";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import { studioButtonClass } from "@hiyelx/ui";
+import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
 import { resolveFlagshipRobotLabel } from "../configuration/WorkingEnvironmentPanel.tsx";
 import {
   resolveEffectiveHostState,
@@ -43,7 +45,6 @@ import {
   getChainMaxReachM,
   getDefaultJointPositions,
   getDefaultTargetFrameId,
-  getNamedPosePresets,
   listControllableTargetFrames,
   planTaskSequence,
   resolveChainArchetype,
@@ -58,7 +59,6 @@ import {
   type MotionAnalysisReport,
   type MotionProfile,
   type MotionTaskStep,
-  type NamedPosePreset,
   type PlannedTrajectory,
   type PlanningSpace,
   type Pose2D,
@@ -89,14 +89,15 @@ import {
   type OperateLiveCommandEvent,
 } from "./OperateRightDrawer.tsx";
 import {
-  buildDefaultSavedPoseSlots,
-  loadSavedPoseSlots,
+  clampPoseJointDeg,
+  getCustomPoseLimit,
+  loadSavedPoses,
   mergeIncomingNamedPoses,
-  persistSavedPoseSlots,
-  savedPoseSlotToJointRad,
-  serializePoseSlotsForHost,
-  type SavedPoseSlotIndex,
-  type SavedPoseSlotRecord,
+  nextCustomPoseSlot,
+  persistSavedPoses,
+  savedPoseToJointRad,
+  serializePosesForHost,
+  type SavedPoseRecord,
 } from "./savedPoses.ts";
 
 function createInitialStep(chain: KinematicChainSpec, joints: JointPositions): MotionTaskStep {
@@ -127,6 +128,7 @@ export interface KinematicsLabViewProps {
   readonly connectedOrigin?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
   readonly workspacePhysicsEngine?: PhysicsEngine;
+  readonly workspacePlanTier?: WorkspacePlanTier;
   readonly configRevision?: number;
   readonly sharedScene?: SharedSimulationScene;
   readonly onChangeSharedScene?: (next: SharedSimulationScene) => void;
@@ -134,6 +136,8 @@ export interface KinematicsLabViewProps {
   readonly onOpenBuilderDesigns?: () => void;
   readonly onOpenBuilderComponents?: () => void;
   readonly onOpenConnect?: () => void;
+  readonly onOpenObserve?: () => void;
+  readonly onOpenWorkspaceSettings?: () => void;
   readonly onEditComponentFrame?: (componentId: string) => void;
   readonly onSendToSimulation?: (handoff: SharedMotionHandoff) => void;
 }
@@ -247,11 +251,14 @@ function KinematicsLabWorkspace({
   connectedOrigin = null,
   hostHealth = null,
   workspacePhysicsEngine = "kinematic",
+  workspacePlanTier = "local",
   configRevision = 0,
   sharedScene: externalScene,
   onChangeSharedScene,
   onOpenBuilderEnvironment,
   onOpenConnect,
+  onOpenObserve,
+  onOpenWorkspaceSettings,
   onEditComponentFrame,
   robotGroups,
   resolvedBaseChain,
@@ -367,42 +374,171 @@ function KinematicsLabWorkspace({
   const [showFrames, setShowFrames] = useState<boolean>(true);
   const [showDome, setShowDome] = useState<boolean>(false);
   const [showGhost, setShowGhost] = useState<boolean>(false);
+  const [showTrail, setShowTrail] = useState<boolean>(false);
+  const [trailResetKey, setTrailResetKey] = useState<number>(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [copiedHudPose, setCopiedHudPose] = useState<boolean>(false);
   const [trajectoryColorMode] = useState<TrajectoryColorMode>("risk");
   const [orientationLocked, setOrientationLocked] = useState<boolean>(false);
   const [pythonAudit, setPythonAudit] = useState<PythonMotionAudit | null>(null);
   const [localSafeStopped, setLocalSafeStopped] = useState<boolean>(false);
   const [liveEvents, setLiveEvents] = useState<readonly OperateLiveCommandEvent[]>([]);
 
-  const namedPoses = useMemo(() => getNamedPosePresets(chain), [chain]);
   const poseStorageKey = useMemo(
     () => (robotConfig?.robot.id || machineName || chain.id).replace(/[^a-z0-9_-]/gi, "_"),
     [chain.id, machineName, robotConfig?.robot.id],
   );
-  const [savedPoseSlots, setSavedPoseSlots] = useState<readonly SavedPoseSlotRecord[]>(() =>
-    loadSavedPoseSlots(
+  const jointNamesKey = useMemo(
+    () => chain.joints.map((j) => j.name).join(","),
+    [chain.joints],
+  );
+  const [savedPoses, setSavedPoses] = useState<readonly SavedPoseRecord[]>(() =>
+    loadSavedPoses(
       (robotConfig?.robot.id || machineName || chain.id).replace(/[^a-z0-9_-]/gi, "_"),
       chain,
       archetype,
     ),
   );
-  const [activePoseSlot, setActivePoseSlot] = useState<SavedPoseSlotIndex | null>(1);
+  const [activePoseSlot, setActivePoseSlot] = useState<number | null>(1);
+  const savedPosesRef = useRef<readonly SavedPoseRecord[]>(savedPoses);
+  savedPosesRef.current = savedPoses;
 
+  // Reload saved poses ONLY when the machine identity, archetype, or joint signature actually changes
   useEffect(() => {
-    setSavedPoseSlots(loadSavedPoseSlots(poseStorageKey, chain, archetype));
+    setSavedPoses(loadSavedPoses(poseStorageKey, chain, archetype));
     setActivePoseSlot(1);
-  }, [archetype, chain, poseStorageKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [archetype, jointNamesKey, poseStorageKey]);
 
-  // Sync Studio's 5 pose slots to StudioHost whenever connected
+  // Sync Studio's saved poses to StudioHost whenever connected or switching machines
   useEffect(() => {
     if (!isOnline || !apiClient) return;
     void apiClient
       .sendMachineCommand({
         action: "sync_named_poses",
-        poses: serializePoseSlotsForHost(savedPoseSlots),
+        poses: serializePosesForHost(savedPosesRef.current),
+      })
+      .catch(() => {});
+  }, [apiClient, isOnline, poseStorageKey]);
+
+  // Sync active Working Environment obstacles & keep-out zones into StudioHost collision planner
+  const envObstaclesPayloadKey = useMemo(
+    () =>
+      JSON.stringify(
+        toWorkspaceObstacles(scene).map((obs) => ({
+          id: obs.id,
+          name: obs.name,
+          shape: obs.shape ?? "box",
+          position_m: obs.position,
+          ...(obs.sizeXyz ? { size_m: obs.sizeXyz } : {}),
+          radius_m: obs.radiusM,
+        })),
+      ),
+    [scene],
+  );
+  useEffect(() => {
+    if (!isOnline || !apiClient) return;
+    const obstacles = toWorkspaceObstacles(scene).map((obs) => ({
+      id: obs.id,
+      name: obs.name,
+      shape: obs.shape ?? "box",
+      position_m: [obs.position[0], obs.position[1], obs.position[2]] as const,
+      ...(obs.sizeXyz
+        ? { size_m: [obs.sizeXyz[0], obs.sizeXyz[1], obs.sizeXyz[2]] as const }
+        : {}),
+      radius_m: obs.radiusM,
+    }));
+    void apiClient
+      .sendMachineCommand({
+        action: "sync_environment",
+        obstacles,
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiClient, isOnline, poseStorageKey]);
+  }, [apiClient, isOnline, envObstaclesPayloadKey]);
+
+  // Throttled (~15 Hz trailing) 2-way live sync from Operate -> Control back to StudioHost
+  const liveSyncTimerRef = useRef<number | null>(null);
+  const pendingJointSyncRef = useRef<{
+    readonly jointsRad: Record<string, number>;
+    readonly label: string;
+  } | null>(null);
+  const pendingGripperSyncRef = useRef<number | null>(null);
+  const lastLiveSyncSentMsRef = useRef<number>(0);
+
+  function flushLiveControlSync() {
+    if (!isOnline || !apiClient) {
+      pendingJointSyncRef.current = null;
+      pendingGripperSyncRef.current = null;
+      return;
+    }
+    const radToDeg = 180 / Math.PI;
+    const jointReq = pendingJointSyncRef.current;
+    if (jointReq) {
+      pendingJointSyncRef.current = null;
+      const degMap: Record<string, number> = {};
+      for (const j of chain.joints) {
+        degMap[j.name] = Number(((jointReq.jointsRad[j.name] ?? 0) * radToDeg).toFixed(2));
+      }
+      const armComp = robotConfig?.components.find(
+        (c) => c.model === "sim.arm" || c.model.startsWith("arm."),
+      );
+      void apiClient
+        .sendMachineCommand({
+          action: "move_joints",
+          ...(armComp ? { component: armComp.id } : {}),
+          units: "deg",
+          values: degMap,
+          label: jointReq.label,
+          source: "studio",
+        })
+        .catch(() => {});
+    }
+    const gripReq = pendingGripperSyncRef.current;
+    if (gripReq !== null) {
+      pendingGripperSyncRef.current = null;
+      const gripComp = robotConfig?.components.find(
+        (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
+      );
+      void apiClient
+        .sendMachineCommand({
+          action: "set_gripper",
+          ...(gripComp ? { component: gripComp.id } : {}),
+          mode: "aperture",
+          aperture_m: Number(gripReq.toFixed(4)),
+          source: "studio",
+        })
+        .catch(() => {});
+    }
+    lastLiveSyncSentMsRef.current = performance.now();
+  }
+
+  function scheduleLiveControlSync() {
+    if (!isOnline || !apiClient) return;
+    const elapsed = performance.now() - lastLiveSyncSentMsRef.current;
+    if (elapsed >= 65) {
+      if (liveSyncTimerRef.current !== null) {
+        window.clearTimeout(liveSyncTimerRef.current);
+        liveSyncTimerRef.current = null;
+      }
+      flushLiveControlSync();
+      return;
+    }
+    if (liveSyncTimerRef.current === null) {
+      liveSyncTimerRef.current = window.setTimeout(() => {
+        liveSyncTimerRef.current = null;
+        flushLiveControlSync();
+      }, Math.max(12, 65 - elapsed));
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (liveSyncTimerRef.current !== null) {
+        window.clearTimeout(liveSyncTimerRef.current);
+      }
+    };
+  }, []);
 
   const [joints, setJoints] = useState<Record<string, number>>(() =>
     getDefaultJointPositions(chain),
@@ -561,63 +697,76 @@ function KinematicsLabWorkspace({
       });
     }
 
-    // Merge any named pose slot updates pushed by Python SDK (`cell.poses.save(...)`)
-    if (liveExternalState.named_poses && liveExternalState.named_poses.length > 0) {
-      setSavedPoseSlots((prev) => {
-        const merged = mergeIncomingNamedPoses(prev, liveExternalState.named_poses, chain);
+    // Merge any named pose additions/updates/deletions pushed by Python SDK (`cell.add_pose`, `cell.delete_pose`)
+    if (liveExternalState.named_poses) {
+      setSavedPoses((prev) => {
+        const merged = mergeIncomingNamedPoses(
+          prev,
+          liveExternalState.named_poses,
+          chain,
+          archetype,
+          liveExternalState.last_command,
+        );
         if (merged.changed) {
-          persistSavedPoseSlots(poseStorageKey, merged.slots);
+          persistSavedPoses(poseStorageKey, merged.poses);
         }
-        return merged.slots;
+        return merged.poses;
       });
     }
+
+    // Avoid fighting Studio's own manual Control slider drags when StudioHost echoes them back.
+    const isOwnControlEcho =
+      liveExternalState.last_source === "studio" &&
+      Boolean(liveExternalState.last_command?.startsWith("control."));
 
     // Apply target pose directly ONCE per incoming StudioHost command revision —
     // WebGLRobotStage performs zero-allocation 60 FPS GPU exponential smoothing with zero React churn!
-    const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
-    if (diff.changed) {
-      setPlaying(false);
-      setPlanned(null);
-      setJoints(diff.targetJoints);
-      const fkPose = solveFk(planningChain, diff.targetJoints);
-      setTargetPos({
-        x: Number(fkPose.x.toFixed(3)),
-        y: Number(fkPose.y.toFixed(3)),
-        z: Number(fkPose.z.toFixed(3)),
-      });
-      setTargetRpy({
-        roll: Number(fkPose.roll.toFixed(4)),
-        pitch: Number(fkPose.pitch.toFixed(4)),
-        yaw: Number(fkPose.yaw.toFixed(4)),
-      });
-    }
+    if (!isOwnControlEcho) {
+      const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
+      if (diff.changed) {
+        setPlaying(false);
+        setPlanned(null);
+        setJoints(diff.targetJoints);
+        const fkPose = solveFk(planningChain, diff.targetJoints);
+        setTargetPos({
+          x: Number(fkPose.x.toFixed(3)),
+          y: Number(fkPose.y.toFixed(3)),
+          z: Number(fkPose.z.toFixed(3)),
+        });
+        setTargetRpy({
+          roll: Number(fkPose.roll.toFixed(4)),
+          pitch: Number(fkPose.pitch.toFixed(4)),
+          yaw: Number(fkPose.yaw.toFixed(4)),
+        });
+      }
 
-    const gripperValues = Object.values(liveExternalState.gripper_apertures_m);
-    if (gripperValues.length > 0 && chain.gripper) {
-      const targetAp = gripperValues[0]!;
-      if (Number.isFinite(targetAp)) {
-        const clampedAp = Math.max(
-          chain.gripper.minApertureM,
-          Math.min(chain.gripper.maxApertureM, targetAp),
-        );
-        if (Math.abs(clampedAp - gripperRef.current) > 1e-4) {
-          setGripperApertureM(clampedAp);
+      const gripperValues = Object.values(liveExternalState.gripper_apertures_m);
+      if (gripperValues.length > 0 && chain.gripper) {
+        const targetAp = gripperValues[0]!;
+        if (Number.isFinite(targetAp)) {
+          const clampedAp = Math.max(
+            chain.gripper.minApertureM,
+            Math.min(chain.gripper.maxApertureM, targetAp),
+          );
+          if (Math.abs(clampedAp - gripperRef.current) > 1e-4) {
+            setGripperApertureM(clampedAp);
+          }
         }
       }
-    }
 
-    if (
-      (archetype === "amr_diff" || archetype === "mobile_manipulator") &&
-      liveExternalState.base_pose_2d
-    ) {
-      const bp = liveExternalState.base_pose_2d;
-      if (Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)) {
-        if (
-          Math.abs(bp.x - basePoseRef.current.x) > 1e-4 ||
-          Math.abs(bp.y - basePoseRef.current.y) > 1e-4 ||
-          Math.abs(bp.theta - basePoseRef.current.theta) > 1e-4
-        ) {
-          setBasePose2D({ x: bp.x, y: bp.y, theta: bp.theta });
+      if (
+        (archetype === "amr_diff" || archetype === "mobile_manipulator") &&
+        liveExternalState.base_pose_2d
+      ) {
+        const bp = liveExternalState.base_pose_2d;
+        if (Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)) {
+          if (
+            Math.abs(bp.x - basePoseRef.current.x) > 1e-4 ||
+            Math.abs(bp.y - basePoseRef.current.y) > 1e-4 ||
+            Math.abs(bp.theta - basePoseRef.current.theta) > 1e-4
+          ) {
+            setBasePose2D({ x: bp.x, y: bp.y, theta: bp.theta });
+          }
         }
       }
     }
@@ -812,6 +961,12 @@ function KinematicsLabWorkspace({
     });
     if (result.converged) {
       setJoints({ ...result.joints });
+      setActivePoseSlot(null);
+      pendingJointSyncRef.current = {
+        jointsRad: { ...result.joints },
+        label: "control.cartesian",
+      };
+      scheduleLiveControlSync();
       if (!enforceOrientation) {
         setTargetRpy({
           roll: Number(result.achievedPose.roll.toFixed(4)),
@@ -835,6 +990,7 @@ function KinematicsLabWorkspace({
 
   function handleSendHome() {
     setLocalSafeStopped(false);
+    setActivePoseSlot(1);
     resetChainPoseState(chain);
     if (isOnline && apiClient) {
       const armComp = robotConfig?.components.find(
@@ -844,8 +1000,42 @@ function KinematicsLabWorkspace({
         .sendMachineCommand({
           action: "zero",
           ...(armComp ? { component: armComp.id } : {}),
+          source: "studio",
         })
         .catch(() => {});
+    }
+  }
+
+  function handleResetScene() {
+    setPlaying(false);
+    setPlanned(null);
+    setReport(null);
+    setPlanError(null);
+    setLocalSafeStopped(false);
+    setActivePoseSlot(1);
+    setTrailResetKey((k) => k + 1);
+    resetChainPoseState(chain);
+    setBasePose2D({ x: 0, y: 0, theta: 0 });
+    if (isOnline && apiClient) {
+      void apiClient
+        .sendMachineCommand({ action: "clear_world_objects", source: "studio" })
+        .catch(() => {});
+      void apiClient
+        .sendMachineCommand({ action: "zero", source: "studio" })
+        .catch(() => {});
+      if (archetype === "amr_diff" || archetype === "mobile_manipulator") {
+        void apiClient
+          .sendMachineCommand({
+            action: "set_base_pose",
+            mode: "absolute",
+            x: 0,
+            y: 0,
+            theta: 0,
+            label: "reset.scene",
+            source: "studio",
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -854,7 +1044,7 @@ function KinematicsLabWorkspace({
     setLocalSafeStopped(true);
     if (isOnline && apiClient) {
       void apiClient
-        .sendMachineCommand({ action: "safe_stop", reason: "Operate E-Stop" })
+        .sendMachineCommand({ action: "safe_stop", reason: "Operate E-Stop", source: "studio" })
         .catch(() => {});
     }
   }
@@ -863,55 +1053,36 @@ function KinematicsLabWorkspace({
     setLocalSafeStopped(false);
     if (isOnline && apiClient) {
       void apiClient
-        .sendMachineCommand({ action: "clear_safe_stop" })
+        .sendMachineCommand({ action: "clear_safe_stop", source: "studio" })
         .catch(() => {});
     }
   }
 
-  function handleApplyNamedPose(preset: NamedPosePreset) {
-    setPlaying(false);
-    setPlanned(null);
-    setReport(null);
-    setActivePoseSlot(null);
-    setJoints({ ...preset.joints });
-    const fk = solveFk(planningChain, preset.joints);
-    setTargetPos({
-      x: Number(fk.x.toFixed(3)),
-      y: Number(fk.y.toFixed(3)),
-      z: Number(fk.z.toFixed(3)),
-    });
-    setTargetRpy({
-      roll: Number(fk.roll.toFixed(4)),
-      pitch: Number(fk.pitch.toFixed(4)),
-      yaw: Number(fk.yaw.toFixed(4)),
-    });
-  }
-
-  function handleGoToSavedPose(slot: SavedPoseSlotRecord) {
+  function handleGoToSavedPose(pose: SavedPoseRecord) {
     setPlaying(false);
     setPlanned(null);
     setReport(null);
     setLocalSafeStopped(false);
-    setActivePoseSlot(slot.slot);
+    setActivePoseSlot(pose.slot);
 
-    if (slot.basePose2D && (archetype === "amr_diff" || archetype === "mobile_manipulator")) {
-      setBasePose2D({ ...slot.basePose2D });
+    if (pose.basePose2D && (archetype === "amr_diff" || archetype === "mobile_manipulator")) {
+      setBasePose2D({ ...pose.basePose2D });
       if (isOnline && apiClient) {
         void apiClient
           .sendMachineCommand({
             action: "set_base_pose",
             mode: "absolute",
-            x: slot.basePose2D.x,
-            y: slot.basePose2D.y,
-            theta: slot.basePose2D.theta,
-            label: `pose:${slot.name}`,
+            x: pose.basePose2D.x,
+            y: pose.basePose2D.y,
+            theta: pose.basePose2D.theta,
+            label: `pose:${pose.name}`,
           })
           .catch(() => {});
       }
     }
 
     if (archetype !== "amr_diff") {
-      const targetRad = savedPoseSlotToJointRad(slot, chain);
+      const targetRad = savedPoseToJointRad(pose, chain);
       setJoints(targetRad);
       const fk = solveFk(planningChain, targetRad);
       setTargetPos({
@@ -933,58 +1104,123 @@ function KinematicsLabWorkspace({
             action: "move_joints",
             ...(armComp ? { component: armComp.id } : {}),
             units: "deg",
-            values: { ...slot.jointsDeg },
-            label: `pose:${slot.name}`,
+            values: { ...pose.jointsDeg },
+            label: `pose:${pose.name}`,
           })
           .catch(() => {});
       }
     }
   }
 
-  function handleSaveCurrentPoseSlot(slotNum: SavedPoseSlotIndex, name: string) {
-    const radToDeg = 180 / Math.PI;
-    const currentJointsDeg: Record<string, number> = {};
+  function handleCreateSavedPose(input: {
+    readonly name: string;
+    readonly jointsDeg: Readonly<Record<string, number>>;
+    readonly basePose2D?: Pose2D;
+  }): { readonly ok: boolean; readonly error?: string; readonly pose?: SavedPoseRecord } {
+    const customCount = savedPosesRef.current.filter((p) => !p.builtin && p.slot >= 2).length;
+    const limit = getCustomPoseLimit(workspacePlanTier);
+    if (limit !== null && customCount >= limit) {
+      return {
+        ok: false,
+        error: `Free plan allows up to ${limit} custom poses. Upgrade to Pro for unlimited saved poses.`,
+      };
+    }
+
+    const slot = nextCustomPoseSlot(savedPosesRef.current);
+    const clampedJoints: Record<string, number> = {};
     for (const j of chain.joints) {
-      currentJointsDeg[j.name] = Number(((activeJoints[j.name] ?? 0) * radToDeg).toFixed(1));
+      const val = input.jointsDeg[j.name] ?? 0;
+      clampedJoints[j.name] = clampPoseJointDeg(chain, j.name, Number.isFinite(val) ? val : 0);
     }
     const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
-    const updatedRecord: SavedPoseSlotRecord = {
-      slot: slotNum,
-      name: name.trim().slice(0, 32) || `Pose ${slotNum}`,
-      jointsDeg: currentJointsDeg,
-      ...(includeBase ? { basePose2D: { ...activeBasePose2D } } : {}),
+    const newPose: SavedPoseRecord = {
+      slot,
+      name: input.name.trim().slice(0, 40) || `Pose ${customCount + 1}`,
+      builtin: false,
+      jointsDeg: clampedJoints,
+      ...(includeBase ? { basePose2D: input.basePose2D ? { ...input.basePose2D } : { ...activeBasePose2D } } : {}),
       updatedBy: "studio",
     };
-    setSavedPoseSlots((prev) => {
-      const next = prev.map((s) => (s.slot === slotNum ? updatedRecord : s));
-      persistSavedPoseSlots(poseStorageKey, next);
-      return next;
-    });
+
+    const next = [...savedPosesRef.current, newPose].sort((a, b) => a.slot - b.slot);
+    savedPosesRef.current = next;
+    setSavedPoses(next);
+    persistSavedPoses(poseStorageKey, next);
+    setActivePoseSlot(slot);
+
+    if (isOnline && apiClient) {
+      void apiClient
+        .sendMachineCommand({
+          action: "set_named_pose",
+          slot: newPose.slot,
+          name: newPose.name,
+          joints_deg: clampedJoints,
+          ...(newPose.basePose2D ? { base_pose_2d: { ...newPose.basePose2D } } : {}),
+          source: "studio",
+        })
+        .catch(() => {});
+    }
+    return { ok: true, pose: newPose };
+  }
+
+  function handleUpdateSavedPose(
+    slotNum: number,
+    input: {
+      readonly name: string;
+      readonly jointsDeg: Readonly<Record<string, number>>;
+      readonly basePose2D?: Pose2D;
+    },
+  ) {
+    if (slotNum <= 1) return;
+    const clampedJoints: Record<string, number> = {};
+    for (const j of chain.joints) {
+      const val = input.jointsDeg[j.name] ?? 0;
+      clampedJoints[j.name] = clampPoseJointDeg(chain, j.name, Number.isFinite(val) ? val : 0);
+    }
+    const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+    const updatedRecord: SavedPoseRecord = {
+      slot: slotNum,
+      name: input.name.trim().slice(0, 40) || `Pose ${slotNum - 1}`,
+      builtin: false,
+      jointsDeg: clampedJoints,
+      ...(includeBase ? { basePose2D: input.basePose2D ? { ...input.basePose2D } : { ...activeBasePose2D } } : {}),
+      updatedBy: "studio",
+    };
+
+    const next = savedPosesRef.current.map((p) => (p.slot === slotNum ? updatedRecord : p));
+    savedPosesRef.current = next;
+    setSavedPoses(next);
+    persistSavedPoses(poseStorageKey, next);
     setActivePoseSlot(slotNum);
+
     if (isOnline && apiClient) {
       void apiClient
         .sendMachineCommand({
           action: "set_named_pose",
           slot: slotNum,
           name: updatedRecord.name,
-          joints_deg: currentJointsDeg,
-          ...(includeBase ? { base_pose_2d: { ...activeBasePose2D } } : {}),
+          joints_deg: clampedJoints,
+          ...(updatedRecord.basePose2D ? { base_pose_2d: { ...updatedRecord.basePose2D } } : {}),
           source: "studio",
         })
         .catch(() => {});
     }
   }
 
-  function handleResetSavedPoses() {
-    const defaults = buildDefaultSavedPoseSlots(chain, archetype);
-    setSavedPoseSlots(defaults);
-    persistSavedPoseSlots(poseStorageKey, defaults);
-    setActivePoseSlot(1);
+  function handleDeleteSavedPose(slotNum: number) {
+    if (slotNum <= 1) return;
+    const next = savedPosesRef.current.filter((p) => p.slot !== slotNum);
+    savedPosesRef.current = next;
+    setSavedPoses(next);
+    persistSavedPoses(poseStorageKey, next);
+    setActivePoseSlot((prev) => (prev === slotNum ? 1 : prev));
+
     if (isOnline && apiClient) {
       void apiClient
         .sendMachineCommand({
-          action: "sync_named_poses",
-          poses: serializePoseSlotsForHost(defaults),
+          action: "delete_named_pose",
+          slot: slotNum,
+          source: "studio",
         })
         .catch(() => {});
     }
@@ -994,8 +1230,14 @@ function KinematicsLabWorkspace({
     setPlaying(false);
     setPlanned(null);
     setReport(null);
+    setActivePoseSlot(null);
     const next = { ...joints, [name]: valueRad };
     setJoints(next);
+    pendingJointSyncRef.current = {
+      jointsRad: next,
+      label: `control.jog:${name}`,
+    };
+    scheduleLiveControlSync();
     const fk = solveFk(planningChain, next);
     setTargetPos({
       x: Number(fk.x.toFixed(3)),
@@ -1017,6 +1259,12 @@ function KinematicsLabWorkspace({
         ? `Self-collision detected (${diag.clearance.minClearanceMm.toFixed(1)} mm)`
         : null,
     });
+  }
+
+  function handleChangeGripperAperture(apertureM: number) {
+    setGripperApertureM(apertureM);
+    pendingGripperSyncRef.current = apertureM;
+    scheduleLiveControlSync();
   }
 
   function handleRecordWaypoint() {
@@ -1227,8 +1475,81 @@ function KinematicsLabWorkspace({
     );
     setSteps(generated);
     setSelection({ kind: "step", id: generated[generated.length - 1]!.id });
+    setBasePose2D({ ...goal });
+    if (isOnline && apiClient) {
+      void apiClient
+        .sendMachineCommand({
+          action: "set_base_pose",
+          mode: "absolute",
+          x: goal.x,
+          y: goal.y,
+          theta: goal.theta,
+          label: "control.amr_goal",
+          source: "studio",
+        })
+        .catch(() => {});
+    }
     runPlanForSteps(generated, { autoPlay: true });
   }
+
+  // Operate keyboard shortcuts (disabled when typing inside inputs/selects/textareas)
+  const keyboardActionsRef = useRef({
+    safeStopped: false,
+    onToggleSafeStop: () => {},
+    onGoZero: () => {},
+    onGoCustomIndex: (_idx: number) => {},
+    onResetCamera: () => {},
+    onToggleTrail: () => {},
+  });
+  keyboardActionsRef.current = {
+    safeStopped: effectiveSafeStopped,
+    onToggleSafeStop: () => {
+      if (effectiveSafeStopped) handleClearSafeStop();
+      else handleSafeStop();
+    },
+    onGoZero: () => {
+      const zero = savedPosesRef.current.find((p) => p.builtin || p.slot === 1);
+      if (zero) handleGoToSavedPose(zero);
+      else handleSendHome();
+    },
+    onGoCustomIndex: (idx: number) => {
+      const custom = savedPosesRef.current.filter((p) => !p.builtin && p.slot >= 2);
+      const target = custom[idx];
+      if (target) handleGoToSavedPose(target);
+    },
+    onResetCamera: () => setCameraPreset("iso"),
+    onToggleTrail: () => setShowTrail((v) => !v),
+  };
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.code === "Space" || event.key === " ") {
+        event.preventDefault();
+        keyboardActionsRef.current.onToggleSafeStop();
+      } else if (event.key === "0") {
+        keyboardActionsRef.current.onGoZero();
+      } else if (event.key === "1" || event.key === "2" || event.key === "3") {
+        keyboardActionsRef.current.onGoCustomIndex(Number(event.key) - 1);
+      } else if (event.key === "r" || event.key === "R") {
+        keyboardActionsRef.current.onResetCamera();
+      } else if (event.key === "t" || event.key === "T") {
+        keyboardActionsRef.current.onToggleTrail();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
 
   function handleExportEpisodeJson() {
     if (!planned || !report) return;
@@ -1453,6 +1774,17 @@ function KinematicsLabWorkspace({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              aria-pressed={showTrail}
+              title="Toggle live 60 FPS motion path trail (Shortcut: T)"
+              onClick={() => setShowTrail((v) => !v)}
+              className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
+                showTrail ? "bg-sky-600 text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
+              }`}
+            >
+              Trail
+            </button>
 
             <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
 
@@ -1480,6 +1812,49 @@ function KinematicsLabWorkspace({
             ))}
 
             <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
+
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Operate keyboard shortcuts"
+                aria-expanded={shortcutsOpen}
+                title="Keyboard shortcuts (Space, 0, 1–3, T, R)"
+                onClick={() => setShortcutsOpen((v) => !v)}
+                className={`grid h-7 w-7 place-items-center rounded-lg transition-colors duration-150 ${
+                  shortcutsOpen
+                    ? "bg-[#111317] text-white"
+                    : "text-slate-500 hover:bg-[#f4f5f6] hover:text-[#111317]"
+                }`}
+              >
+                <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              {shortcutsOpen && (
+                <div
+                  aria-label="Keyboard shortcuts legend"
+                  className="absolute top-full right-0 z-30 mt-1.5 w-56 space-y-1.5 rounded-xl border border-[#d6dae0] bg-white p-3 text-[10.5px] text-[#111317] shadow-xl"
+                >
+                  <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Keyboard Shortcuts
+                  </p>
+                  {(
+                    [
+                      ["Space", "Safe Stop / Resume"],
+                      ["0", "Move to Zero"],
+                      ["1 – 3", "Move to Saved Pose"],
+                      ["T", "Toggle Motion Trail"],
+                      ["R", "Reset Camera (Iso)"],
+                    ] as const
+                  ).map(([key, desc]) => (
+                    <div key={key} className="flex items-center justify-between gap-2">
+                      <span className="text-slate-600">{desc}</span>
+                      <kbd className="rounded border border-[#d6dae0] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#111317]">
+                        {key}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -1550,6 +1925,8 @@ function KinematicsLabWorkspace({
           safeStopped={effectiveSafeStopped}
           colliding={liveDiag.clearance.colliding || Boolean(crossBranchClearance?.colliding)}
           showDome={showDome}
+          showTrail={showTrail}
+          trailResetKey={trailResetKey}
           showFrames={showFrames}
           frameTree={frameTree}
           liveWorldObjects={liveWorldObjects}
@@ -1574,20 +1951,44 @@ function KinematicsLabWorkspace({
         {/* Single Clean Bottom Action & Playback Bar */}
         <div className="pointer-events-none absolute right-3.5 bottom-3.5 left-3.5 z-10 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="rounded-lg border border-[#d6dae0] bg-white/92 px-2.5 py-1 font-mono text-[10px] text-slate-600 shadow-2xs backdrop-blur-md">
-              {archetype === "amr_diff" ? (
-                <>
-                  Pose ({activeBasePose2D.x.toFixed(2)}, {activeBasePose2D.y.toFixed(2)}) m · θ=
-                  {Math.round((activeBasePose2D.theta * 180) / Math.PI)}°
-                </>
-              ) : (
-                <>
-                  TCP [{activeTargetFrame.id}] ({liveDiag.pose.x.toFixed(2)},{" "}
-                  {liveDiag.pose.y.toFixed(2)}, {liveDiag.pose.z.toFixed(2)}) m · clear{" "}
-                  {Math.min(liveDiag.clearance.minClearanceMm, liveObstacleClearanceMm).toFixed(0)}{" "}
-                  mm
-                </>
-              )}
+            <div className="pointer-events-auto inline-flex items-center gap-2 rounded-lg border border-[#d6dae0] bg-white/92 px-2.5 py-1 font-mono text-[10px] text-slate-600 shadow-2xs backdrop-blur-md">
+              <span>
+                {archetype === "amr_diff" ? (
+                  <>
+                    Pose ({activeBasePose2D.x.toFixed(2)}, {activeBasePose2D.y.toFixed(2)}) m · θ=
+                    {Math.round((activeBasePose2D.theta * 180) / Math.PI)}°
+                  </>
+                ) : (
+                  <>
+                    TCP [{activeTargetFrame.id}] ({liveDiag.pose.x.toFixed(2)},{" "}
+                    {liveDiag.pose.y.toFixed(2)}, {liveDiag.pose.z.toFixed(2)}) m · clear{" "}
+                    {Math.min(liveDiag.clearance.minClearanceMm, liveObstacleClearanceMm).toFixed(0)}{" "}
+                    mm
+                  </>
+                )}
+              </span>
+              <button
+                type="button"
+                aria-label="Copy current pose as Python"
+                title="Copy live Pose snippet for Python SDK"
+                onClick={() => {
+                  const snippet =
+                    archetype === "amr_diff"
+                      ? `Pose2D(x=${activeBasePose2D.x.toFixed(3)}, y=${activeBasePose2D.y.toFixed(3)}, heading_deg=${((activeBasePose2D.theta * 180) / Math.PI).toFixed(1)})`
+                      : `Pose3D(x=${liveDiag.pose.x.toFixed(3)}, y=${liveDiag.pose.y.toFixed(3)}, z=${liveDiag.pose.z.toFixed(3)})`;
+                  void navigator.clipboard?.writeText(snippet);
+                  setCopiedHudPose(true);
+                  setTimeout(() => setCopiedHudPose(false), 1400);
+                }}
+                className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#111317] transition hover:border-[#2563eb] hover:text-[#2563eb]"
+              >
+                {copiedHudPose ? (
+                  <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-2.5 w-2.5" aria-hidden="true" />
+                )}
+                {copiedHudPose ? "Copied" : archetype === "amr_diff" ? "Pose2D" : "Pose3D"}
+              </button>
             </div>
 
             {liveExternalState &&
@@ -1826,29 +2227,38 @@ function KinematicsLabWorkspace({
           maxGripM={maxGripM}
           activeBasePose2D={activeBasePose2D}
           activeTargetFrameId={activeTargetFrame.id}
+          liveTcpPose={{
+            x: liveDiag.pose.x,
+            y: liveDiag.pose.y,
+            z: liveDiag.pose.z,
+          }}
           targetPos={targetPos}
           targetRpy={targetRpy}
           orientationLocked={orientationLocked}
           lastIkMeta={lastIkMeta}
           steps={steps}
           selectedStepId={selectedStepId}
-          namedPoses={namedPoses}
-          savedPoseSlots={savedPoseSlots}
+          workspacePlanTier={workspacePlanTier}
+          savedPoses={savedPoses}
           activePoseSlot={activePoseSlot}
           activeRoutineId={activeRoutineId}
           scene={scene}
           activeRobotLabel={activeRobotLabel}
           generatedPython={generatedPython}
           {...(onOpenConnect ? { onOpenConnect } : {})}
+          {...(onOpenObserve ? { onOpenObserve } : {})}
           {...(onOpenBuilderEnvironment ? { onOpenBuilderEnvironment } : {})}
-          onSendHome={handleSendHome}
+          {...(onOpenWorkspaceSettings ? { onOpenWorkspaceSettings } : {})}
+          onResetScene={handleResetScene}
+          onClearLiveEvents={() => setLiveEvents([])}
           onGoToSavedPose={handleGoToSavedPose}
-          onSaveCurrentPoseSlot={handleSaveCurrentPoseSlot}
-          onResetSavedPoses={handleResetSavedPoses}
+          onCreateSavedPose={handleCreateSavedPose}
+          onUpdateSavedPose={handleUpdateSavedPose}
+          onDeleteSavedPose={handleDeleteSavedPose}
           onSafeStop={handleSafeStop}
           onClearSafeStop={handleClearSafeStop}
           onJogJoint={handleJogJoint}
-          onChangeGripperAperture={setGripperApertureM}
+          onChangeGripperAperture={handleChangeGripperAperture}
           onSolveTargetPos={handleSolveGizmo}
           onNudgeTarget={handleNudgeGizmo}
           onToggleOrientationLock={(locked) => {
@@ -1856,7 +2266,6 @@ function KinematicsLabWorkspace({
             solvePoseTarget(targetPos, targetRpy, locked);
           }}
           onPlanAmrGoal2D={handlePlanAmrGoal2D}
-          onApplyNamedPose={handleApplyNamedPose}
           onRunSmartRoutine={handleRunSmartRoutine}
           onSelectStep={handleSelectStep}
           onRecordStep={handleRecordWaypoint}

@@ -14,6 +14,7 @@ import math
 import re
 import sys
 import time
+import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -371,6 +372,8 @@ class RobotCell:
         self._verbose = verbose
         self._active_step: str | None = None
         self._step_records: list[StepRecord] = []
+        self._run_id: str | None = None
+        self._program_name: str | None = None
 
     @classmethod
     async def from_machine(
@@ -502,6 +505,56 @@ class RobotCell:
             ts = datetime.now().strftime("%H:%M:%S")
             print(f"[{ts}] {message}")
 
+    async def begin_observe_run(self, program_name: str, *, summary: str | None = None) -> str:
+        """Start an Observe Replay run session on local StudioHost and return its UUIDv4 run_id."""
+        self._run_id = str(uuid.uuid4())
+        self._program_name = program_name
+        await self._emit_observe_event("start", summary=summary)
+        return self._run_id
+
+    async def finish_observe_run(
+        self,
+        status: Literal["completed", "failed", "aborted"],
+        *,
+        summary: str | None = None,
+        fault_code: str | None = None,
+    ) -> None:
+        """Finalize the active Observe Replay run session on local StudioHost."""
+        await self._emit_observe_event(
+            "finish",
+            status=status,
+            summary=summary,
+            fault_code=fault_code,
+        )
+
+    async def _emit_observe_event(
+        self,
+        event: str,
+        *,
+        step_name: str | None = None,
+        status: str | None = None,
+        summary: str | None = None,
+        fault_code: str | None = None,
+    ) -> None:
+        if not self._machine.is_loopback or self._run_id is None:
+            return
+        payload: dict[str, object] = {
+            "action": "record_run_event",
+            "event": event,
+            "run_id": self._run_id,
+            "program_name": self._program_name or "hiyelx-program",
+        }
+        if step_name is not None:
+            payload["step_name"] = step_name
+        if status is not None:
+            payload["status"] = status
+        if summary is not None:
+            payload["summary"] = summary[:160]
+        if fault_code is not None:
+            payload["fault_code"] = fault_code[:64]
+        with contextlib.suppress(Exception):
+            await self._machine.send_raw_command(payload)
+
     @contextlib.asynccontextmanager
     async def step(self, name: str) -> AsyncGenerator[None, None]:
         """Mark a named program phase; labels live Studio telemetry and records step duration."""
@@ -520,11 +573,24 @@ class RobotCell:
                 StepRecord(name=cleaned, status="failed", duration_s=elapsed, error=str(exc))
             )
             self._log(f"✗ {cleaned} failed ({elapsed:.2f}s): {exc}")
+            await self._emit_observe_event(
+                "step_failed",
+                step_name=cleaned,
+                summary=f"{cleaned} failed ({elapsed:.2f}s): {exc}",
+                fault_code="MOTION_COLLISION"
+                if "collision" in str(exc).lower()
+                else "PROGRAM_STEP_FAILED",
+            )
             raise
         else:
             elapsed = round(time.perf_counter() - t0, 3)
             self._step_records.append(StepRecord(name=cleaned, status="ok", duration_s=elapsed))
             self._log(f"✓ {cleaned} ({elapsed:.2f}s)")
+            await self._emit_observe_event(
+                "step_ok",
+                step_name=cleaned,
+                summary=f"{cleaned} completed ({elapsed:.2f}s)",
+            )
         finally:
             self._active_step = prev_step
 
@@ -643,7 +709,7 @@ class RobotCell:
         name: str,
         pose: JointPose | Pose2D | Sequence[float] | Mapping[str, float] | None = None,
     ) -> SavedPoseSlot:
-        """Save a pose (or capture the robot's current pose) into Operate slot `1..5`."""
+        """Save a pose (or capture the robot's current pose) into Operate slot `slot`."""
         if pose is None:
             return await self._machine.poses.save_current(slot, name)
         if isinstance(pose, Pose2D):
@@ -655,6 +721,27 @@ class RobotCell:
         if isinstance(pose, JointPose):
             return await self._machine.poses.save(slot, name, joints_deg=pose.as_payload())
         return await self._machine.poses.save(slot, name, joints_deg=pose)
+
+    async def add_pose(
+        self,
+        name: str,
+        pose: JointPose | Pose2D | Sequence[float] | Mapping[str, float] | None = None,
+    ) -> SavedPoseSlot:
+        """Create or update a named custom pose (captures live pose when `pose` is omitted)."""
+        if pose is None:
+            return await self._machine.poses.add(name)
+        if isinstance(pose, Pose2D):
+            return await self._machine.poses.add(
+                name,
+                base_pose_2d=BasePose2D(x=pose.x, y=pose.y, theta=pose.heading_rad),
+            )
+        if isinstance(pose, JointPose):
+            return await self._machine.poses.add(name, joints_deg=pose.as_payload())
+        return await self._machine.poses.add(name, joints_deg=pose)
+
+    async def delete_pose(self, slot_or_name: int | str) -> MachineLiveState:
+        """Delete a custom saved pose by name or slot (built-in `Zero` is protected)."""
+        return await self._machine.poses.delete(slot_or_name)
 
     async def drive_to(
         self,
@@ -804,6 +891,10 @@ class HiyelxProgram:
             verbose=verbose,
         )
         initial = await cell.state()
+        await cell.begin_observe_run(
+            self.name,
+            summary=f"HIYELX program '{self.name}' started on {initial.machine_name}",
+        )
         if verbose:
             print(
                 f"HIYELX Program '{self.name}' · machine={initial.machine_name} "
@@ -822,6 +913,11 @@ class HiyelxProgram:
             with contextlib.suppress(Exception):
                 await cell.safe_stop(reason=f"{self.name} aborted by operator")
                 safe_stopped = True
+            await cell.finish_observe_run(
+                "aborted",
+                summary=f"Program '{self.name}' aborted by operator",
+                fault_code="OPERATOR_ABORT",
+            )
             return ProgramRunReport(
                 program_name=self.name,
                 machine_id=initial.machine_id,
@@ -838,6 +934,13 @@ class HiyelxProgram:
             with contextlib.suppress(Exception):
                 await cell.safe_stop(reason=f"{self.name} error: {exc}")
                 safe_stopped = True
+            await cell.finish_observe_run(
+                "failed",
+                summary=f"Program '{self.name}' failed: {exc}",
+                fault_code="MOTION_COLLISION"
+                if "collision" in str(exc).lower()
+                else "PROGRAM_FAILED",
+            )
             return ProgramRunReport(
                 program_name=self.name,
                 machine_id=initial.machine_id,
@@ -850,6 +953,10 @@ class HiyelxProgram:
             )
 
         total_s = round(time.perf_counter() - t0, 3)
+        await cell.finish_observe_run(
+            "completed",
+            summary=f"Program '{self.name}' completed cleanly in {total_s:.2f}s",
+        )
         if verbose:
             print(f"Program '{self.name}' completed cleanly in {total_s:.2f}s.")
         return ProgramRunReport(

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import math
+import platform as _platform
 import re
+import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from threading import RLock
 from typing import Final, cast
 
+from hiyelx import __version__ as _PACKAGE_VERSION
 from hiyelx.config.v2 import RobotConfig, load_robot_config_from_str
 from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.kinematics.types import JointTarget, Pose
@@ -24,10 +28,22 @@ from hiyelx.motion.frames import (
 from hiyelx.motion.service import HiyelxMotionService, ServiceProfile
 from hiyelx.motion.studio_bridge import chain_from_preset, chain_from_robot_config
 from hiyelx.motion.types import MotionCollisionError
+from hiyelx.studio.replay import (
+    ReplayResourceState,
+    ReplayRunSummary,
+    ReplayTimeline,
+    ReplayTimelineFrame,
+)
 
 _MAX_ROBOT_YAML_CHARS: Final[int] = 49_152
 _MAX_GRASPABLE_WORLD_OBJECT_M: Final[float] = 0.25
 _GRASP_TARGET_MARGIN_M: Final[float] = 0.05
+_MAX_ENV_OBSTACLES: Final[int] = 64
+_MAX_RECORDED_RUNS: Final[int] = 20
+_MAX_RECORDED_FRAMES_PER_RUN: Final[int] = 200
+_RUN_UUID4_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+)
 
 _IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _HEX_COLOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -148,17 +164,62 @@ def _validate_aperture_m(value_m: float) -> float:
     return round(value_m, 6)
 
 
-_MAX_NAMED_POSE_SLOTS: Final[int] = 5
+_MAX_NAMED_POSE_SLOTS: Final[int] = 128
 _DEFAULT_NAMED_POSES: Final[tuple[tuple[int, str, tuple[float, ...]], ...]] = (
     (1, "Zero", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
-    (2, "Home", (0.0, -25.0, 45.0, 0.0, 40.0, 0.0)),
-    (3, "Pick Ready", (-22.0, -14.0, 72.0, 0.0, 56.0, 0.0)),
-    (4, "Place Ready", (32.0, -18.0, 68.0, 0.0, 52.0, 0.0)),
-    (5, "Stow", (0.0, -55.0, 95.0, 0.0, 48.0, 0.0)),
 )
 
 
+def _resolve_source(payload: Mapping[str, object], *, default: str = "python_sdk") -> str:
+    raw = payload.get("source")
+    if isinstance(raw, str) and raw in {"studio", "python_sdk"}:
+        return raw
+    return default
+
+
+def _parse_iso_utc(raw: str) -> datetime:
+    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+
+def _env_obstacle_to_geometry(obs: Mapping[str, object]) -> ObstacleGeometry:
+    pos = cast(list[float], obs["position_m"])
+    shape = str(obs.get("shape", "box"))
+    name = str(obs.get("name") or obs.get("id") or "env-obstacle")
+    if shape == "sphere":
+        radius = float(cast(float, obs.get("radius_m", 0.05)))
+        return ObstacleGeometry(
+            name=name,
+            shape="sphere",
+            position=(pos[0], pos[1], pos[2]),
+            radius_m=max(0.01, radius),
+        )
+    size = cast(list[float], obs["size_m"])
+    return ObstacleGeometry(
+        name=name,
+        shape="box",
+        position=(pos[0], pos[1], pos[2]),
+        size_xyz_m=(size[0], size[1], size[2]),
+    )
+
+
+def _empty_replay_frames() -> list[ReplayTimelineFrame]:
+    return []
+
+
+@dataclass
+class _LiveRecordedRun:
+    run_id: str
+    session_id: str
+    started_at: str
+    ended_at: str | None = None
+    result: str | None = "running"
+    stop_reason: str | None = None
+    frames: list[ReplayTimelineFrame] = field(default_factory=_empty_replay_frames)
+    fault_count: int = 0
+
+
 def _build_default_named_poses(joint_names: Sequence[str]) -> dict[int, dict[str, object]]:
+    """Every robot starts with only the built-in `Zero` pose (slot 1)."""
     out: dict[int, dict[str, object]] = {}
     for slot, label, degs in _DEFAULT_NAMED_POSES:
         jmap = {
@@ -190,6 +251,9 @@ class LiveMachineControlStore:
         }
         self._gripper_apertures_m: dict[str, float] = {}
         self._world_objects: dict[str, dict[str, object]] = {}
+        self._environment_obstacles: list[dict[str, object]] = []
+        self._recorded_runs: list[_LiveRecordedRun] = []
+        self._active_run_id: str | None = None
         self._named_poses: dict[int, dict[str, object]] = _build_default_named_poses(
             _DEFAULT_JOINT_NAMES
         )
@@ -236,6 +300,7 @@ class LiveMachineControlStore:
             return {
                 "base_pose_2d": dict(self._base_pose_2d),
                 "command_revision": self._command_revision,
+                "environment_obstacle_count": len(self._environment_obstacles),
                 "gripper_apertures_m": dict(self._gripper_apertures_m),
                 "joint_names": list(self._joint_names),
                 "joint_positions_deg": joint_positions_deg,
@@ -245,6 +310,7 @@ class LiveMachineControlStore:
                 "machine_id": self._machine_id,
                 "machine_name": self._machine_name,
                 "named_poses": named_poses_out,
+                "recorded_run_count": len(self._recorded_runs),
                 "resources": [dict(item) for item in self._resources],
                 "revision": self._revision,
                 "safe_stopped": self._safe_stopped,
@@ -309,15 +375,21 @@ class LiveMachineControlStore:
         elif action == "remove_world_object":
             self._handle_remove_world_object(payload)
         elif action == "clear_world_objects":
-            self._handle_clear_world_objects()
+            self._handle_clear_world_objects(payload)
+        elif action == "sync_environment":
+            self._handle_sync_environment(payload)
+        elif action == "record_run_event":
+            self._handle_record_run_event(payload)
         elif action == "set_named_pose":
             self._handle_set_named_pose(payload)
+        elif action == "delete_named_pose":
+            self._handle_delete_named_pose(payload)
         elif action == "sync_named_poses":
             self._handle_sync_named_poses(payload)
         elif action == "safe_stop":
             self._handle_safe_stop(payload)
         elif action == "clear_safe_stop":
-            self._handle_clear_safe_stop()
+            self._handle_clear_safe_stop(payload)
         else:
             raise MachineBridgeError("invalid_request")
         return self.snapshot(schema_version=schema_version)
@@ -421,8 +493,13 @@ class LiveMachineControlStore:
                     else:
                         next_joints[name] = 0.0
                 self._joint_positions_rad = next_joints
+                if switched_machine:
+                    self._named_poses = _build_default_named_poses(self._joint_names)
+                else:
+                    self._named_poses[1] = _build_default_named_poses(self._joint_names)[1]
             elif switched_machine and parsed_initial_joints is not None:
                 self._joint_positions_rad = dict(parsed_initial_joints)
+                self._named_poses = _build_default_named_poses(self._joint_names)
 
             if parsed_grippers is not None:
                 if switched_machine:
@@ -487,7 +564,7 @@ class LiveMachineControlStore:
                 if label is not None
                 else (f"{component}.move_joints" if component else "move_joints")
             )
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -552,12 +629,21 @@ class LiveMachineControlStore:
                 raise MachineBridgeError("target_unreachable")
 
             solved_map = ik_result.joint_target.as_dict()
-            if frame_obstacles or attached_geoms:
+            env_obs = tuple(
+                _env_obstacle_to_geometry(obs) for obs in self._environment_obstacles
+            )
+            all_static_obs = (*frame_obstacles, *env_obs)
+            if all_static_obs or attached_geoms:
                 checker = CollisionChecker(solver)
-                world = WorldState(obstacles=frame_obstacles, attached_geometries=attached_geoms)
+                world = WorldState(obstacles=all_static_obs, attached_geometries=attached_geoms)
                 q_vec = [solved_map[j.name] for j in effective_chain.joints]
                 violation = checker.check_state(q_vec, world)
                 if violation is not None:
+                    self._record_fault_locked(
+                        event_type="motion_collision",
+                        fault_code="MOTION_COLLISION",
+                        summary=f"move_to_frame blocked by obstacle ({resolved_frame_name})",
+                    )
                     raise MachineBridgeError("motion_collision")
 
             self._joint_names = [j.name for j in effective_chain.joints]
@@ -565,7 +651,7 @@ class LiveMachineControlStore:
                 self._joint_positions_rad[j_name] = _validate_angle_rad(rad_val)
             self._safe_stopped = False
             self._last_command = label if label is not None else f"move_to:{resolved_frame_name}"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -580,7 +666,7 @@ class LiveMachineControlStore:
                 self._joint_positions_rad[name] = 0.0
             self._safe_stopped = False
             self._last_command = f"{component}.zero" if component else "zero"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -612,7 +698,7 @@ class LiveMachineControlStore:
             self._gripper_apertures_m[component] = aperture_m
             self._safe_stopped = False
             self._last_command = f"{component}.{raw_mode}"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -622,16 +708,21 @@ class LiveMachineControlStore:
         with self._lock:
             self._safe_stopped = True
             self._last_command = f"safe_stop:{reason}" if reason else "safe_stop"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
+            self._record_fault_locked(
+                event_type="safe_stop",
+                fault_code="SAFE_STOP_ENGAGED",
+                summary=f"safe_stop triggered{f': {reason}' if reason else ''}",
+            )
 
-    def _handle_clear_safe_stop(self) -> None:
+    def _handle_clear_safe_stop(self, payload: Mapping[str, object]) -> None:
         with self._lock:
             self._safe_stopped = False
             self._last_command = "clear_safe_stop"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -688,7 +779,7 @@ class LiveMachineControlStore:
                 "size_m": size_m,
             }
             self._last_command = f"world.set:{obj_id}"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -698,7 +789,7 @@ class LiveMachineControlStore:
         with self._lock:
             self._world_objects.pop(obj_id, None)
             self._last_command = f"world.remove:{obj_id}"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
@@ -777,8 +868,30 @@ class LiveMachineControlStore:
 
     def _handle_set_named_pose(self, payload: Mapping[str, object]) -> None:
         with self._lock:
+            resolved_payload: dict[object, object] = dict(cast(Mapping[object, object], payload))
+            if resolved_payload.get("slot") is None:
+                raw_name = _require_optional_short_text(resolved_payload.get("name"), max_len=48)
+                if raw_name is None:
+                    raise MachineBridgeError("invalid_request")
+                target_lower = raw_name.lower()
+                matched_slot: int | None = None
+                for existing_slot, existing_entry in self._named_poses.items():
+                    if existing_slot == 1:
+                        continue
+                    if str(existing_entry.get("name", "")).strip().lower() == target_lower:
+                        matched_slot = existing_slot
+                        break
+                if matched_slot is None:
+                    next_slot = 2
+                    while next_slot in self._named_poses and next_slot <= _MAX_NAMED_POSE_SLOTS:
+                        next_slot += 1
+                    if next_slot > _MAX_NAMED_POSE_SLOTS:
+                        raise MachineBridgeError("invalid_request")
+                    matched_slot = next_slot
+                resolved_payload["slot"] = matched_slot
+
             entry = self._parse_named_pose_entry(
-                cast(Mapping[object, object], payload),
+                resolved_payload,
                 joint_names=self._joint_names,
             )
             slot = cast(int, entry["slot"])
@@ -789,12 +902,49 @@ class LiveMachineControlStore:
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
 
+    def _handle_delete_named_pose(self, payload: Mapping[str, object]) -> None:
+        raw_slot = payload.get("slot")
+        raw_name = payload.get("name")
+        with self._lock:
+            target_slot: int | None = None
+            if raw_slot is not None:
+                if isinstance(raw_slot, bool) or not isinstance(raw_slot, int):
+                    raise MachineBridgeError("invalid_request")
+                target_slot = raw_slot
+            elif raw_name is not None:
+                name = _require_optional_short_text(raw_name, max_len=48)
+                if name is None:
+                    raise MachineBridgeError("invalid_request")
+                needle = name.lower()
+                for existing_slot, existing_entry in self._named_poses.items():
+                    if str(existing_entry.get("name", "")).strip().lower() == needle:
+                        target_slot = existing_slot
+                        break
+            else:
+                raise MachineBridgeError("invalid_request")
+
+            if target_slot is None or target_slot <= 1 or target_slot not in self._named_poses:
+                raise MachineBridgeError("invalid_request")
+
+            removed_name = str(self._named_poses[target_slot].get("name", f"Pose {target_slot}"))
+            del self._named_poses[target_slot]
+            raw_source = payload.get("source")
+            self._last_source = (
+                raw_source
+                if isinstance(raw_source, str) and raw_source in {"studio", "python_sdk"}
+                else "python_sdk"
+            )
+            self._last_command = f"pose.delete:{target_slot}:{removed_name}"
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
     def _handle_sync_named_poses(self, payload: Mapping[str, object]) -> None:
         raw_poses = _as_sequence(payload.get("poses"))
         if raw_poses is None or len(raw_poses) > _MAX_NAMED_POSE_SLOTS:
             raise MachineBridgeError("invalid_request")
         with self._lock:
-            parsed: dict[int, dict[str, object]] = {}
+            parsed: dict[int, dict[str, object]] = _build_default_named_poses(self._joint_names)
             for item_raw in raw_poses:
                 item_map = _as_mapping(item_raw)
                 if item_map is None:
@@ -802,20 +952,341 @@ class LiveMachineControlStore:
                 copied_item: dict[object, object] = dict(item_map)
                 copied_item.setdefault("source", "studio")
                 entry = self._parse_named_pose_entry(copied_item, joint_names=self._joint_names)
-                parsed[cast(int, entry["slot"])] = entry
-            if parsed:
-                self._named_poses = parsed
-                self._revision += 1
-                self._updated_at_utc = _utc_now_iso()
+                slot = cast(int, entry["slot"])
+                if slot == 1:
+                    # Keep built-in Zero pose pinned at slot 1
+                    continue
+                parsed[slot] = entry
+            self._named_poses = parsed
+            self._revision += 1
+            self._updated_at_utc = _utc_now_iso()
 
-    def _handle_clear_world_objects(self) -> None:
+    def _handle_clear_world_objects(self, payload: Mapping[str, object]) -> None:
         with self._lock:
             self._world_objects.clear()
             self._last_command = "world.clear"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
+
+    def _handle_sync_environment(self, payload: Mapping[str, object]) -> None:
+        raw_obs = _as_sequence(payload.get("obstacles", []))
+        if raw_obs is None or len(raw_obs) > _MAX_ENV_OBSTACLES:
+            raise MachineBridgeError("invalid_request")
+        parsed: list[dict[str, object]] = []
+        for idx, item_raw in enumerate(raw_obs):
+            item = _as_mapping(item_raw)
+            if item is None:
+                raise MachineBridgeError("invalid_request")
+            obs_id = _require_identifier(item.get("id", f"env-obs-{idx + 1}"))
+            obs_name = _require_optional_short_text(item.get("name"), max_len=64) or obs_id
+            raw_shape = str(item.get("shape", "box")).strip().lower()
+            if raw_shape not in {"box", "cube", "sphere", "cylinder"}:
+                raise MachineBridgeError("invalid_request")
+            shape = "sphere" if raw_shape == "sphere" else "box"
+            raw_pos = _as_sequence(item.get("position_m"))
+            if raw_pos is None or len(raw_pos) != 3:
+                raise MachineBridgeError("invalid_request")
+            pos_m = [round(_require_finite_number(v), 6) for v in raw_pos]
+            if any(abs(v) > _MAX_WORLD_COORD_M for v in pos_m):
+                raise MachineBridgeError("invalid_request")
+            if shape == "sphere":
+                radius_m = _require_finite_number(item.get("radius_m", 0.05))
+                if radius_m < _MIN_WORLD_SIZE_M or radius_m > _MAX_WORLD_SIZE_M:
+                    raise MachineBridgeError("invalid_request")
+                parsed.append(
+                    {
+                        "id": obs_id,
+                        "name": obs_name,
+                        "position_m": pos_m,
+                        "radius_m": round(radius_m, 6),
+                        "shape": "sphere",
+                        "size_m": [round(radius_m * 2.0, 6)] * 3,
+                    }
+                )
+            else:
+                raw_size = _as_sequence(item.get("size_m"))
+                if raw_size is None or len(raw_size) != 3:
+                    rad_fallback = _require_finite_number(item.get("radius_m", 0.05))
+                    size_m = [round(rad_fallback * 2.0, 6)] * 3
+                else:
+                    size_m = [round(_require_finite_number(v), 6) for v in raw_size]
+                if any(v < _MIN_WORLD_SIZE_M or v > _MAX_WORLD_SIZE_M for v in size_m):
+                    raise MachineBridgeError("invalid_request")
+                parsed.append(
+                    {
+                        "id": obs_id,
+                        "name": obs_name,
+                        "position_m": pos_m,
+                        "shape": "box",
+                        "size_m": size_m,
+                    }
+                )
+        with self._lock:
+            self._environment_obstacles = parsed
+            self._revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _active_resource_states_locked(
+        self,
+        *,
+        event_type: str,
+        outcome: str,
+        health_status: str = "healthy",
+    ) -> tuple[ReplayResourceState, ...]:
+        items: list[ReplayResourceState] = []
+        for res in self._resources[:16]:
+            res_id = res.get("id")
+            if not res_id:
+                continue
+            items.append(
+                ReplayResourceState(
+                    identity=res_id,
+                    lifecycle_state="safe_stopped" if self._safe_stopped else "running",
+                    health_status=health_status,
+                    last_event_type=event_type,
+                    last_outcome=outcome,
+                )
+            )
+        if not items:
+            items.append(
+                ReplayResourceState(
+                    identity=self._machine_id,
+                    lifecycle_state="safe_stopped" if self._safe_stopped else "running",
+                    health_status=health_status,
+                    last_event_type=event_type,
+                    last_outcome=outcome,
+                )
+            )
+        return tuple(items)
+
+    def _find_run_locked(self, run_id: str | None) -> _LiveRecordedRun | None:
+        if run_id is None:
+            return None
+        for run in self._recorded_runs:
+            if run.run_id == run_id:
+                return run
+        return None
+
+    def _append_run_frame_locked(
+        self,
+        run: _LiveRecordedRun,
+        *,
+        event_type: str,
+        outcome: str,
+        severity: str,
+        summary: str,
+        fault_code: str | None = None,
+        resource_identity: str | None = None,
+    ) -> None:
+        if len(run.frames) >= _MAX_RECORDED_FRAMES_PER_RUN:
+            return
+        now_iso = _utc_now_iso()
+        offset_ms = round(
+            max(0.0, (_parse_iso_utc(now_iso) - _parse_iso_utc(run.started_at)).total_seconds())
+            * 1000.0,
+            3,
+        )
+        health = (
+            "faulted"
+            if severity == "error"
+            else "degraded"
+            if severity == "warning"
+            else "healthy"
+        )
+        if fault_code is not None:
+            run.fault_count += 1
+        run.frames.append(
+            ReplayTimelineFrame(
+                sequence=len(run.frames),
+                offset_ms=offset_ms,
+                recorded_at=now_iso,
+                resource_identity=resource_identity or self._machine_id,
+                event_type=event_type,
+                outcome=outcome,
+                severity=severity,
+                summary=summary,
+                lifecycle_state="safe_stopped" if self._safe_stopped else "running",
+                health_status=health,
+                fault_code=fault_code,
+                active_resources=self._active_resource_states_locked(
+                    event_type=event_type,
+                    outcome=outcome,
+                    health_status=health,
+                ),
+            )
+        )
+
+    def _record_fault_locked(
+        self,
+        *,
+        event_type: str,
+        fault_code: str,
+        summary: str,
+    ) -> None:
+        run = self._find_run_locked(self._active_run_id)
+        if run is None or run.ended_at is not None:
+            now_iso = _utc_now_iso()
+            run_id = str(uuid.uuid4())
+            run = _LiveRecordedRun(
+                run_id=run_id,
+                session_id=self._machine_id[:48] or "local-machine",
+                started_at=now_iso,
+                ended_at=now_iso,
+                result="runtime_failed",
+                stop_reason=event_type,
+            )
+            self._recorded_runs.insert(0, run)
+            del self._recorded_runs[_MAX_RECORDED_RUNS:]
+            self._active_run_id = run_id
+        self._append_run_frame_locked(
+            run,
+            event_type=event_type,
+            outcome="failed",
+            severity="error",
+            summary=summary,
+            fault_code=fault_code,
+        )
+
+    def _handle_record_run_event(self, payload: Mapping[str, object]) -> None:
+        event = str(payload.get("event", "")).strip().lower()
+        if event not in {"start", "step_ok", "step_failed", "finish"}:
+            raise MachineBridgeError("invalid_request")
+        raw_run_id = payload.get("run_id")
+        run_id: str | None = None
+        if isinstance(raw_run_id, str) and _RUN_UUID4_PATTERN.fullmatch(raw_run_id):
+            run_id = raw_run_id
+        program_name = (
+            _require_optional_short_text(payload.get("program_name"), max_len=48)
+            or self._machine_id
+        )
+        step_name = _require_optional_short_text(payload.get("step_name"), max_len=64)
+        summary = _require_optional_short_text(payload.get("summary"), max_len=160)
+        fault_code = _require_optional_short_text(payload.get("fault_code"), max_len=64)
+
+        with self._lock:
+            now_iso = _utc_now_iso()
+            if event == "start":
+                assigned_id = run_id or str(uuid.uuid4())
+                run = _LiveRecordedRun(
+                    run_id=assigned_id,
+                    session_id=program_name,
+                    started_at=now_iso,
+                    ended_at=None,
+                    result="running",
+                    stop_reason=None,
+                )
+                self._recorded_runs.insert(0, run)
+                del self._recorded_runs[_MAX_RECORDED_RUNS:]
+                self._active_run_id = assigned_id
+                self._append_run_frame_locked(
+                    run,
+                    event_type="program_start",
+                    outcome="succeeded",
+                    severity="info",
+                    summary=summary or f"HIYELX program '{program_name}' started",
+                )
+            else:
+                run = self._find_run_locked(run_id or self._active_run_id)
+                if run is None:
+                    assigned_id = run_id or str(uuid.uuid4())
+                    run = _LiveRecordedRun(
+                        run_id=assigned_id,
+                        session_id=program_name,
+                        started_at=now_iso,
+                    )
+                    self._recorded_runs.insert(0, run)
+                    del self._recorded_runs[_MAX_RECORDED_RUNS:]
+                    self._active_run_id = assigned_id
+
+                if event == "step_ok":
+                    self._append_run_frame_locked(
+                        run,
+                        event_type="program_step",
+                        outcome="succeeded",
+                        severity="info",
+                        summary=summary or f"step '{step_name or 'step'}' completed",
+                    )
+                elif event == "step_failed":
+                    self._append_run_frame_locked(
+                        run,
+                        event_type="program_step",
+                        outcome="failed",
+                        severity="error",
+                        summary=summary or f"step '{step_name or 'step'}' failed",
+                        fault_code=fault_code or "PROGRAM_STEP_FAILED",
+                    )
+                elif event == "finish":
+                    status = str(payload.get("status", "completed")).strip().lower()
+                    failed = status != "completed"
+                    run.ended_at = now_iso
+                    run.result = "runtime_failed" if failed else "completed"
+                    run.stop_reason = (
+                        fault_code or "program_error" if failed else "program_completed"
+                    )
+                    self._append_run_frame_locked(
+                        run,
+                        event_type="program_finish",
+                        outcome="failed" if failed else "succeeded",
+                        severity="error" if failed else "info",
+                        summary=summary
+                        or (
+                            f"HIYELX program '{program_name}' failed"
+                            if failed
+                            else f"HIYELX program '{program_name}' completed cleanly"
+                        ),
+                        fault_code=fault_code if failed else None,
+                    )
+                    if self._active_run_id == run.run_id:
+                        self._active_run_id = None
+            self._revision += 1
+            self._updated_at_utc = now_iso
+
+    def _summarize_live_run_locked(self, run: _LiveRecordedRun) -> ReplayRunSummary:
+        end_iso = run.ended_at or (run.frames[-1].recorded_at if run.frames else run.started_at)
+        duration_ms = round(
+            max(0.0, (_parse_iso_utc(end_iso) - _parse_iso_utc(run.started_at)).total_seconds())
+            * 1000.0,
+            3,
+        )
+        return ReplayRunSummary(
+            run_id=run.run_id,
+            session_id=run.session_id,
+            started_at=run.started_at,
+            ended_at=run.ended_at,
+            result=run.result,
+            stop_reason=run.stop_reason,
+            platform=_platform.system().lower() or "local",
+            package_version=_PACKAGE_VERSION,
+            event_count=len(run.frames),
+            duration_ms=duration_ms,
+        )
+
+    def list_replay_runs(self) -> tuple[ReplayRunSummary, ...]:
+        """Return recent live Operate / Python SDK runs formatted for Observe Replay."""
+        with self._lock:
+            return tuple(self._summarize_live_run_locked(run) for run in self._recorded_runs)
+
+    def get_replay_timeline(
+        self,
+        run_id: str,
+        *,
+        schema_version: str = "1",
+    ) -> ReplayTimeline | None:
+        """Return a complete Observe ReplayTimeline for one live recorded run, if present."""
+        with self._lock:
+            run = self._find_run_locked(run_id)
+            if run is None:
+                return None
+            summary = self._summarize_live_run_locked(run)
+            return ReplayTimeline(
+                schema_version=schema_version,
+                run=summary,
+                total_duration_ms=summary.duration_ms,
+                fault_count=run.fault_count,
+                frames=tuple(run.frames),
+            )
 
     def _handle_plan_move_to_frame(self, payload: Mapping[str, object]) -> dict[str, object]:
         tx = _require_finite_number(payload.get("x"))
@@ -851,6 +1322,7 @@ class LiveMachineControlStore:
             machine_id = self._machine_id
             current_joints_snapshot = dict(self._joint_positions_rad)
             world_objects_snapshot = [dict(obj) for obj in self._world_objects.values()]
+            env_obstacles_snapshot = [dict(obs) for obs in self._environment_obstacles]
 
         if config is not None:
             base_chain = chain_from_robot_config(config)
@@ -891,10 +1363,12 @@ class LiveMachineControlStore:
         if not ik_result.converged:
             raise MachineBridgeError("target_unreachable")
 
-        # Include static world_objects as planning obstacles, exempting only a small dynamic
-        # workpiece that either the goal `(tx, ty, tz)` (grasp) or start tip (retract after
-        # release) directly contacts.
+        # Include robot frame obstacles, synced Working Environment obstacles/keep-out zones
+        # (never exempt), and static world_objects (exempting only a small dynamic workpiece
+        # that either the goal `(tx, ty, tz)` or start tip directly contacts).
         world_obstacles: list[ObstacleGeometry] = list(frame_obstacles)
+        for env_obs in env_obstacles_snapshot:
+            world_obstacles.append(_env_obstacle_to_geometry(env_obs))
         for obj in world_objects_snapshot:
             if obj.get("parent") != "world":
                 continue
@@ -938,6 +1412,14 @@ class LiveMachineControlStore:
                 profile=profile,
             )
         except MotionCollisionError as exc:
+            with self._lock:
+                self._record_fault_locked(
+                    event_type="motion_collision",
+                    fault_code="MOTION_COLLISION",
+                    summary=(
+                        f"plan_move_to_frame blocked by obstacle ({resolved_frame_name}): {exc}"
+                    ),
+                )
             raise MachineBridgeError("motion_collision") from exc
         except Exception as exc:
             raise MachineBridgeError("invalid_request") from exc
@@ -1012,7 +1494,7 @@ class LiveMachineControlStore:
             }
             self._safe_stopped = False
             self._last_command = label if label is not None else f"{component}.{mode}"
-            self._last_source = "python_sdk"
+            self._last_source = _resolve_source(payload)
             self._revision += 1
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()

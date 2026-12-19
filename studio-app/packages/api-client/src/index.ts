@@ -854,7 +854,7 @@ export const liveBasePose2DSchema = z
 
 export const liveNamedPoseSlotSchema = z
   .object({
-    slot: z.number().int().min(1).max(5),
+    slot: z.number().int().min(1).max(128),
     name: z.string().min(1),
     joints_deg: z.record(z.string(), z.number().finite()),
     base_pose_2d: liveBasePose2DSchema.optional(),
@@ -881,6 +881,8 @@ export const liveMachineStateSchema = z
     world_objects: z.array(liveWorldObjectSchema).optional(),
     base_pose_2d: liveBasePose2DSchema.optional(),
     named_poses: z.array(liveNamedPoseSlotSchema).optional(),
+    environment_obstacle_count: z.number().int().nonnegative().optional(),
+    recorded_run_count: z.number().int().nonnegative().optional(),
     sensor_reading: z.record(z.string(), z.unknown()).optional(),
     planned_trajectory: z.record(z.string(), z.unknown()).optional(),
     updated_at_utc: z.string().min(1),
@@ -910,6 +912,7 @@ export type LiveMachineCommandPayload =
       readonly units?: "deg" | "rad";
       readonly values: readonly number[] | Readonly<Record<string, number>>;
       readonly label?: string;
+      readonly source?: "studio" | "python_sdk";
     }
   | {
       readonly action: "move_to_frame";
@@ -921,16 +924,19 @@ export type LiveMachineCommandPayload =
       readonly pitch?: number;
       readonly yaw?: number;
       readonly label?: string;
+      readonly source?: "studio" | "python_sdk";
     }
   | {
       readonly action: "zero";
       readonly component?: string;
+      readonly source?: "studio" | "python_sdk";
     }
   | {
       readonly action: "set_gripper";
       readonly component?: string;
       readonly mode: "open" | "close" | "aperture";
       readonly aperture_m?: number;
+      readonly source?: "studio" | "python_sdk";
     }
   | {
       readonly action: "set_world_object";
@@ -949,6 +955,18 @@ export type LiveMachineCommandPayload =
     }
   | {
       readonly action: "clear_world_objects";
+      readonly source?: "studio" | "python_sdk";
+    }
+  | {
+      readonly action: "sync_environment";
+      readonly obstacles: readonly {
+        readonly id: string;
+        readonly name: string;
+        readonly shape: "box" | "cube" | "sphere" | "cylinder";
+        readonly position_m: readonly [number, number, number];
+        readonly size_m?: readonly [number, number, number];
+        readonly radius_m?: number;
+      }[];
     }
   | {
       readonly action: "set_base_pose";
@@ -958,13 +976,20 @@ export type LiveMachineCommandPayload =
       readonly y?: number;
       readonly theta?: number;
       readonly label?: string;
+      readonly source?: "studio" | "python_sdk";
     }
   | {
       readonly action: "set_named_pose";
-      readonly slot: number;
+      readonly slot?: number;
       readonly name: string;
       readonly joints_deg?: readonly number[] | Readonly<Record<string, number>>;
       readonly base_pose_2d?: { readonly x: number; readonly y: number; readonly theta: number };
+      readonly source?: "studio" | "python_sdk";
+    }
+  | {
+      readonly action: "delete_named_pose";
+      readonly slot?: number;
+      readonly name?: string;
       readonly source?: "studio" | "python_sdk";
     }
   | {
@@ -980,9 +1005,11 @@ export type LiveMachineCommandPayload =
   | {
       readonly action: "safe_stop";
       readonly reason?: string;
+      readonly source?: "studio" | "python_sdk";
     }
   | {
       readonly action: "clear_safe_stop";
+      readonly source?: "studio" | "python_sdk";
     };
 
 export interface StudioApiClientOptions {

@@ -204,7 +204,7 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     expect(stream).toHaveTextContent("grasp-cube");
   });
 
-  it("renders 5 editable Saved Pose Slots in Operate, syncs edits to StudioHost, and merges Python SDK pose updates", () => {
+  it("starts with only built-in Zero, enforces Free (3 custom) vs Pro (unlimited) pose quotas, supports add/edit/update/delete, and merges Python SDK poses", () => {
     window.localStorage.clear();
     const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
     expect(parsed.ok).toBe(true);
@@ -224,58 +224,153 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
         machineName="palletizer-101"
         robotConfig={parsed.config}
         robotYaml={ARM_GRIPPER_YAML}
+        workspacePlanTier="local"
         apiClient={mockClient}
         connectedOrigin="http://127.0.0.1:8765"
         liveExternalState={null}
       />,
     );
 
-    const card = screen.getByLabelText("Saved robot pose slots");
+    const card = screen.getByLabelText("Saved robot poses");
+    // Only built-in Zero exists initially — no dummy Home/Pick Ready/Place Ready/Stow rows!
     expect(card).toHaveTextContent("Zero");
-    expect(card).toHaveTextContent("Home");
+    expect(card).toHaveTextContent("Default");
+    expect(card).toHaveTextContent("0/3 · Free");
+    expect(card).toHaveTextContent("No custom poses saved yet");
+    expect(card).not.toHaveTextContent("Pick Ready");
+    expect(card).not.toHaveTextContent("Stow");
+
+    // 1. Add 3 custom poses on Free plan with explicit names & edited joint angles
+    for (const [idx, label] of ["Pick Ready", "Place Ready", "Inspect"].entries()) {
+      fireEvent.click(within(card).getByRole("button", { name: "Add new saved pose" }));
+      fireEvent.change(within(card).getByLabelText("New pose name"), { target: { value: label } });
+      const firstAngleInput = within(card).getAllByLabelText(/^Pose angle /)[0]!;
+      fireEvent.change(firstAngleInput, {
+        target: { value: String((idx + 1) * 15) },
+      });
+      fireEvent.click(within(card).getByRole("button", { name: "Confirm save new pose" }));
+    }
+    expect(card).toHaveTextContent("3/3 · Free");
     expect(card).toHaveTextContent("Pick Ready");
     expect(card).toHaveTextContent("Place Ready");
-    expect(card).toHaveTextContent("Stow");
-
-    // 1. Clicking Slot 2 ("Home") dispatches a smooth move_joints command to StudioHost
-    fireEvent.click(within(card).getByRole("button", { name: "Move to saved pose 2: Home" }));
-    expect(
-      sentCommands.some((cmd) => cmd.action === "move_joints" && cmd.label === "pose:Home"),
-    ).toBe(true);
-
-    // 2. Editing Slot 3 ("Pick Ready" -> "Conveyor Pick") captures current pose & syncs set_named_pose
-    fireEvent.click(within(card).getByRole("button", { name: "Edit pose slot 3" }));
-    const nameInput = within(card).getByLabelText("Pose slot 3 name");
-    fireEvent.change(nameInput, { target: { value: "Conveyor Pick" } });
-    fireEvent.click(within(card).getByRole("button", { name: "Save current pose to slot 3" }));
-
-    expect(card).toHaveTextContent("Conveyor Pick");
+    expect(card).toHaveTextContent("Inspect");
     expect(
       sentCommands.some(
-        (cmd) => cmd.action === "set_named_pose" && cmd.slot === 3 && cmd.name === "Conveyor Pick",
+        (cmd) => cmd.action === "set_named_pose" && cmd.name === "Pick Ready",
       ),
     ).toBe(true);
 
-    // 3. Incoming Python SDK named_poses update merges cleanly and displays the SDK badge
-    const withSdkPoses: LiveMachineState = {
-      ...makeLiveState(3, "pose.save:4:Python Drop"),
-      named_poses: [
-        {
-          slot: 4,
-          name: "Python Drop",
-          joints_deg: {
-            shoulder_pan: -30,
-            shoulder_lift: -35,
-            elbow_flex: 55,
-            wrist_roll: 0,
-            wrist_pitch: 60,
-            wrist_yaw: 0,
-          },
-          updated_by: "python_sdk",
-        },
-      ],
-    };
+    // 2. Clicking 4th "+ Save Pose" on Free plan shows Pro upgrade notice (does not add a 4th pose)
+    fireEvent.click(within(card).getByRole("button", { name: "Add new saved pose" }));
+    expect(within(card).getByLabelText("Saved poses plan limit notice")).toHaveTextContent(
+      "Free plan limit reached (3/3 custom poses)",
+    );
+
+    // 3. Edit an existing custom pose (rename + update angle) and verify UI + StudioHost sync
+    fireEvent.click(within(card).getByRole("button", { name: "Edit pose Pick Ready" }));
+    fireEvent.change(within(card).getByLabelText("Edit pose name"), {
+      target: { value: "Conveyor Pick" },
+    });
+    const editAngleInput = within(card).getAllByLabelText(/^Pose angle /)[0]!;
+    fireEvent.change(editAngleInput, {
+      target: { value: "42" },
+    });
+    fireEvent.click(within(card).getByRole("button", { name: "Confirm update pose" }));
+    expect(card).toHaveTextContent("Conveyor Pick");
+    expect(card).toHaveTextContent("42°");
+    expect(
+      sentCommands.some(
+        (cmd) => cmd.action === "set_named_pose" && cmd.name === "Conveyor Pick",
+      ),
+    ).toBe(true);
+
+    // 4. Clicking a custom pose moves the robot & sends move_joints to StudioHost
+    fireEvent.click(within(card).getByRole("button", { name: "Move to saved pose: Conveyor Pick" }));
+    expect(
+      sentCommands.some((cmd) => cmd.action === "move_joints" && cmd.label === "pose:Conveyor Pick"),
+    ).toBe(true);
+
+    // 5. Deleting a custom pose frees quota back to 2/3 & sends delete_named_pose
+    fireEvent.click(within(card).getByRole("button", { name: "Delete pose Inspect" }));
+    expect(card).toHaveTextContent("2/3 · Free");
+    expect(
+      within(card).queryByRole("button", { name: "Move to saved pose: Inspect" }),
+    ).not.toBeInTheDocument();
+    expect(card).toHaveTextContent('Deleted "Inspect"');
+    expect(sentCommands.some((cmd) => cmd.action === "delete_named_pose")).toBe(true);
+
+    // 6. Pro plan unlocks unlimited custom poses (4+ allowed without hitting any cap)
     rerender(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        workspacePlanTier="pro"
+        apiClient={mockClient}
+        connectedOrigin="http://127.0.0.1:8765"
+        liveExternalState={{
+          ...makeLiveState(3, "pose.save:5:Python Drop"),
+          named_poses: [
+            {
+              slot: 5,
+              name: "Python Drop",
+              joints_deg: {
+                shoulder_pan: -30,
+                shoulder_lift: -35,
+                elbow_flex: 55,
+                wrist_roll: 0,
+                wrist_pitch: 60,
+                wrist_yaw: 0,
+              },
+              updated_by: "python_sdk",
+            },
+          ],
+        }}
+      />,
+    );
+    const proCard = screen.getByLabelText("Saved robot poses");
+    expect(proCard).toHaveTextContent("Pro Unlimited");
+    expect(proCard).toHaveTextContent("Python Drop");
+    expect(proCard).toHaveTextContent("SDK");
+
+    // Add a 4th custom pose cleanly on Pro plan
+    fireEvent.click(within(proCard).getByRole("button", { name: "Add new saved pose" }));
+    fireEvent.change(within(proCard).getByLabelText("New pose name"), {
+      target: { value: "Calibration Safe" },
+    });
+    fireEvent.click(within(proCard).getByRole("button", { name: "Confirm save new pose" }));
+    expect(proCard).toHaveTextContent("Calibration Safe");
+    expect(proCard).toHaveTextContent("4 · Pro Unlimited");
+  });
+
+  it("syncs Control jog & Working Environment obstacles live to StudioHost, supports Teach-to-Code copy, Trail/Shortcuts, Reset Scene, and Observe handoff", () => {
+    window.localStorage.clear();
+    const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const sentCommands: LiveMachineCommandPayload[] = [];
+    const mockClient = {
+      sendMachineCommand: vi.fn(async (payload: LiveMachineCommandPayload) => {
+        sentCommands.push(payload);
+        return { ok: true, state: makeLiveState(10, payload.action) };
+      }),
+    } as unknown as StudioApiClient;
+
+    const copiedTexts: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async (text: string) => {
+          copiedTexts.push(text);
+        }),
+      },
+    });
+
+    const onOpenObserve = vi.fn();
+
+    render(
       <KinematicsLabView
         initialTemplate="blank"
         machineName="palletizer-101"
@@ -283,15 +378,58 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
         robotYaml={ARM_GRIPPER_YAML}
         apiClient={mockClient}
         connectedOrigin="http://127.0.0.1:8765"
-        liveExternalState={withSdkPoses}
+        liveExternalState={{
+          ...makeLiveState(2, "grasp-cube"),
+          environment_obstacle_count: 1,
+          recorded_run_count: 2,
+        }}
+        onOpenObserve={onOpenObserve}
       />,
     );
-    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("Python Drop");
-    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("SDK");
 
-    // 4. Reset restores the 5 default slot names
-    fireEvent.click(within(screen.getByLabelText("Saved robot pose slots")).getByRole("button", { name: "Reset" }));
-    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("Pick Ready");
-    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("Place Ready");
+    // 1. Working Environment obstacles synced automatically to StudioHost on connect
+    expect(sentCommands.some((cmd) => cmd.action === "sync_environment")).toBe(true);
+
+    // 2. Teach-to-Code Pose3D & JointPose copy + joint limit bars + active step indicator
+    expect(screen.getByLabelText("Active Python step indicator")).toHaveTextContent("grasp-cube");
+    fireEvent.click(screen.getByRole("button", { name: "Copy Pose3D snippet" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy JointPose snippet" }));
+    expect(copiedTexts.some((t) => t.startsWith("Pose3D(x="))).toBe(true);
+    expect(copiedTexts.some((t) => t.startsWith("JointPose.degrees("))).toBe(true);
+    expect(screen.getAllByLabelText(/limit bar$/i).length).toBeGreaterThanOrEqual(5);
+
+    // 3. Clear IDE command stream & Open in Observe bridge
+    expect(screen.getByLabelText("Live IDE command stream")).toHaveTextContent("1 event");
+    fireEvent.click(screen.getByRole("button", { name: "Clear IDE command stream" }));
+    expect(screen.getByLabelText("Live IDE command stream")).toHaveTextContent("0 events");
+    fireEvent.click(screen.getByRole("button", { name: "Open live runs in Observe" }));
+    expect(onOpenObserve).toHaveBeenCalledTimes(1);
+
+    // 4. Reset Scene clears SDK world objects & zeroes robot
+    fireEvent.click(screen.getByRole("button", { name: "Reset scene and return to Zero" }));
+    expect(sentCommands.some((cmd) => cmd.action === "clear_world_objects")).toBe(true);
+    expect(sentCommands.some((cmd) => cmd.action === "zero")).toBe(true);
+
+    // 5. Trail toggle + Keyboard shortcuts (T toggles Trail, Space toggles Safe Stop)
+    const trailBtn = screen.getByRole("button", { name: "Trail" });
+    expect(trailBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.keyDown(window, { key: "t" });
+    expect(trailBtn).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
+    expect(screen.getByRole("alert")).toHaveTextContent("SAFE-STOP ACTIVE");
+    fireEvent.keyDown(window, { key: " ", code: "Space" });
+    expect(screen.queryByText("SAFE-STOP ACTIVE")).not.toBeInTheDocument();
+
+    // 6. Control tab manual Joint jog + Gripper slider sync live back to StudioHost (2-way!)
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
+    fireEvent.click(screen.getByRole("button", { name: "Joints" }));
+    const sliders = screen.getAllByRole("slider");
+    fireEvent.change(sliders[0]!, { target: { value: "0.45" } });
+    fireEvent.change(screen.getByLabelText("Gripper aperture"), { target: { value: "0.02" } });
+    expect(
+      sentCommands.some(
+        (cmd) => cmd.action === "move_joints" && cmd.source === "studio" && cmd.label?.startsWith("control.jog:"),
+      ),
+    ).toBe(true);
   });
 });

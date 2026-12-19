@@ -583,6 +583,7 @@ class _LocalRuntimeBackend:
         self._last_command: str | None = None
         self._updated_at_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         self._world_objects: dict[str, WorldObjectState] = {}
+        self._environment_obstacles: list[ObstacleGeometry] = []
         self._named_poses: dict[int, SavedPoseSlot] = {}
         self._base_pose_2d: BasePose2D = BasePose2D()
         self._camera_frame_counters: dict[str, int] = {}
@@ -591,24 +592,13 @@ class _LocalRuntimeBackend:
 
     def _seed_default_named_poses(self) -> None:
         joint_names = self._snapshot().joint_names
-        defaults: tuple[tuple[int, str, tuple[float, ...]], ...] = (
-            (1, "Zero", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
-            (2, "Home", (0.0, -35.0, 50.0, 0.0, 45.0, 0.0)),
-            (3, "Pick Ready", (28.0, -42.0, 66.0, 0.0, 56.0, 0.0)),
-            (4, "Place Ready", (-32.0, -36.0, 58.0, 0.0, 58.0, 0.0)),
-            (5, "Stow", (0.0, -78.0, 118.0, 0.0, 40.0, 0.0)),
+        jmap = {jname: 0.0 for jname in joint_names}
+        self._named_poses[1] = SavedPoseSlot(
+            slot=1,
+            name="Zero",
+            joints_deg=jmap,
+            updated_by="studio",
         )
-        for slot_idx, name, vec in defaults:
-            jmap = {
-                jname: float(vec[i]) if i < len(vec) else 0.0
-                for i, jname in enumerate(joint_names)
-            }
-            self._named_poses[slot_idx] = SavedPoseSlot(
-                slot=slot_idx,
-                name=name,
-                joints_deg=jmap,
-                updated_by="studio",
-            )
 
     def _touch(self, command: str) -> None:
         self._revision += 1
@@ -767,7 +757,10 @@ class _LocalRuntimeBackend:
                 or f"Target pose for frame {resolved.target_frame!r} is unreachable."
             )
 
-        obstacles: list[ObstacleGeometry] = list(extract_frame_obstacles(self._config))
+        obstacles: list[ObstacleGeometry] = [
+            *extract_frame_obstacles(self._config),
+            *self._environment_obstacles,
+        ]
         for obj in self._world_objects.values():
             if obj.parent != "world":
                 continue
@@ -1205,17 +1198,86 @@ class _LocalRuntimeBackend:
             self._touch("world.clear")
             return self._snapshot()
 
+        if action == "sync_environment":
+            raw_obs = _as_sequence(payload.get("obstacles", []))
+            if raw_obs is None or len(raw_obs) > 64:
+                raise MachineCommandError("Environment obstacle list is invalid.")
+            parsed_obs: list[ObstacleGeometry] = []
+            for idx, item_raw in enumerate(raw_obs):
+                item = _as_mapping(item_raw)
+                if item is None:
+                    raise MachineCommandError("Invalid obstacle item.")
+                name = str(item.get("name") or item.get("id") or f"env-obs-{idx + 1}")
+                pos_seq = _as_sequence(item.get("position_m"))
+                if pos_seq is None or len(pos_seq) != 3:
+                    raise MachineCommandError("Obstacle position_m must have 3 coordinates.")
+                pos = (float(pos_seq[0]), float(pos_seq[1]), float(pos_seq[2]))  # type: ignore[arg-type]
+                shape = str(item.get("shape", "box")).strip().lower()
+                if shape == "sphere":
+                    rad = float(item.get("radius_m", 0.05))  # type: ignore[arg-type]
+                    parsed_obs.append(
+                        ObstacleGeometry(
+                            name=name,
+                            shape="sphere",
+                            position=pos,
+                            radius_m=max(0.01, rad),
+                        )
+                    )
+                else:
+                    size_seq = _as_sequence(item.get("size_m"))
+                    if size_seq is None or len(size_seq) != 3:
+                        rad = float(item.get("radius_m", 0.05))  # type: ignore[arg-type]
+                        size = (rad * 2.0, rad * 2.0, rad * 2.0)
+                    else:
+                        size = (
+                            float(size_seq[0]),  # type: ignore[arg-type]
+                            float(size_seq[1]),  # type: ignore[arg-type]
+                            float(size_seq[2]),  # type: ignore[arg-type]
+                        )
+                    parsed_obs.append(
+                        ObstacleGeometry(
+                            name=name,
+                            shape="box",
+                            position=pos,
+                            size_xyz_m=size,
+                        )
+                    )
+            self._environment_obstacles = parsed_obs
+            return self._snapshot()
+
+        if action == "record_run_event":
+            return self._snapshot()
+
         if action == "set_named_pose":
-            raw_slot = payload.get("slot")
-            if (
-                isinstance(raw_slot, bool)
-                or not isinstance(raw_slot, int)
-                or not (1 <= raw_slot <= 5)
-            ):
-                raise MachineCommandError("Named pose slot must be an integer 1..5.")
             raw_name = str(payload.get("name", "")).strip()
             if not raw_name:
                 raise MachineCommandError("Named pose name must not be blank.")
+            raw_slot = payload.get("slot")
+            if raw_slot is None:
+                needle = raw_name.lower()
+                matched_slot: int | None = None
+                for existing_slot, existing_pose in self._named_poses.items():
+                    if existing_slot == 1:
+                        continue
+                    if existing_pose.name.strip().lower() == needle:
+                        matched_slot = existing_slot
+                        break
+                if matched_slot is None:
+                    next_slot = 2
+                    while next_slot in self._named_poses and next_slot <= 128:
+                        next_slot += 1
+                    if next_slot > 128:
+                        raise MachineCommandError("Named pose limit reached (max 128).")
+                    matched_slot = next_slot
+                resolved_slot = matched_slot
+            else:
+                if (
+                    isinstance(raw_slot, bool)
+                    or not isinstance(raw_slot, int)
+                    or not (1 <= raw_slot <= 128)
+                ):
+                    raise MachineCommandError("Named pose slot must be an integer 1..128.")
+                resolved_slot = raw_slot
             jmap: dict[str, float] = {}
             raw_joints = payload.get("joints_deg")
             snap = self._snapshot()
@@ -1257,14 +1319,34 @@ class _LocalRuntimeBackend:
                         else 0.0
                     ),
                 )
-            self._named_poses[raw_slot] = SavedPoseSlot(
-                slot=raw_slot,
+            self._named_poses[resolved_slot] = SavedPoseSlot(
+                slot=resolved_slot,
                 name=raw_name,
                 joints_deg=jmap,
                 base_pose_2d=pose_base,
                 updated_by=str(payload.get("source", "python_sdk")),
             )
-            self._touch(f"pose.save:{raw_slot}:{raw_name}")
+            self._touch(f"pose.save:{resolved_slot}:{raw_name}")
+            return self._snapshot()
+
+        if action == "delete_named_pose":
+            raw_slot = payload.get("slot")
+            raw_name = payload.get("name")
+            target_slot: int | None = None
+            if raw_slot is not None:
+                if isinstance(raw_slot, bool) or not isinstance(raw_slot, int):
+                    raise MachineCommandError("Named pose slot must be an integer.")
+                target_slot = raw_slot
+            elif raw_name is not None:
+                needle = str(raw_name).strip().lower()
+                for existing_slot, existing_pose in self._named_poses.items():
+                    if existing_pose.name.strip().lower() == needle:
+                        target_slot = existing_slot
+                        break
+            if target_slot is None or target_slot <= 1 or target_slot not in self._named_poses:
+                raise MachineCommandError("Cannot delete built-in Zero or unknown pose.")
+            removed = self._named_poses.pop(target_slot)
+            self._touch(f"pose.delete:{target_slot}:{removed.name}")
             return self._snapshot()
 
         if action == "set_base_pose":
@@ -1933,23 +2015,23 @@ class WorldClient:
 
 
 class PosesClient:
-    """2-way synchronized 5-slot named pose library (`machine.poses`)."""
+    """2-way synchronized named pose library (`machine.poses`: built-in Zero + custom poses)."""
 
     def __init__(self, machine: Machine) -> None:
         self._machine = machine
 
     async def list(self) -> tuple[SavedPoseSlot, ...]:
-        """Return all saved pose slots (1..5) currently synced with Studio Operate."""
+        """Return built-in `Zero` (slot 1) and all custom saved poses synced with Studio Operate."""
         return (await self._machine.state()).named_poses
 
     async def get(self, slot_or_name: int | str) -> SavedPoseSlot:
-        """Look up one saved pose slot by integer slot (1..5) or case-insensitive name."""
+        """Look up one saved pose by integer slot or case-insensitive name."""
         poses = await self.list()
         if isinstance(slot_or_name, int) and not isinstance(slot_or_name, bool):
             for entry in poses:
                 if entry.slot == slot_or_name:
                     return entry
-            raise MachineCommandError(f"Pose slot {slot_or_name} is not defined (expected 1..5).")
+            raise MachineCommandError(f"Pose slot {slot_or_name} is not defined.")
         target = str(slot_or_name).strip().lower()
         for entry in poses:
             if entry.name.strip().lower() == target:
@@ -1967,9 +2049,9 @@ class PosesClient:
         *,
         base_pose_2d: BasePose2D | None = None,
     ) -> SavedPoseSlot:
-        """Save or update one of the 5 named pose slots and broadcast it to Studio Operate."""
-        if isinstance(slot, bool) or not (1 <= slot <= 5):
-            raise MachineCommandError("Pose slot must be an integer between 1 and 5.")
+        """Save or update a named pose slot (`1..128`) and broadcast it to Studio Operate."""
+        if isinstance(slot, bool) or not (1 <= slot <= 128):
+            raise MachineCommandError("Pose slot must be an integer between 1 and 128.")
         cleaned_name = name.strip()
         if not cleaned_name:
             raise MachineCommandError("Pose name must not be blank.")
@@ -1996,8 +2078,46 @@ class PosesClient:
                 return entry
         raise MachineCommandError(f"Saved pose slot {slot} could not be confirmed.")
 
+    async def add(
+        self,
+        name: str,
+        joints_deg: Sequence[float] | Mapping[str, float] | None = None,
+        *,
+        base_pose_2d: BasePose2D | None = None,
+    ) -> SavedPoseSlot:
+        """Create a new custom saved pose (or update an existing custom pose with the same name)."""
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise MachineCommandError("Pose name must not be blank.")
+        if joints_deg is None and base_pose_2d is None:
+            live = await self._machine.state()
+            joints_deg = dict(live.joint_positions_deg)
+            base_pose_2d = live.base_pose_2d
+        cmd: dict[str, object] = {
+            "action": "set_named_pose",
+            "name": cleaned_name,
+            "source": "python_sdk",
+        }
+        if joints_deg is not None:
+            if isinstance(joints_deg, Mapping):
+                cmd["joints_deg"] = {str(k): float(v) for k, v in joints_deg.items()}
+            else:
+                cmd["joints_deg"] = [float(v) for v in joints_deg]
+        if base_pose_2d is not None:
+            cmd["base_pose_2d"] = {
+                "x": float(base_pose_2d.x),
+                "y": float(base_pose_2d.y),
+                "theta": float(base_pose_2d.theta),
+            }
+        state = await self._machine.send_raw_command(cmd)
+        needle = cleaned_name.lower()
+        for entry in state.named_poses:
+            if entry.slot > 1 and entry.name.strip().lower() == needle:
+                return entry
+        raise MachineCommandError(f"Saved pose {cleaned_name!r} could not be confirmed.")
+
     async def save_current(self, slot: int, name: str) -> SavedPoseSlot:
-        """Capture the machine's current live joint & base pose into slot `1..5`."""
+        """Capture the machine's current live joint & base pose into `slot`."""
         live = await self._machine.state()
         return await self.save(
             slot,
@@ -2005,6 +2125,18 @@ class PosesClient:
             joints_deg=dict(live.joint_positions_deg),
             base_pose_2d=live.base_pose_2d,
         )
+
+    async def delete(self, slot_or_name: int | str) -> MachineLiveState:
+        """Delete one custom saved pose by slot (`>= 2`) or name (built-in `Zero` is protected)."""
+        cmd: dict[str, object] = {"action": "delete_named_pose", "source": "python_sdk"}
+        if isinstance(slot_or_name, int) and not isinstance(slot_or_name, bool):
+            cmd["slot"] = slot_or_name
+        else:
+            cleaned = str(slot_or_name).strip()
+            if not cleaned:
+                raise MachineCommandError("Pose name must not be blank.")
+            cmd["name"] = cleaned
+        return await self._machine.send_raw_command(cmd)
 
 
 class CameraClient:

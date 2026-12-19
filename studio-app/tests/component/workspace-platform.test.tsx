@@ -1127,12 +1127,12 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(preview).toHaveTextContent("PickAndPlaceProgram.execute()");
     expect(within(connect).getByRole("button", { name: "Download pick_and_place.py" })).toBeInTheDocument();
 
-    // Switch to Hello Robot & smooth Quickstart CLI tabs (including 5 Saved Pose Slots support)
+    // Switch to Hello Robot & smooth Quickstart CLI tabs (including Saved Poses support)
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Hello Robot/i }));
     const helloPreview = within(connect).getByLabelText("Python connect script preview");
     expect(helloPreview).toHaveTextContent("HelloRobotProgram.execute()");
     expect(helloPreview).toHaveTextContent("cell.poses.list()");
-    expect(helloPreview).toHaveTextContent("cell.go_to_pose(2");
+    expect(helloPreview).toHaveTextContent('cell.go_to_pose("Zero"');
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Quickstart CLI/i }));
     const cliPreview = within(connect).getByLabelText("Python connect script preview");
     expect(cliPreview).toHaveTextContent('elif cmd == "poses":');
