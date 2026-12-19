@@ -148,6 +148,32 @@ def _validate_aperture_m(value_m: float) -> float:
     return round(value_m, 6)
 
 
+_MAX_NAMED_POSE_SLOTS: Final[int] = 5
+_DEFAULT_NAMED_POSES: Final[tuple[tuple[int, str, tuple[float, ...]], ...]] = (
+    (1, "Zero", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+    (2, "Home", (0.0, -25.0, 45.0, 0.0, 40.0, 0.0)),
+    (3, "Pick Ready", (-22.0, -14.0, 72.0, 0.0, 56.0, 0.0)),
+    (4, "Place Ready", (32.0, -18.0, 68.0, 0.0, 52.0, 0.0)),
+    (5, "Stow", (0.0, -55.0, 95.0, 0.0, 48.0, 0.0)),
+)
+
+
+def _build_default_named_poses(joint_names: Sequence[str]) -> dict[int, dict[str, object]]:
+    out: dict[int, dict[str, object]] = {}
+    for slot, label, degs in _DEFAULT_NAMED_POSES:
+        jmap = {
+            name: degs[idx] if idx < len(degs) else 0.0
+            for idx, name in enumerate(joint_names)
+        }
+        out[slot] = {
+            "joints_deg": jmap,
+            "name": label,
+            "slot": slot,
+            "updated_by": "studio",
+        }
+    return out
+
+
 class LiveMachineControlStore:
     """Thread-safe in-memory machine state shared between Studio UI and local Python SDK."""
 
@@ -164,6 +190,9 @@ class LiveMachineControlStore:
         }
         self._gripper_apertures_m: dict[str, float] = {}
         self._world_objects: dict[str, dict[str, object]] = {}
+        self._named_poses: dict[int, dict[str, object]] = _build_default_named_poses(
+            _DEFAULT_JOINT_NAMES
+        )
         self._base_pose_2d: dict[str, float] = {"theta": 0.0, "x": 0.0, "y": 0.0}
         self._camera_frame_counters: dict[str, int] = {}
         self._safe_stopped: bool = False
@@ -191,6 +220,19 @@ class LiveMachineControlStore:
                 if self._robot_config is not None
                 else ["tool0"]
             )
+            named_poses_out: list[dict[str, object]] = []
+            for slot in sorted(self._named_poses):
+                entry = self._named_poses[slot]
+                copied: dict[str, object] = {
+                    "joints_deg": dict(cast(dict[str, float], entry["joints_deg"])),
+                    "name": entry["name"],
+                    "slot": entry["slot"],
+                    "updated_by": entry.get("updated_by", "studio"),
+                }
+                if "base_pose_2d" in entry and entry["base_pose_2d"] is not None:
+                    copied["base_pose_2d"] = dict(cast(dict[str, float], entry["base_pose_2d"]))
+                named_poses_out.append(copied)
+
             return {
                 "base_pose_2d": dict(self._base_pose_2d),
                 "command_revision": self._command_revision,
@@ -202,6 +244,7 @@ class LiveMachineControlStore:
                 "last_source": self._last_source,
                 "machine_id": self._machine_id,
                 "machine_name": self._machine_name,
+                "named_poses": named_poses_out,
                 "resources": [dict(item) for item in self._resources],
                 "revision": self._revision,
                 "safe_stopped": self._safe_stopped,
@@ -267,6 +310,10 @@ class LiveMachineControlStore:
             self._handle_remove_world_object(payload)
         elif action == "clear_world_objects":
             self._handle_clear_world_objects()
+        elif action == "set_named_pose":
+            self._handle_set_named_pose(payload)
+        elif action == "sync_named_poses":
+            self._handle_sync_named_poses(payload)
         elif action == "safe_stop":
             self._handle_safe_stop(payload)
         elif action == "clear_safe_stop":
@@ -656,6 +703,111 @@ class LiveMachineControlStore:
             self._command_revision += 1
             self._updated_at_utc = _utc_now_iso()
 
+    def _parse_named_pose_entry(
+        self,
+        raw: Mapping[object, object],
+        *,
+        joint_names: Sequence[str],
+    ) -> dict[str, object]:
+        raw_slot = raw.get("slot")
+        if isinstance(raw_slot, bool) or not isinstance(raw_slot, int):
+            raise MachineBridgeError("invalid_request")
+        if raw_slot < 1 or raw_slot > _MAX_NAMED_POSE_SLOTS:
+            raise MachineBridgeError("invalid_request")
+        name = _require_optional_short_text(raw.get("name"), max_len=48)
+        if name is None:
+            raise MachineBridgeError("invalid_request")
+
+        joints_deg: dict[str, float] = {}
+        raw_joints = raw.get("joints_deg")
+        if raw_joints is not None:
+            seq_vals = _as_sequence(raw_joints)
+            map_vals = _as_mapping(raw_joints)
+            if seq_vals is not None:
+                if len(seq_vals) > _MAX_JOINTS:
+                    raise MachineBridgeError("invalid_request")
+                names = list(joint_names) if joint_names else [
+                    f"joint_{i + 1}" for i in range(len(seq_vals))
+                ]
+                for idx, val in enumerate(seq_vals):
+                    if idx >= len(names):
+                        break
+                    deg = _require_finite_number(val)
+                    _validate_angle_rad(math.radians(deg))
+                    joints_deg[names[idx]] = round(deg, 4)
+            elif map_vals is not None:
+                if len(map_vals) > _MAX_JOINTS:
+                    raise MachineBridgeError("invalid_request")
+                for raw_key, val in map_vals.items():
+                    jname = _require_identifier(raw_key)
+                    deg = _require_finite_number(val)
+                    _validate_angle_rad(math.radians(deg))
+                    joints_deg[jname] = round(deg, 4)
+            else:
+                raise MachineBridgeError("invalid_request")
+
+        base_pose_2d: dict[str, float] | None = None
+        raw_base = raw.get("base_pose_2d")
+        if raw_base is not None:
+            base_map = _as_mapping(raw_base)
+            if base_map is None:
+                raise MachineBridgeError("invalid_request")
+            bx = _require_finite_number(base_map.get("x", 0.0))
+            by = _require_finite_number(base_map.get("y", 0.0))
+            bt = _require_finite_number(base_map.get("theta", 0.0))
+            if abs(bx) > 100.0 or abs(by) > 100.0 or abs(bt) > 1000.0:
+                raise MachineBridgeError("invalid_request")
+            base_pose_2d = {"theta": round(bt, 6), "x": round(bx, 6), "y": round(by, 6)}
+
+        raw_source = raw.get("source")
+        updated_by = (
+            raw_source
+            if isinstance(raw_source, str) and raw_source in {"studio", "python_sdk"}
+            else "python_sdk"
+        )
+        entry: dict[str, object] = {
+            "joints_deg": joints_deg,
+            "name": name,
+            "slot": raw_slot,
+            "updated_by": updated_by,
+        }
+        if base_pose_2d is not None:
+            entry["base_pose_2d"] = base_pose_2d
+        return entry
+
+    def _handle_set_named_pose(self, payload: Mapping[str, object]) -> None:
+        with self._lock:
+            entry = self._parse_named_pose_entry(
+                cast(Mapping[object, object], payload),
+                joint_names=self._joint_names,
+            )
+            slot = cast(int, entry["slot"])
+            self._named_poses[slot] = entry
+            self._last_command = f"pose.save:{slot}:{entry['name']}"
+            self._last_source = str(entry["updated_by"])
+            self._revision += 1
+            self._command_revision += 1
+            self._updated_at_utc = _utc_now_iso()
+
+    def _handle_sync_named_poses(self, payload: Mapping[str, object]) -> None:
+        raw_poses = _as_sequence(payload.get("poses"))
+        if raw_poses is None or len(raw_poses) > _MAX_NAMED_POSE_SLOTS:
+            raise MachineBridgeError("invalid_request")
+        with self._lock:
+            parsed: dict[int, dict[str, object]] = {}
+            for item_raw in raw_poses:
+                item_map = _as_mapping(item_raw)
+                if item_map is None:
+                    raise MachineBridgeError("invalid_request")
+                copied_item: dict[object, object] = dict(item_map)
+                copied_item.setdefault("source", "studio")
+                entry = self._parse_named_pose_entry(copied_item, joint_names=self._joint_names)
+                parsed[cast(int, entry["slot"])] = entry
+            if parsed:
+                self._named_poses = parsed
+                self._revision += 1
+                self._updated_at_utc = _utc_now_iso()
+
     def _handle_clear_world_objects(self) -> None:
         with self._lock:
             self._world_objects.clear()
@@ -692,109 +844,119 @@ class LiveMachineControlStore:
         if max_speed <= 0.05 or max_speed > 1.0:
             raise MachineBridgeError("invalid_request")
 
+        # Snapshot immutable inputs under lock, then run IK + 50 Hz planning unlocked so
+        # concurrent GET /api/v1/machine/state polls stay sub-millisecond with zero stutter.
         with self._lock:
             config = self._robot_config
-            if config is not None:
-                base_chain = chain_from_robot_config(config)
-                try:
-                    resolved = resolve_target_frame_chain(config, base_chain, frame_name)
-                except FrameTreeError as exc:
-                    raise MachineBridgeError("invalid_frame") from exc
-                effective_chain = resolved.chain
-                resolved_frame_name = resolved.target_frame
-                frame_obstacles = extract_frame_obstacles(config)
-                attached_geoms = extract_attached_frame_geometries(
-                    config,
-                    target_frame=resolved_frame_name,
+            machine_id = self._machine_id
+            current_joints_snapshot = dict(self._joint_positions_rad)
+            world_objects_snapshot = [dict(obj) for obj in self._world_objects.values()]
+
+        if config is not None:
+            base_chain = chain_from_robot_config(config)
+            try:
+                resolved = resolve_target_frame_chain(config, base_chain, frame_name)
+            except FrameTreeError as exc:
+                raise MachineBridgeError("invalid_frame") from exc
+            effective_chain = resolved.chain
+            resolved_frame_name = resolved.target_frame
+            frame_obstacles = extract_frame_obstacles(config)
+            attached_geoms = extract_attached_frame_geometries(
+                config,
+                target_frame=resolved_frame_name,
+            )
+        else:
+            if frame_name is not None and frame_name not in {"tool0", "ee_link"}:
+                raise MachineBridgeError("invalid_frame")
+            effective_chain = chain_from_preset("6-dof-arm", machine_id)
+            resolved_frame_name = "tool0"
+            frame_obstacles = ()
+            attached_geoms = ()
+
+        seed_joints = {
+            j.name: current_joints_snapshot.get(j.name, 0.0)
+            for j in effective_chain.joints
+        }
+        solver = HIYELXSolver(effective_chain)
+        start_tip = solver.solve_fk(seed_joints)
+        target_pose = Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw)
+        ik_result = solver.solve_ik(
+            target_pose,
+            initial_joints=seed_joints,
+            position_tolerance_m=0.006,
+            orientation_weight=0.35 if has_orient else 0.0,
+            multi_seed=True,
+            avoid_collision=True,
+        )
+        if not ik_result.converged:
+            raise MachineBridgeError("target_unreachable")
+
+        # Include static world_objects as planning obstacles, exempting only a small dynamic
+        # workpiece that either the goal `(tx, ty, tz)` (grasp) or start tip (retract after
+        # release) directly contacts.
+        world_obstacles: list[ObstacleGeometry] = list(frame_obstacles)
+        for obj in world_objects_snapshot:
+            if obj.get("parent") != "world":
+                continue
+            pos = cast(list[float], obj["position_m"])
+            size = cast(list[float], obj["size_m"])
+            if _is_grasp_target_world_object(tx, ty, tz, pos, size) or (
+                _is_grasp_target_world_object(start_tip.x, start_tip.y, start_tip.z, pos, size)
+            ):
+                continue
+            shape_val = str(obj.get("shape", "box"))
+            if shape_val == "sphere":
+                world_obstacles.append(
+                    ObstacleGeometry(
+                        name=str(obj["id"]),
+                        shape="sphere",
+                        position=(pos[0], pos[1], pos[2]),
+                        radius_m=max(0.01, size[0] * 0.5),
+                    )
                 )
             else:
-                if frame_name is not None and frame_name not in {"tool0", "ee_link"}:
-                    raise MachineBridgeError("invalid_frame")
-                effective_chain = chain_from_preset("6-dof-arm", self._machine_id)
-                resolved_frame_name = "tool0"
-                frame_obstacles = ()
-                attached_geoms = ()
-
-            seed_joints = {
-                j.name: self._joint_positions_rad.get(j.name, 0.0)
-                for j in effective_chain.joints
-            }
-            solver = HIYELXSolver(effective_chain)
-            target_pose = Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw)
-            ik_result = solver.solve_ik(
-                target_pose,
-                initial_joints=seed_joints,
-                position_tolerance_m=0.006,
-                orientation_weight=0.35 if has_orient else 0.0,
-                multi_seed=True,
-                avoid_collision=True,
-            )
-            if not ik_result.converged:
-                raise MachineBridgeError("target_unreachable")
-
-            # Include static world_objects as planning obstacles, exempting only a small dynamic
-            # workpiece that `(tx, ty, tz)` directly targets for grasping/placing.
-            world_obstacles: list[ObstacleGeometry] = list(frame_obstacles)
-            for obj in self._world_objects.values():
-                if obj.get("parent") != "world":
-                    continue
-                pos = cast(list[float], obj["position_m"])
-                size = cast(list[float], obj["size_m"])
-                if _is_grasp_target_world_object(tx, ty, tz, pos, size):
-                    continue
-                shape_val = str(obj.get("shape", "box"))
-                if shape_val == "sphere":
-                    world_obstacles.append(
-                        ObstacleGeometry(
-                            name=str(obj["id"]),
-                            shape="sphere",
-                            position=(pos[0], pos[1], pos[2]),
-                            radius_m=max(0.01, size[0] * 0.5),
-                        )
+                world_obstacles.append(
+                    ObstacleGeometry(
+                        name=str(obj["id"]),
+                        shape="box",
+                        position=(pos[0], pos[1], pos[2]),
+                        size_xyz_m=(size[0], size[1], size[2]),
                     )
-                else:
-                    world_obstacles.append(
-                        ObstacleGeometry(
-                            name=str(obj["id"]),
-                            shape="box",
-                            position=(pos[0], pos[1], pos[2]),
-                            size_xyz_m=(size[0], size[1], size[2]),
-                        )
-                    )
-
-            ws = WorldState(
-                obstacles=tuple(world_obstacles),
-                attached_geometries=attached_geoms,
-            )
-            svc = HiyelxMotionService(solver, robot_id=self._machine_id)
-            try:
-                plan_snap = svc.plan_move(
-                    JointTarget(seed_joints),
-                    ik_result.joint_target,
-                    world_state=ws,
-                    constraints=MotionConstraints(max_speed_scale=max_speed),
-                    profile=profile,
                 )
-            except MotionCollisionError as exc:
-                raise MachineBridgeError("motion_collision") from exc
-            except Exception as exc:
-                raise MachineBridgeError("invalid_request") from exc
 
-            return {
-                "dt_s": plan_snap.trajectory.dt_s,
-                "duration_s": round(plan_snap.trajectory.duration_s, 4),
-                "frame_count": len(plan_snap.trajectory.points),
-                "joint_names": list(plan_snap.trajectory.joint_names),
-                "passed": bool(plan_snap.report.passed),
-                "plan_id": plan_snap.plan_id,
-                "points": [
-                    [round(val, 6) for val in pt.positions]
-                    for pt in plan_snap.trajectory.points
-                ],
-                "profile": profile,
-                "signature_sha256": plan_snap.signature_sha256,
-                "target_frame": resolved_frame_name,
-            }
+        ws = WorldState(
+            obstacles=tuple(world_obstacles),
+            attached_geometries=attached_geoms,
+        )
+        svc = HiyelxMotionService(solver, robot_id=machine_id)
+        try:
+            plan_snap = svc.plan_move(
+                JointTarget(seed_joints),
+                ik_result.joint_target,
+                world_state=ws,
+                constraints=MotionConstraints(max_speed_scale=max_speed),
+                profile=profile,
+            )
+        except MotionCollisionError as exc:
+            raise MachineBridgeError("motion_collision") from exc
+        except Exception as exc:
+            raise MachineBridgeError("invalid_request") from exc
+
+        return {
+            "dt_s": plan_snap.trajectory.dt_s,
+            "duration_s": round(plan_snap.trajectory.duration_s, 4),
+            "frame_count": len(plan_snap.trajectory.points),
+            "joint_names": list(plan_snap.trajectory.joint_names),
+            "passed": bool(plan_snap.report.passed),
+            "plan_id": plan_snap.plan_id,
+            "points": [
+                [round(val, 6) for val in pt.positions]
+                for pt in plan_snap.trajectory.points
+            ],
+            "profile": profile,
+            "signature_sha256": plan_snap.signature_sha256,
+            "target_frame": resolved_frame_name,
+        }
 
     def _handle_set_base_pose(self, payload: Mapping[str, object]) -> None:
         raw_component = payload.get("component")

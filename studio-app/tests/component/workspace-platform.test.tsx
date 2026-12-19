@@ -1113,27 +1113,55 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     });
     expect(within(recipeTabs).getAllByRole("tab")).toHaveLength(3);
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Basic Pick & Place/i }));
+    const envSummary = within(connect).getByLabelText("Working environment calibration summary");
+    expect(envSummary).toHaveTextContent("Blue Cube (blue-cube)");
+    expect(envSummary).toHaveTextContent("Green Place Zone");
     const preview = within(connect).getByLabelText("Python connect script preview");
     expect(preview).toHaveTextContent("class PickAndPlaceProgram(HiyelxProgram):");
     expect(preview).toHaveTextContent('target_frame = "tool0"');
     expect(preview).not.toHaveTextContent('target_frame = "joint_1"');
+    expect(preview).toHaveTextContent("PICK = Pose3D(x=0.3, y=-0.14, z=0.142)");
+    expect(preview).toHaveTextContent("PLACE = Pose3D(x=-0.28, y=0.16, z=0.05)");
     expect(preview).toHaveTextContent("MotionSpeed.PRECISION");
     expect(preview).toHaveTextContent("cell.grasp(CUBE)");
     expect(preview).toHaveTextContent("PickAndPlaceProgram.execute()");
     expect(within(connect).getByRole("button", { name: "Download pick_and_place.py" })).toBeInTheDocument();
 
-    // Switch to Hello Robot & smooth Quickstart CLI tabs
+    // Switch to Hello Robot & smooth Quickstart CLI tabs (including 5 Saved Pose Slots support)
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Hello Robot/i }));
-    expect(within(connect).getByLabelText("Python connect script preview")).toHaveTextContent(
-      "HelloRobotProgram.execute()",
-    );
+    const helloPreview = within(connect).getByLabelText("Python connect script preview");
+    expect(helloPreview).toHaveTextContent("HelloRobotProgram.execute()");
+    expect(helloPreview).toHaveTextContent("cell.poses.list()");
+    expect(helloPreview).toHaveTextContent("cell.go_to_pose(2");
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Quickstart CLI/i }));
     const cliPreview = within(connect).getByLabelText("Python connect script preview");
+    expect(cliPreview).toHaveTextContent('elif cmd == "poses":');
     expect(cliPreview).toHaveTextContent('elif cmd == "wave":');
     expect(cliPreview).toHaveTextContent("smooth=True");
 
+    // Switching Working Environment dynamically evolves Connect starter code to match the new scene
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Configure" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
+    fireEvent.click(screen.getByRole("button", { name: /Working Environment/i }));
+    const envPanel = screen.getByLabelText("Working Environment Studio");
+    const palletCard = within(envPanel).getByText("CNC & Palletizing Bay").closest("article");
+    expect(palletCard).not.toBeNull();
+    fireEvent.click(within(palletCard as HTMLElement).getByRole("button", { name: /Apply/i }));
+    fireEvent.click(within(primaryNav).getByRole("button", { name: "Connect" }));
+    const updatedConnect = screen.getByLabelText("Connect Python to Your Machine");
+    const updatedTabs = within(updatedConnect).getByRole("tablist", {
+      name: "Python starter script recipes",
+    });
+    fireEvent.click(within(updatedTabs).getByRole("tab", { name: /Basic Pick & Place/i }));
+    expect(
+      within(updatedConnect).getByLabelText("Working environment calibration summary"),
+    ).toHaveTextContent("Blue Carton #1 (carton-01)");
+    const updatedPreview = within(updatedConnect).getByLabelText("Python connect script preview");
+    expect(updatedPreview).toHaveTextContent('id="carton-01"');
+    expect(updatedPreview).toHaveTextContent("cell.grasp(CARTON)");
+
     // Direct bridge from Connect to Operate 3D stage
-    fireEvent.click(within(connect).getByRole("button", { name: /Watch Live in Operate/i }));
+    fireEvent.click(within(updatedConnect).getByRole("button", { name: /Watch Live in Operate/i }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
   });
 });

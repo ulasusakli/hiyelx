@@ -209,6 +209,9 @@ async def test_hiyelx_program_lifecycle_cli_and_fail_closed_safe_stop(tmp_path: 
             async with cell.step("release-cube"):
                 await cell.move_to(place, speed=MotionSpeed.PRECISION)
                 await cell.release(cube, at=place, color="#10b981")
+                # Regression check: retracting immediately after releasing must not collide
+                # with the just-released workpiece at the start pose.
+                await cell.move_to(place.above(0.16), speed=MotionSpeed.NOMINAL)
 
         async def teardown(self, cell: RobotCell) -> None:
             await cell.home(speed=MotionSpeed.NOMINAL)
@@ -323,3 +326,101 @@ async def test_hiyelx_program_local_yaml_parity_and_clear_safe_stop(tmp_path: Pa
         assert stopped.safe_stopped is True
         resumed = await local_machine.clear_safe_stop()
         assert resumed.safe_stopped is False
+
+
+@pytest.mark.asyncio
+async def test_saved_pose_slots_two_way_sync_and_validation(tmp_path: Path) -> None:
+    """Every robot exposes 5 persistent editable pose slots synced 2-way with Studio & SDK."""
+    asset_root = _create_web_root(tmp_path)
+    async with StudioHost(asset_root) as host:
+        machine = await Machine.connect(host.launch_url)
+        async with machine:
+            # 1. Default 5 slots are immediately available
+            slots = await machine.poses.list()
+            assert [s.slot for s in slots] == [1, 2, 3, 4, 5]
+            assert [s.name for s in slots] == [
+                "Zero",
+                "Home",
+                "Pick Ready",
+                "Place Ready",
+                "Stow",
+            ]
+
+            # 2. Save custom pose via high-level RobotCell and glide smoothly to it by name & slot
+            cell = await RobotCell.from_machine(machine, realtime=False, verbose=False)
+            saved = await cell.save_pose(
+                3,
+                "Conveyor Pick",
+                JointPose.degrees(25.0, -40.0, 62.0, 0.0, 58.0, 0.0),
+            )
+            assert saved.slot == 3
+            assert saved.name == "Conveyor Pick"
+            assert saved.updated_by == "python_sdk"
+            assert saved.joints_deg["shoulder_pan"] == pytest.approx(25.0)
+            assert saved.joints_deg["shoulder_lift"] == pytest.approx(-40.0)
+            assert saved.joints_deg["elbow_flex"] == pytest.approx(62.0)
+
+            after_pick = await cell.go_to_pose("Conveyor Pick", duration_s=0.1)
+            assert after_pick.joint_positions_deg["shoulder_pan"] == pytest.approx(25.0, abs=0.2)
+            assert after_pick.joint_positions_deg["shoulder_lift"] == pytest.approx(-40.0, abs=0.2)
+            assert after_pick.joint_positions_deg["elbow_flex"] == pytest.approx(62.0, abs=0.2)
+
+            # 3. Capture current live pose into slot 4 without passing explicit angles
+            captured = await machine.poses.save_current(4, "Captured Drop")
+            assert captured.slot == 4
+            assert captured.name == "Captured Drop"
+            assert captured.joints_deg["shoulder_pan"] == pytest.approx(25.0, abs=0.2)
+
+            # 4. Glide back to Slot 1 (Zero) by slot index
+            after_zero = await cell.go_to_pose(1, duration_s=0.1)
+            assert all(abs(v) < 1e-4 for v in after_zero.joint_positions_rad.values())
+
+            # 5. Studio UI sync (`sync_named_poses`) round-trips cleanly
+            await machine.send_raw_command(
+                {
+                    "action": "sync_named_poses",
+                    "poses": [
+                        {
+                            "slot": 1,
+                            "name": "Zero",
+                            "joints_deg": [0, 0, 0, 0, 0, 0],
+                            "source": "studio",
+                        },
+                        {
+                            "slot": 2,
+                            "name": "Bench Home",
+                            "joints_deg": [0, -30, 45, 0, 45, 0],
+                            "source": "studio",
+                        },
+                    ],
+                }
+            )
+            studio_slot = await machine.poses.get("Bench Home")
+            assert studio_slot.slot == 2
+            assert studio_slot.updated_by == "studio"
+
+            # 6. Validation failure paths fail closed
+            with pytest.raises(MachineCommandError):
+                await machine.poses.save(0, "Invalid", [0, 0, 0, 0, 0, 0])
+            with pytest.raises(MachineCommandError):
+                await machine.poses.save(6, "Invalid", [0, 0, 0, 0, 0, 0])
+            with pytest.raises(MachineCommandError):
+                await machine.poses.save(2, "   ", [0, 0, 0, 0, 0, 0])
+            with pytest.raises(MachineCommandError):
+                await machine.poses.get("Nonexistent Pose")
+
+    # 7. Offline local robot.yaml parity (same 5-slot poses + release-retract cycle!)
+    robot_yaml = tmp_path / "robot.yaml"
+    robot_yaml.write_text(_DISCOBOLUS_YAML, encoding="utf-8")
+    async with await Machine.connect(robot_yaml) as local_machine:
+        local_cell = await RobotCell.from_machine(local_machine, realtime=False, verbose=False)
+        local_slots = await local_cell.poses.list()
+        assert len(local_slots) == 5
+        await local_cell.save_pose(
+            5,
+            "Local Inspect",
+            JointPose.degrees(10.0, -20.0, 35.0, 0.0, 40.0, 0.0),
+        )
+        local_after = await local_cell.go_to_pose("Local Inspect", duration_s=0.1)
+        assert local_after.joint_positions_deg["joint_1"] == pytest.approx(10.0, abs=0.2)
+        assert local_after.joint_positions_deg["joint_2"] == pytest.approx(-20.0, abs=0.2)

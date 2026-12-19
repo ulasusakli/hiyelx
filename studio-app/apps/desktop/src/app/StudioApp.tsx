@@ -3264,6 +3264,7 @@ function StudioWorkbench() {
               <PythonConnectPanel
                 machine={activeMachineRecord}
                 robotConfig={validation.ok ? validation.config : null}
+                environmentScene={sharedScene}
                 workspacePhysicsEngine={
                   activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
                 }

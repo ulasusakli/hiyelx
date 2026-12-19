@@ -23,12 +23,15 @@ from typing import ClassVar, Literal
 from hiyelx.client import (
     ArmClient,
     BaseClient,
+    BasePose2D,
     GripperClient,
     Machine,
     MachineClientError,
     MachineCommandError,
     MachineLiveState,
     MotionClient,
+    PosesClient,
+    SavedPoseSlot,
     StreamedMotionReport,
     WorldClient,
 )
@@ -482,6 +485,11 @@ class RobotCell:
     def world(self) -> WorldClient:
         return self._machine.world
 
+    @property
+    def poses(self) -> PosesClient:
+        """Access the 5-slot named pose library synced with Studio Operate."""
+        return self._machine.poses
+
     def _resolve_speed(self, speed: MotionSpeed | None) -> MotionSpeed:
         base = speed or self._default_speed
         return base.scaled(self._speed_scale) if abs(self._speed_scale - 1.0) > 1e-6 else base
@@ -597,6 +605,56 @@ class RobotCell:
             realtime=self._realtime,
             label=self._resolve_label(label, "home"),
         )
+
+    async def go_to_pose(
+        self,
+        slot_or_name: int | str,
+        *,
+        speed: MotionSpeed | None = None,
+        duration_s: float | None = None,
+    ) -> MachineLiveState:
+        """Smoothly glide to one of the 5 saved pose slots (by slot `1..5` or name)."""
+        slot = await self._machine.poses.get(slot_or_name)
+        label = self._resolve_label(f"pose:{slot.name}", f"pose:{slot.slot}")
+        latest = await self._machine.state()
+        if slot.base_pose_2d is not None:
+            latest = await self.drive_to(
+                Pose2D(
+                    x=slot.base_pose_2d.x,
+                    y=slot.base_pose_2d.y,
+                    heading_deg=math.degrees(slot.base_pose_2d.theta),
+                ),
+                speed=speed,
+                duration_s=duration_s,
+                label=label,
+            )
+        if slot.joints_deg:
+            latest = await self.move_joints(
+                slot.joints_deg,
+                speed=speed,
+                duration_s=duration_s,
+                label=label,
+            )
+        return latest
+
+    async def save_pose(
+        self,
+        slot: int,
+        name: str,
+        pose: JointPose | Pose2D | Sequence[float] | Mapping[str, float] | None = None,
+    ) -> SavedPoseSlot:
+        """Save a pose (or capture the robot's current pose) into Operate slot `1..5`."""
+        if pose is None:
+            return await self._machine.poses.save_current(slot, name)
+        if isinstance(pose, Pose2D):
+            return await self._machine.poses.save(
+                slot,
+                name,
+                base_pose_2d=BasePose2D(x=pose.x, y=pose.y, theta=pose.heading_rad),
+            )
+        if isinstance(pose, JointPose):
+            return await self._machine.poses.save(slot, name, joints_deg=pose.as_payload())
+        return await self._machine.poses.save(slot, name, joints_deg=pose)
 
     async def drive_to(
         self,

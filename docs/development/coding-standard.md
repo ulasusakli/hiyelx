@@ -100,7 +100,31 @@ Always match the motion speed profile to the risk and precision of the phase:
 
 ---
 
-## 5. Low-Level `Machine` API (Smooth Escape Hatch)
+## 5. Saved Pose Slots (5 Editable Presets per Robot)
+
+Every HIYELX robot exposes **5 persistent, editable pose slots** (`1..5`, defaulting to `Zero`, `Home`, `Pick Ready`, `Place Ready`, `Stow`) synchronized two-way between **HIYELX Studio → Operate** and the Python SDK:
+
+```python
+async def run(self, cell: RobotCell) -> None:
+    # Inspect all 5 slots configured in Studio or Python
+    for slot in await cell.poses.list():
+        print(f"Slot {slot.slot}: {slot.name} -> {slot.joints_deg}")
+
+    # Glide smoothly to a saved pose by slot number (1..5) or name
+    await cell.go_to_pose("Home", speed=MotionSpeed.NOMINAL)
+    await cell.go_to_pose(3, speed=MotionSpeed.PRECISION)
+
+    # Update slot 3 from code (immediately synced to Studio Operate!)
+    await cell.save_pose(3, "Conveyor Pick", JointPose.degrees(25, -40, 62, 0, 58, 0))
+    # Or capture the robot's current live joint angles into slot 4
+    await cell.save_pose(4, "Drop Hover")
+```
+
+For low-level `Machine` access, use `machine.poses.list()`, `machine.poses.get(slot_or_name)`, `machine.poses.save(slot, name, joints_deg)`, and `machine.poses.save_current(slot, name)`.
+
+---
+
+## 6. Low-Level `Machine` API (Smooth Escape Hatch)
 
 When writing quick scripts or custom loops directly against `hiyelx.Machine`, opt into smooth S-curve motion explicitly:
 
@@ -114,7 +138,7 @@ async with await Machine.connect(api_key_file="api-key.json") as machine:
 
 ---
 
-## 6. Testing Your Programs Deterministically
+## 7. Testing Your Programs Deterministically
 
 Every `HiyelxProgram` can be tested directly in `pytest` without real-time sleeps by passing `realtime=False`:
 

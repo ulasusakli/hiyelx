@@ -155,6 +155,17 @@ class StreamedMotionReport:
 
 
 @dataclass(frozen=True, slots=True)
+class SavedPoseSlot:
+    """One of 5 user-editable named pose slots synchronized with HIYELX Studio Operate."""
+
+    slot: int
+    name: str
+    joints_deg: dict[str, float]
+    base_pose_2d: BasePose2D | None = None
+    updated_by: str = "studio"
+
+
+@dataclass(frozen=True, slots=True)
 class MachineLiveState:
     """Typed snapshot of a connected HIYELX machine's live kinematic and safety state."""
 
@@ -174,6 +185,7 @@ class MachineLiveState:
     target_frames: tuple[str, ...] = ("tool0",)
     world_objects: tuple[WorldObjectState, ...] = ()
     base_pose_2d: BasePose2D = BasePose2D()
+    named_poses: tuple[SavedPoseSlot, ...] = ()
 
 
 def parse_api_key_file_details(path: str | Path) -> tuple[str, str | None]:
@@ -379,6 +391,56 @@ def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
             theta=float(bt) if isinstance(bt, (int, float)) and not isinstance(bt, bool) else 0.0,
         )
 
+    raw_named_poses = _as_sequence(document.get("named_poses", []))
+    named_poses: list[SavedPoseSlot] = []
+    if raw_named_poses is not None:
+        for item_raw in raw_named_poses:
+            item_map = _as_mapping(item_raw)
+            if item_map is None:
+                continue
+            raw_slot = item_map.get("slot")
+            if isinstance(raw_slot, bool) or not isinstance(raw_slot, int):
+                continue
+            j_deg: dict[str, float] = {}
+            raw_jmap = _as_mapping(item_map.get("joints_deg"))
+            if raw_jmap is not None:
+                for jk, jv in raw_jmap.items():
+                    if isinstance(jv, (int, float)) and not isinstance(jv, bool):
+                        j_deg[str(jk)] = float(jv)
+            pose_base: BasePose2D | None = None
+            raw_pb = _as_mapping(item_map.get("base_pose_2d"))
+            if raw_pb is not None:
+                pbx = raw_pb.get("x", 0.0)
+                pby = raw_pb.get("y", 0.0)
+                pbt = raw_pb.get("theta", 0.0)
+                pose_base = BasePose2D(
+                    x=(
+                        float(pbx)
+                        if isinstance(pbx, (int, float)) and not isinstance(pbx, bool)
+                        else 0.0
+                    ),
+                    y=(
+                        float(pby)
+                        if isinstance(pby, (int, float)) and not isinstance(pby, bool)
+                        else 0.0
+                    ),
+                    theta=(
+                        float(pbt)
+                        if isinstance(pbt, (int, float)) and not isinstance(pbt, bool)
+                        else 0.0
+                    ),
+                )
+            named_poses.append(
+                SavedPoseSlot(
+                    slot=raw_slot,
+                    name=str(item_map.get("name", f"Pose {raw_slot}")),
+                    joints_deg=j_deg,
+                    base_pose_2d=pose_base,
+                    updated_by=str(item_map.get("updated_by", "studio")),
+                )
+            )
+    named_poses.sort(key=lambda p: p.slot)
+
     last_command = document.get("last_command")
     return MachineLiveState(
         machine_id=str(document.get("machine_id", "local-machine")),
@@ -401,6 +463,7 @@ def _decode_live_state(document: Mapping[str, object]) -> MachineLiveState:
         target_frames=target_frames,
         world_objects=tuple(world_objects),
         base_pose_2d=base_pose,
+        named_poses=tuple(named_poses),
     )
 
 
@@ -520,9 +583,32 @@ class _LocalRuntimeBackend:
         self._last_command: str | None = None
         self._updated_at_utc = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         self._world_objects: dict[str, WorldObjectState] = {}
+        self._named_poses: dict[int, SavedPoseSlot] = {}
         self._base_pose_2d: BasePose2D = BasePose2D()
         self._camera_frame_counters: dict[str, int] = {}
         self._closed = False
+        self._seed_default_named_poses()
+
+    def _seed_default_named_poses(self) -> None:
+        joint_names = self._snapshot().joint_names
+        defaults: tuple[tuple[int, str, tuple[float, ...]], ...] = (
+            (1, "Zero", (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)),
+            (2, "Home", (0.0, -35.0, 50.0, 0.0, 45.0, 0.0)),
+            (3, "Pick Ready", (28.0, -42.0, 66.0, 0.0, 56.0, 0.0)),
+            (4, "Place Ready", (-32.0, -36.0, 58.0, 0.0, 58.0, 0.0)),
+            (5, "Stow", (0.0, -78.0, 118.0, 0.0, 40.0, 0.0)),
+        )
+        for slot_idx, name, vec in defaults:
+            jmap = {
+                jname: float(vec[i]) if i < len(vec) else 0.0
+                for i, jname in enumerate(joint_names)
+            }
+            self._named_poses[slot_idx] = SavedPoseSlot(
+                slot=slot_idx,
+                name=name,
+                joints_deg=jmap,
+                updated_by="studio",
+            )
 
     def _touch(self, command: str) -> None:
         self._revision += 1
@@ -580,6 +666,7 @@ class _LocalRuntimeBackend:
             target_frames=list_controllable_target_frames(self._config),
             world_objects=tuple(self._world_objects.values()),
             base_pose_2d=self._base_pose_2d,
+            named_poses=tuple(self._named_poses[k] for k in sorted(self._named_poses)),
         )
 
     async def fetch_state(self) -> MachineLiveState:
@@ -665,6 +752,7 @@ class _LocalRuntimeBackend:
             for j in resolved.chain.joints
         }
         solver = HIYELXSolver(resolved.chain)
+        start_tip = solver.solve_fk(seed_joints)
         ik_res = solver.solve_ik(
             Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw),
             initial_joints=seed_joints,
@@ -683,13 +771,18 @@ class _LocalRuntimeBackend:
         for obj in self._world_objects.values():
             if obj.parent != "world":
                 continue
-            # Mirror StudioHost grasp-target exemption for small manipulable workpieces.
-            if (
-                max(obj.size_m) <= 0.25
-                and abs(tx - obj.position_m[0]) <= obj.size_m[0] * 0.5 + 0.05
+            # Mirror StudioHost grasp/retract exemption for small manipulable workpieces.
+            goal_near = (
+                abs(tx - obj.position_m[0]) <= obj.size_m[0] * 0.5 + 0.05
                 and abs(ty - obj.position_m[1]) <= obj.size_m[1] * 0.5 + 0.05
                 and abs(tz - obj.position_m[2]) <= obj.size_m[2] * 0.5 + 0.05
-            ):
+            )
+            start_near = (
+                abs(start_tip.x - obj.position_m[0]) <= obj.size_m[0] * 0.5 + 0.05
+                and abs(start_tip.y - obj.position_m[1]) <= obj.size_m[1] * 0.5 + 0.05
+                and abs(start_tip.z - obj.position_m[2]) <= obj.size_m[2] * 0.5 + 0.05
+            )
+            if max(obj.size_m) <= 0.25 and (goal_near or start_near):
                 continue
             if obj.shape == "sphere":
                 obstacles.append(
@@ -1110,6 +1203,68 @@ class _LocalRuntimeBackend:
         if action == "clear_world_objects":
             self._world_objects.clear()
             self._touch("world.clear")
+            return self._snapshot()
+
+        if action == "set_named_pose":
+            raw_slot = payload.get("slot")
+            if (
+                isinstance(raw_slot, bool)
+                or not isinstance(raw_slot, int)
+                or not (1 <= raw_slot <= 5)
+            ):
+                raise MachineCommandError("Named pose slot must be an integer 1..5.")
+            raw_name = str(payload.get("name", "")).strip()
+            if not raw_name:
+                raise MachineCommandError("Named pose name must not be blank.")
+            jmap: dict[str, float] = {}
+            raw_joints = payload.get("joints_deg")
+            snap = self._snapshot()
+            seq_vals = _as_sequence(raw_joints)
+            map_vals = _as_mapping(raw_joints)
+            if seq_vals is not None:
+                names = list(snap.joint_names) or [f"joint_{i + 1}" for i in range(len(seq_vals))]
+                for idx, val in enumerate(seq_vals):
+                    if (
+                        idx < len(names)
+                        and isinstance(val, (int, float))
+                        and not isinstance(val, bool)
+                    ):
+                        jmap[names[idx]] = round(float(val), 4)
+            elif map_vals is not None:
+                for jk, jv in map_vals.items():
+                    if isinstance(jv, (int, float)) and not isinstance(jv, bool):
+                        jmap[str(jk)] = round(float(jv), 4)
+            pose_base: BasePose2D | None = None
+            raw_pb = _as_mapping(payload.get("base_pose_2d"))
+            if raw_pb is not None:
+                pbx = raw_pb.get("x", 0.0)
+                pby = raw_pb.get("y", 0.0)
+                pbt = raw_pb.get("theta", 0.0)
+                pose_base = BasePose2D(
+                    x=(
+                        float(pbx)
+                        if isinstance(pbx, (int, float)) and not isinstance(pbx, bool)
+                        else 0.0
+                    ),
+                    y=(
+                        float(pby)
+                        if isinstance(pby, (int, float)) and not isinstance(pby, bool)
+                        else 0.0
+                    ),
+                    theta=(
+                        float(pbt)
+                        if isinstance(pbt, (int, float)) and not isinstance(pbt, bool)
+                        else 0.0
+                    ),
+                )
+            self._named_poses[raw_slot] = SavedPoseSlot(
+                slot=raw_slot,
+                name=raw_name,
+                joints_deg=jmap,
+                base_pose_2d=pose_base,
+                updated_by=str(payload.get("source", "python_sdk")),
+            )
+            self._touch(f"pose.save:{raw_slot}:{raw_name}")
             return self._snapshot()
 
         if action == "set_base_pose":
@@ -1777,6 +1932,81 @@ class WorldClient:
         return await self._machine.send_raw_command({"action": "clear_world_objects"})
 
 
+class PosesClient:
+    """2-way synchronized 5-slot named pose library (`machine.poses`)."""
+
+    def __init__(self, machine: Machine) -> None:
+        self._machine = machine
+
+    async def list(self) -> tuple[SavedPoseSlot, ...]:
+        """Return all saved pose slots (1..5) currently synced with Studio Operate."""
+        return (await self._machine.state()).named_poses
+
+    async def get(self, slot_or_name: int | str) -> SavedPoseSlot:
+        """Look up one saved pose slot by integer slot (1..5) or case-insensitive name."""
+        poses = await self.list()
+        if isinstance(slot_or_name, int) and not isinstance(slot_or_name, bool):
+            for entry in poses:
+                if entry.slot == slot_or_name:
+                    return entry
+            raise MachineCommandError(f"Pose slot {slot_or_name} is not defined (expected 1..5).")
+        target = str(slot_or_name).strip().lower()
+        for entry in poses:
+            if entry.name.strip().lower() == target:
+                return entry
+        available = ", ".join(f"{p.slot}:{p.name}" for p in poses) or "(none)"
+        raise MachineCommandError(
+            f"Pose {slot_or_name!r} was not found. Available poses: {available}."
+        )
+
+    async def save(
+        self,
+        slot: int,
+        name: str,
+        joints_deg: Sequence[float] | Mapping[str, float] | None = None,
+        *,
+        base_pose_2d: BasePose2D | None = None,
+    ) -> SavedPoseSlot:
+        """Save or update one of the 5 named pose slots and broadcast it to Studio Operate."""
+        if isinstance(slot, bool) or not (1 <= slot <= 5):
+            raise MachineCommandError("Pose slot must be an integer between 1 and 5.")
+        cleaned_name = name.strip()
+        if not cleaned_name:
+            raise MachineCommandError("Pose name must not be blank.")
+        cmd: dict[str, object] = {
+            "action": "set_named_pose",
+            "slot": slot,
+            "name": cleaned_name,
+            "source": "python_sdk",
+        }
+        if joints_deg is not None:
+            if isinstance(joints_deg, Mapping):
+                cmd["joints_deg"] = {str(k): float(v) for k, v in joints_deg.items()}
+            else:
+                cmd["joints_deg"] = [float(v) for v in joints_deg]
+        if base_pose_2d is not None:
+            cmd["base_pose_2d"] = {
+                "x": float(base_pose_2d.x),
+                "y": float(base_pose_2d.y),
+                "theta": float(base_pose_2d.theta),
+            }
+        state = await self._machine.send_raw_command(cmd)
+        for entry in state.named_poses:
+            if entry.slot == slot:
+                return entry
+        raise MachineCommandError(f"Saved pose slot {slot} could not be confirmed.")
+
+    async def save_current(self, slot: int, name: str) -> SavedPoseSlot:
+        """Capture the machine's current live joint & base pose into slot `1..5`."""
+        live = await self._machine.state()
+        return await self.save(
+            slot,
+            name,
+            joints_deg=dict(live.joint_positions_deg),
+            base_pose_2d=live.base_pose_2d,
+        )
+
+
 class CameraClient:
     """HAL-isolated Vision client (`machine.camera("wrist_cam")`)."""
 
@@ -2175,6 +2405,11 @@ class Machine:
         """Return the live 3D WorldState client handle (`set_box`, `attach_box`, `clear`)."""
         return WorldClient(self)
 
+    @property
+    def poses(self) -> PosesClient:
+        """Return the 2-way 5-slot named pose library (`list`, `get`, `save`, `save_current`)."""
+        return PosesClient(self)
+
     async def resources(self) -> list[str]:
         """List declared resource identifiers on this machine."""
         live = await self.state()
@@ -2243,6 +2478,8 @@ __all__ = [
     "MachineLiveState",
     "MachineResourceInfo",
     "MotionClient",
+    "PosesClient",
+    "SavedPoseSlot",
     "StreamedMotionReport",
     "WorldClient",
     "WorldObjectState",

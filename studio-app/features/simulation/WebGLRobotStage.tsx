@@ -1561,6 +1561,21 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const liveWorldObjectsHost = new THREE.Group();
     liveWorldObjectsHost.name = "hiyelx-live-world-objects-host";
     worldZUpRoot.add(liveWorldObjectsHost);
+    let attachedLiveObjEntries: Array<{
+      readonly obj: LiveWorldObject;
+      readonly group: THREE.Group;
+    }> = [];
+
+    // GPU-side 60 FPS smoothed kinematic pose state (eliminates React re-render & mesh disposal stutter!)
+    const displayedJoints: Record<string, number> = {};
+    let displayedGripperM = latestPropsRef.current.gripperApertureM;
+    let displayedBase = {
+      x: latestPropsRef.current.basePose2D?.x ?? 0,
+      y: latestPropsRef.current.basePose2D?.y ?? 0,
+      theta: latestPropsRef.current.basePose2D?.theta ?? 0,
+    };
+    let displayedPoseChainId = "";
+    let poseInitialized = false;
 
     const frameGripperMat = new THREE.MeshPhysicalMaterial({
       color: "#0284c7",
@@ -2099,6 +2114,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       selectedFrameId: string | null | undefined,
     ) {
       disposeChildren(liveWorldObjectsHost);
+      attachedLiveObjEntries = [];
       if (!worldObjects || worldObjects.length === 0) return;
 
       let cachedFlangePose: { readonly pos: Vec3; readonly rot: Mat3 } | null = null;
@@ -2209,7 +2225,139 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         }
 
         liveWorldObjectsHost.add(objGroup);
+        if (obj.parent !== "world") {
+          attachedLiveObjEntries.push({ obj, group: objGroup });
+        }
       }
+    }
+
+    /**
+     * Zero-allocation O(DOF) 60 FPS GPU pose smoother. Runs directly inside Three.js's
+     * native `requestAnimationFrame` loop so streaming Python SDK updates glide smoothly
+     * without ever tearing down or re-allocating Three.js scene geometry.
+     */
+    function applyLiveKinematicPose(dtSec: number, immediate: boolean) {
+      const rig = currentRig;
+      if (!rig) return;
+      const p = latestPropsRef.current;
+
+      const chainSwitched = displayedPoseChainId !== p.chain.id;
+      const snapNow = immediate || !poseInitialized || chainSwitched;
+      if (chainSwitched) {
+        displayedPoseChainId = p.chain.id;
+        for (const key of Object.keys(displayedJoints)) {
+          delete displayedJoints[key];
+        }
+      }
+
+      const jointAlpha = snapNow ? 1 : 1 - Math.exp(-16 * dtSec);
+      const gripAlpha = snapNow ? 1 : 1 - Math.exp(-18 * dtSec);
+      const baseAlpha = snapNow ? 1 : 1 - Math.exp(-11 * dtSec);
+
+      for (const jNode of rig.joints) {
+        const targetAngle = p.activeJoints[jNode.name] ?? 0;
+        const prevAngle =
+          snapNow || displayedJoints[jNode.name] === undefined
+            ? targetAngle
+            : displayedJoints[jNode.name]!;
+        const nextAngle =
+          Math.abs(targetAngle - prevAngle) < 1e-4
+            ? targetAngle
+            : prevAngle + (targetAngle - prevAngle) * jointAlpha;
+        displayedJoints[jNode.name] = nextAngle;
+        jNode.spinGroup.quaternion.setFromAxisAngle(jNode.axisUnit, nextAngle);
+      }
+
+      // Smoothly articulate parallel gripper jaws in tool0 frame
+      const maxAp = p.chain.gripper?.maxApertureM ?? 0.08;
+      const targetAp = Math.max(0, Math.min(maxAp, p.gripperApertureM));
+      displayedGripperM =
+        snapNow || Math.abs(targetAp - displayedGripperM) < 1e-4
+          ? targetAp
+          : displayedGripperM + (targetAp - displayedGripperM) * gripAlpha;
+      if (rig.jawLeft && rig.jawRight) {
+        const halfSpread = 0.009 + (displayedGripperM / Math.max(0.01, maxAp)) * 0.028;
+        rig.jawLeft.position.x = -halfSpread;
+        rig.jawRight.position.x = halfSpread;
+      }
+
+      // Smooth planar 2D mobile base (both Lagari R2 AMR and Hera M6 Mobile Manipulator)
+      if ((rig.archetype === "amr_diff" || rig.archetype === "mobile_manipulator") && p.basePose2D) {
+        const tx = p.basePose2D.x;
+        const ty = p.basePose2D.y;
+        const tt = p.basePose2D.theta;
+        if (snapNow) {
+          displayedBase = { x: tx, y: ty, theta: tt };
+        } else {
+          const dTheta =
+            ((((tt - displayedBase.theta + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) %
+              (2 * Math.PI)) -
+            Math.PI;
+          displayedBase = {
+            x:
+              Math.abs(tx - displayedBase.x) < 1e-4
+                ? tx
+                : displayedBase.x + (tx - displayedBase.x) * baseAlpha,
+            y:
+              Math.abs(ty - displayedBase.y) < 1e-4
+                ? ty
+                : displayedBase.y + (ty - displayedBase.y) * baseAlpha,
+            theta: Math.abs(dTheta) < 1e-4 ? tt : displayedBase.theta + dTheta * baseAlpha,
+          };
+        }
+        robotMountHost.visible = true;
+        robotMountHost.position.set(displayedBase.x, displayedBase.y, 0);
+        robotMountHost.rotation.set(0, 0, displayedBase.theta);
+      }
+
+      // Keep grasped/attached Python SDK objects rigidly locked to the 60 FPS smoothed flange!
+      if (attachedLiveObjEntries.length > 0) {
+        const fkFrames = computeForwardKinematicsFrames(p.chain, displayedJoints);
+        const flange = fkFrames[fkFrames.length - 1] ?? {
+          position: [0, 0, 0] as Vec3,
+          rotation: WORLD_IDENTITY_MAT3,
+        };
+        let flangePos: Vec3 = flange.position;
+        let flangeRot: Mat3 = flange.rotation;
+        if (rig.archetype === "mobile_manipulator" && p.basePose2D) {
+          const c = Math.cos(displayedBase.theta);
+          const s = Math.sin(displayedBase.theta);
+          const baseRot: Mat3 = [
+            [c, -s, 0],
+            [s, c, 0],
+            [0, 0, 1],
+          ];
+          flangePos = transformPoint(baseRot, [displayedBase.x, displayedBase.y, 0], flange.position);
+          flangeRot = multiplyMat3(baseRot, flange.rotation);
+        } else if (p.frameTree?.armBaseTransform) {
+          const base = p.frameTree.armBaseTransform;
+          flangePos = transformPoint(base.rotation, base.positionM, flange.position);
+          flangeRot = multiplyMat3(base.rotation, flange.rotation);
+        }
+        for (const entry of attachedLiveObjEntries) {
+          const [ox, oy, oz, th] = entry.obj.orientation_ov_deg;
+          const localRot = orientationVectorDegreesToMat3({ x: ox, y: oy, z: oz, th });
+          const worldPos = transformPoint(flangeRot, flangePos, entry.obj.position_m);
+          const worldRot = multiplyMat3(flangeRot, localRot);
+          entry.group.position.set(worldPos[0], worldPos[1], worldPos[2]);
+          entry.group.quaternion.copy(mat3ToThreeQuaternion(worldRot));
+        }
+      }
+
+      // Keep SE(3) target gizmo synced with zero allocation
+      if (p.targetPos) {
+        gizmoGroup.visible = true;
+        gizmoGroup.position.copy(toThree(p.targetPos.x, p.targetPos.y, p.targetPos.z));
+        if (p.targetRpy) {
+          gizmoTriad.quaternion.setFromEuler(
+            new THREE.Euler(p.targetRpy.roll, p.targetRpy.pitch, p.targetRpy.yaw, "ZYX"),
+          );
+        } else {
+          gizmoTriad.quaternion.identity();
+        }
+      }
+
+      poseInitialized = true;
     }
 
     function syncCompanionLimbs(
@@ -2418,17 +2566,13 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       syncCustomCadMeshes(rig, p.linkVisualMeshes, p.fetchMeshBuffer);
       syncMountFrames(rig, p.mountFrames);
       for (const jNode of rig.joints) {
-        const angle = p.activeJoints[jNode.name] ?? 0;
-        jNode.spinGroup.quaternion.setFromAxisAngle(jNode.axisUnit, angle);
         jNode.tfGroup.visible = showFrames;
       }
       rig.toolTfGroup.visible = showFrames;
 
-      // Apply planar 2D pose transform for mobile rover archetypes, OR Frame Tree base transform for arms
-      if (rig.archetype === "amr_diff" && p.basePose2D) {
+      // Apply planar 2D pose transform for mobile archetypes, OR Frame Tree base transform for arms
+      if ((rig.archetype === "amr_diff" || rig.archetype === "mobile_manipulator") && p.basePose2D) {
         robotMountHost.visible = true;
-        robotMountHost.position.set(p.basePose2D.x, p.basePose2D.y, 0);
-        robotMountHost.rotation.set(0, 0, p.basePose2D.theta);
       } else if (p.frameTree?.armBaseTransform) {
         const armBase = p.frameTree.armBaseTransform;
         robotMountHost.visible = !p.hiddenFrameIds?.has(armBase.componentId);
@@ -2447,7 +2591,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       // 1a. Synchronize live Frame Tree component nodes (grippers, cameras, LiDARs, IMUs, collision geometries)
       syncFrameTreeNodes(
         p.frameTree,
-        p.gripperApertureM,
+        displayedGripperM,
         showFrames,
         p.hiddenFrameIds,
         p.selectedFrameId,
@@ -2457,12 +2601,15 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       syncLiveWorldObjects(
         p.liveWorldObjects,
         p.chain,
-        p.activeJoints,
+        poseInitialized ? displayedJoints : p.activeJoints,
         p.frameTree,
         showFrames,
         p.hiddenFrameIds,
         p.selectedFrameId,
       );
+
+      // Immediately apply current pose state on structural sync (smooth transitions run in renderLoop)
+      applyLiveKinematicPose(1 / 60, !poseInitialized);
 
       // 1b. Synchronize companion limbs simultaneously (HIYELX Laocoon B8 dual-arm parity!)
       syncCompanionLimbs(p.companionLimbs, showFrames);
@@ -3055,8 +3202,13 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     syncScene();
 
     let rafId = 0;
-    const renderLoop = () => {
+    let prevFrameMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const renderLoop = (nowMs?: number) => {
       rafId = window.requestAnimationFrame(renderLoop);
+      const t = nowMs ?? (typeof performance !== "undefined" ? performance.now() : Date.now());
+      const dtSec = Math.min(0.05, Math.max(0.001, (t - prevFrameMs) / 1000));
+      prevFrameMs = t;
+      applyLiveKinematicPose(dtSec, false);
       controls.update();
       renderer.render(scene, camera);
     };
@@ -3114,12 +3266,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
   }, [
     props.chain,
     props.maxReachM,
-    props.activeJoints,
     props.companionLimbs,
-    props.basePose2D,
     props.ghostJoints,
     props.showGhost,
-    props.gripperApertureM,
     props.safeStopped,
     props.colliding,
     props.showDome,
@@ -3136,8 +3285,6 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.steps,
     props.selectedStepId,
     props.trailPoints,
-    props.targetPos,
-    props.targetRpy,
     props.targetReachable,
     props.selectedWorkpieceId,
     props.collisionPoint,

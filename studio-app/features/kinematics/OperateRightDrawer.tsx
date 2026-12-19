@@ -3,21 +3,25 @@ import {
   Activity,
   ArrowRight,
   ArrowUpRight,
+  Bookmark,
   Box,
   Check,
   Copy,
   Crosshair,
   Navigation,
+  Pencil,
   Play,
   Plus,
   Radio,
   RotateCcw,
+  Save,
   ShieldAlert,
   Sliders,
   Sparkles,
   Trash2,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import type { LiveMachineState, LiveWorldObject } from "@hiyelx/api-client";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
@@ -35,6 +39,7 @@ import { resolveHiyelxSimEngine } from "../configuration/simulationEngines.ts";
 import { WorkingEnvironmentPanel } from "../configuration/WorkingEnvironmentPanel.tsx";
 import type { HostConnectionHealth } from "../shell/hostHealth.ts";
 import type { SharedSimulationScene } from "../simulation/sceneTypes.ts";
+import type { SavedPoseSlotIndex, SavedPoseSlotRecord } from "./savedPoses.ts";
 
 export type OperateDrawerTab = "live" | "control" | "scene";
 
@@ -77,6 +82,8 @@ interface OperateRightDrawerProps {
   readonly steps: readonly MotionTaskStep[];
   readonly selectedStepId: string;
   readonly namedPoses: readonly NamedPosePreset[];
+  readonly savedPoseSlots: readonly SavedPoseSlotRecord[];
+  readonly activePoseSlot: SavedPoseSlotIndex | null;
   readonly activeRoutineId: string | null;
   readonly scene: SharedSimulationScene;
   readonly activeRobotLabel: string | null;
@@ -84,6 +91,9 @@ interface OperateRightDrawerProps {
   readonly onOpenConnect?: () => void;
   readonly onOpenBuilderEnvironment?: () => void;
   readonly onSendHome: () => void;
+  readonly onGoToSavedPose: (slot: SavedPoseSlotRecord) => void;
+  readonly onSaveCurrentPoseSlot: (slot: SavedPoseSlotIndex, name: string) => void;
+  readonly onResetSavedPoses: () => void;
   readonly onSafeStop: () => void;
   readonly onClearSafeStop?: () => void;
   readonly onJogJoint: (name: string, valueRad: number) => void;
@@ -133,6 +143,8 @@ export function OperateRightDrawer({
   steps,
   selectedStepId,
   namedPoses,
+  savedPoseSlots,
+  activePoseSlot,
   activeRoutineId,
   scene,
   activeRobotLabel,
@@ -140,6 +152,9 @@ export function OperateRightDrawer({
   onOpenConnect,
   onOpenBuilderEnvironment,
   onSendHome,
+  onGoToSavedPose,
+  onSaveCurrentPoseSlot,
+  onResetSavedPoses,
   onSafeStop,
   onClearSafeStop,
   onJogJoint,
@@ -160,6 +175,8 @@ export function OperateRightDrawer({
   const [teachMode, setTeachMode] = useState<"cartesian" | "joints">("cartesian");
   const [routinesOpen, setRoutinesOpen] = useState(false);
   const [copiedSdk, setCopiedSdk] = useState(false);
+  const [editingSlot, setEditingSlot] = useState<SavedPoseSlotIndex | null>(null);
+  const [editingSlotName, setEditingSlotName] = useState("");
   const [amrGoalX, setAmrGoalX] = useState(0.75);
   const [amrGoalY, setAmrGoalY] = useState(0.35);
   const [amrGoalYawDeg, setAmrGoalYawDeg] = useState(0);
@@ -167,6 +184,143 @@ export function OperateRightDrawer({
   const radToDeg = 180 / Math.PI;
   const simEngine = resolveHiyelxSimEngine(workspacePhysicsEngine);
   const routines = getRecommendedRoutinesForArchetype(archetype);
+
+  const renderSavedPosesCard = (compactHint?: boolean) => (
+    <div
+      aria-label="Saved robot pose slots"
+      className={studioCardClass(false, "space-y-2 p-3")}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
+          <Bookmark className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
+          Saved Poses (5 Slots)
+        </span>
+        <button
+          type="button"
+          onClick={onResetSavedPoses}
+          title="Restore 5 default robot pose slots"
+          className="font-mono text-[9.5px] text-slate-400 hover:text-[#111317]"
+        >
+          Reset
+        </button>
+      </div>
+      <div className="grid grid-cols-1 gap-1">
+        {savedPoseSlots.map((slot) => {
+          const isEditing = editingSlot === slot.slot;
+          const isActive = activePoseSlot === slot.slot;
+          if (isEditing) {
+            return (
+              <div
+                key={slot.slot}
+                className="space-y-1.5 rounded-lg border border-[#2563eb] bg-blue-50/40 p-2"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-[#111317] font-mono text-[9px] font-bold text-white">
+                    {slot.slot}
+                  </span>
+                  <input
+                    type="text"
+                    aria-label={`Pose slot ${slot.slot} name`}
+                    value={editingSlotName}
+                    maxLength={32}
+                    onChange={(e) => setEditingSlotName(e.target.value)}
+                    className="min-w-0 flex-1 rounded border border-[#d6dae0] bg-white px-2 py-0.5 text-[11px] font-medium text-[#111317] outline-none focus:border-[#2563eb]"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Cancel editing slot ${slot.slot}`}
+                    onClick={() => setEditingSlot(null)}
+                    className="rounded p-0.5 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-mono text-[9px] text-slate-500">
+                    Captures current live pose → syncs with Python SDK
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Save current pose to slot ${slot.slot}`}
+                    onClick={() => {
+                      const nextName = editingSlotName.trim() || slot.name;
+                      onSaveCurrentPoseSlot(slot.slot, nextName);
+                      setEditingSlot(null);
+                    }}
+                    className={studioButtonClass("primary", "xs", "font-semibold")}
+                  >
+                    <Save className="h-3 w-3" aria-hidden="true" />
+                    Save Current
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          const previewText = slot.basePose2D
+            ? `(${slot.basePose2D.x.toFixed(2)}, ${slot.basePose2D.y.toFixed(2)})m`
+            : Object.values(slot.jointsDeg)
+                .slice(0, 4)
+                .map((d) => `${Math.round(d)}°`)
+                .join(" ");
+
+          return (
+            <div
+              key={slot.slot}
+              className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1 transition-colors ${
+                isActive
+                  ? "border-[#2563eb] bg-blue-50/50"
+                  : "border-[#eceef1] bg-[#fafafa] hover:border-[#cfd5dd]"
+              }`}
+            >
+              <button
+                type="button"
+                aria-label={`Move to saved pose ${slot.slot}: ${slot.name}`}
+                onClick={() => onGoToSavedPose(slot)}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                <span
+                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded font-mono text-[9px] font-bold ${
+                    isActive ? "bg-[#2563eb] text-white" : "bg-[#e9ecef] text-slate-700"
+                  }`}
+                >
+                  {slot.slot}
+                </span>
+                <span className="truncate text-[11px] font-semibold text-[#111317]">
+                  {slot.name}
+                </span>
+                {slot.updatedBy === "python_sdk" && (
+                  <span className="rounded bg-emerald-100 px-1 font-mono text-[8.5px] font-semibold text-emerald-700">
+                    SDK
+                  </span>
+                )}
+                <span className="ml-auto truncate font-mono text-[9.5px] text-slate-400">
+                  {previewText}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Edit pose slot ${slot.slot}`}
+                title="Rename or capture current pose into this slot"
+                onClick={() => {
+                  setEditingSlot(slot.slot);
+                  setEditingSlotName(slot.name);
+                }}
+                className="rounded p-1 text-slate-400 hover:bg-white hover:text-[#111317]"
+              >
+                <Pencil className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      {!compactHint && (
+        <p className="font-mono text-[9.5px] text-slate-400">
+          Python: <code className="text-slate-600">await cell.go_to_pose(&quot;{savedPoseSlots[1]?.name ?? "Home"}&quot;)</code>
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <aside
@@ -327,6 +481,9 @@ export function OperateRightDrawer({
               </button>
             </div>
 
+            {/* 5 Editable & Clickable Saved Pose Slots (2-way synced with Python SDK) */}
+            {renderSavedPosesCard(false)}
+
             {/* Live Joint / Base Telemetry Table */}
             <div className={studioCardClass(false, "overflow-hidden")}>
               <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
@@ -430,6 +587,9 @@ export function OperateRightDrawer({
             ================================================================= */}
         {activeTab === "control" && (
           <>
+            {/* 5 Editable Pose Slots (capture right while jogging!) */}
+            {renderSavedPosesCard(true)}
+
             {/* Quick Poses + 1-Click Smart Routines */}
             <div className={studioCardClass(false, "space-y-2.5 p-3")}>
               <div className="flex items-center justify-between gap-2">

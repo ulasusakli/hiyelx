@@ -852,6 +852,16 @@ export const liveBasePose2DSchema = z
   })
   .strict();
 
+export const liveNamedPoseSlotSchema = z
+  .object({
+    slot: z.number().int().min(1).max(5),
+    name: z.string().min(1),
+    joints_deg: z.record(z.string(), z.number().finite()),
+    base_pose_2d: liveBasePose2DSchema.optional(),
+    updated_by: z.string().min(1).optional(),
+  })
+  .strict();
+
 export const liveMachineStateSchema = z
   .object({
     schema_version: z.literal("1"),
@@ -870,6 +880,7 @@ export const liveMachineStateSchema = z
     target_frames: z.array(z.string().min(1)).optional(),
     world_objects: z.array(liveWorldObjectSchema).optional(),
     base_pose_2d: liveBasePose2DSchema.optional(),
+    named_poses: z.array(liveNamedPoseSlotSchema).optional(),
     sensor_reading: z.record(z.string(), z.unknown()).optional(),
     planned_trajectory: z.record(z.string(), z.unknown()).optional(),
     updated_at_utc: z.string().min(1),
@@ -879,6 +890,7 @@ export const liveMachineStateSchema = z
 export type LiveMachineResource = z.infer<typeof liveMachineResourceSchema>;
 export type LiveWorldObject = z.infer<typeof liveWorldObjectSchema>;
 export type LiveBasePose2D = z.infer<typeof liveBasePose2DSchema>;
+export type LiveNamedPoseSlot = z.infer<typeof liveNamedPoseSlotSchema>;
 export type LiveMachineState = z.infer<typeof liveMachineStateSchema>;
 
 export type LiveMachineCommandPayload =
@@ -937,6 +949,33 @@ export type LiveMachineCommandPayload =
     }
   | {
       readonly action: "clear_world_objects";
+    }
+  | {
+      readonly action: "set_base_pose";
+      readonly component?: string;
+      readonly mode?: "absolute" | "straight" | "spin" | "velocity" | "stop";
+      readonly x?: number;
+      readonly y?: number;
+      readonly theta?: number;
+      readonly label?: string;
+    }
+  | {
+      readonly action: "set_named_pose";
+      readonly slot: number;
+      readonly name: string;
+      readonly joints_deg?: readonly number[] | Readonly<Record<string, number>>;
+      readonly base_pose_2d?: { readonly x: number; readonly y: number; readonly theta: number };
+      readonly source?: "studio" | "python_sdk";
+    }
+  | {
+      readonly action: "sync_named_poses";
+      readonly poses: readonly {
+        readonly slot: number;
+        readonly name: string;
+        readonly joints_deg: Readonly<Record<string, number>>;
+        readonly base_pose_2d?: { readonly x: number; readonly y: number; readonly theta: number };
+        readonly source?: "studio" | "python_sdk";
+      }[];
     }
   | {
       readonly action: "safe_stop";

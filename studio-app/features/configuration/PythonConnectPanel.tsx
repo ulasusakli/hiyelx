@@ -37,12 +37,18 @@ import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
+import {
+  evaluateDynamicWorld,
+  getSceneZones,
+  type SharedSimulationScene,
+} from "../simulation/sceneTypes.ts";
 import { formatSimulationHost, resolveHiyelxSimEngine } from "./simulationEngines.ts";
 import { resolveFlagshipRobotLabel } from "./WorkingEnvironmentPanel.tsx";
 
 interface PythonConnectPanelProps {
   readonly machine: MachineFleetRecord;
   readonly robotConfig: RobotConfig | null;
+  readonly environmentScene?: SharedSimulationScene | null;
   readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly connectedOrigin: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
@@ -164,6 +170,7 @@ function downloadTextFile(filename: string, content: string, mime = "text/plain;
 export function PythonConnectPanel({
   machine,
   robotConfig,
+  environmentScene = null,
   workspacePhysicsEngine = "kinematic",
   connectedOrigin,
   hostHealth = null,
@@ -294,7 +301,204 @@ export function PythonConnectPanel({
     [activeApiKey, connectedOrigin, isOnline],
   );
 
-  // 3 focused, robot-adapted starter templates
+  // Calibrate starter templates dynamically from BOTH the selected robot and the active Working Environment
+  const envCalibration = useMemo(() => {
+    const round3 = (n: number) => Number(n.toFixed(3));
+    const clampArmXY = (x: number, y: number, maxR: number): readonly [number, number] => {
+      const r = Math.hypot(x, y);
+      if (r <= maxR || r < 1e-6) return [round3(x), round3(y)];
+      const s = (maxR * 0.82) / r;
+      return [round3(x * s), round3(y * s)];
+    };
+    const safeColor = (hex: string | undefined, fallback: string) =>
+      hex && /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : fallback;
+    const toStepSlug = (raw: string, fallback: string) => {
+      const slug = raw
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      return slug || fallback;
+    };
+
+    const maxReachXY = robotLabel === "Kouros S5" ? 0.36 : isBimanual ? 0.42 : 0.48;
+    const evaluated = environmentScene ? evaluateDynamicWorld(0, environmentScene) : null;
+    const zones = environmentScene ? getSceneZones(environmentScene) : [];
+
+    // Primary workpiece from the active Working Environment (fallback to archetype defaults)
+    const primaryWp = evaluated?.workpieces[0] ?? null;
+    const wpId = primaryWp?.spec.id ?? (isMobileManipulator ? "billet-blue" : "blue-cube");
+    const wpName = primaryWp?.spec.name ?? (isMobileManipulator ? "Blue Billet" : "Blue Cube");
+    const wpShape: "box" | "sphere" | "cylinder" =
+      primaryWp?.spec.shape === "cylinder"
+        ? "cylinder"
+        : primaryWp?.spec.shape === "sphere"
+          ? "sphere"
+          : "box";
+    const wpSize: readonly [number, number, number] = primaryWp?.spec.sizeXyz
+      ? [
+          round3(primaryWp.spec.sizeXyz[0]),
+          round3(primaryWp.spec.sizeXyz[1]),
+          round3(primaryWp.spec.sizeXyz[2]),
+        ]
+      : primaryWp
+        ? [round3(primaryWp.spec.sizeM), round3(primaryWp.spec.sizeM), round3(primaryWp.spec.sizeM)]
+        : isMobileManipulator
+          ? [0.052, 0.052, 0.052]
+          : [0.044, 0.044, 0.044];
+    const wpColor = safeColor(primaryWp?.spec.color, "#2563eb");
+
+    // Pick a clean, idiomatic Python constant name for the active workpiece
+    const wpVarName = (() => {
+      if (isMobileManipulator) return "BILLET";
+      if (!primaryWp || primaryWp.spec.shape === "cube") return "CUBE";
+      if (wpId.includes("carton")) return "CARTON";
+      if (wpId.includes("pcb")) return "BOARD";
+      if (wpShape === "cylinder") return "CYLINDER";
+      if (wpShape === "sphere") return "TARGET";
+      return "PART";
+    })();
+    const wpStepNoun = wpVarName.toLowerCase();
+
+    const defaultPick: readonly [number, number, number] =
+      robotLabel === "Kouros S5"
+        ? [0.22, 0.1, 0.05]
+        : isBimanual
+          ? [0.26, 0.18, 0.262]
+          : [0.26, -0.14, 0.142];
+    const defaultPlace: readonly [number, number, number] =
+      robotLabel === "Kouros S5"
+        ? [-0.18, 0.12, 0.05]
+        : isBimanual
+          ? [0.24, 0.28, 0.262]
+          : [-0.24, 0.14, 0.05];
+
+    let pickPos: readonly [number, number, number] = defaultPick;
+    if (primaryWp) {
+      const [px, py] = clampArmXY(primaryWp.worldPos[0], primaryWp.worldPos[1], maxReachXY);
+      const pz = round3(Math.max(0.05, Math.min(0.45, primaryWp.worldPos[2])));
+      pickPos = [px, py, pz];
+    }
+
+    const placeZone =
+      zones.find((z) => z.kind === "place") ??
+      zones.find((z) => z.kind === "inspect") ??
+      null;
+    const placeZoneName = placeZone?.name ?? "Green Place Zone";
+    const placeZoneColor = safeColor(placeZone?.color, "#10b981");
+
+    let placePos: readonly [number, number, number] = defaultPlace;
+    if (placeZone) {
+      const [dx, dy] = clampArmXY(placeZone.position[0], placeZone.position[1], maxReachXY);
+      const restingZ =
+        placeZone.position[2] + (placeZone.sizeXyz[2] ?? 0.014) * 0.5 + wpSize[2] * 0.5;
+      const dz = round3(Math.max(0.05, Math.min(0.45, restingZ)));
+      placePos = [dx, dy, dz];
+    } else if (environmentScene?.dropZone) {
+      const [dx, dy] = clampArmXY(
+        environmentScene.dropZone[0],
+        environmentScene.dropZone[1],
+        maxReachXY,
+      );
+      const dz = round3(Math.max(0.05, Math.min(0.45, environmentScene.dropZone[2] + wpSize[2] * 0.5)));
+      placePos = [dx, dy, dz];
+    }
+    if (Math.hypot(placePos[0] - pickPos[0], placePos[1] - pickPos[1]) < 0.08) {
+      placePos = [round3(-pickPos[0] || -0.22), round3(-pickPos[1] || 0.14), placePos[2]];
+    }
+
+    const approachDz = round3(isBimanual ? 0.12 : 0.14);
+
+    // AMR waypoints derived directly from active Working Environment zones
+    const amrZones = zones.filter((z) => z.kind === "waypoint" || z.kind === "place" || z.kind === "inspect");
+    const amrRoute: Array<{
+      readonly step: string;
+      readonly name: string;
+      readonly x: number;
+      readonly y: number;
+      readonly headingDeg: number;
+    }> =
+      amrZones.length > 0
+        ? amrZones.slice(0, 4).map((z, idx, arr) => {
+            const next = arr[(idx + 1) % arr.length];
+            const headingDeg = next
+              ? Math.round((Math.atan2(next.position[1] - z.position[1], next.position[0] - z.position[0]) * 180) / Math.PI)
+              : 0;
+            return {
+              step: toStepSlug(z.name, `station-${idx + 1}`),
+              name: z.name,
+              x: round3(z.position[0]),
+              y: round3(z.position[1]),
+              headingDeg,
+            };
+          })
+        : [
+            { step: "station-a", name: "Station A", x: 0.85, y: 0.5, headingDeg: 0 },
+            { step: "station-b", name: "Station B", x: 0.8, y: -0.55, headingDeg: -90 },
+          ];
+    if (!amrRoute.some((w) => Math.hypot(w.x, w.y) < 0.18)) {
+      amrRoute.push({ step: "home-dock", name: "Home Dock", x: 0.0, y: 0.0, headingDeg: 0 });
+    }
+
+    // Mobile Manipulator docks derived from active Working Environment pick/place stations
+    const pickZone = zones.find((z) => z.kind === "pick") ?? null;
+    const rawMobPick = primaryWp
+      ? primaryWp.worldPos
+      : pickZone
+        ? ([pickZone.position[0], pickZone.position[1], Math.max(0.36, pickZone.position[2] + 0.04)] as const)
+        : ([0.82, 0.45, 0.42] as const);
+    const rawMobPlace = placeZone
+      ? ([placeZone.position[0], placeZone.position[1], Math.max(0.36, placeZone.position[2] + 0.04)] as const)
+      : ([0.85, -0.45, 0.42] as const);
+    const infeedDock = {
+      x: round3(Math.max(-1.2, Math.min(1.2, rawMobPick[0] - 0.34))),
+      y: round3(Math.max(-1.2, Math.min(1.2, rawMobPick[1]))),
+      headingDeg: 0,
+    };
+    const placeDock = {
+      x: round3(Math.max(-1.2, Math.min(1.2, rawMobPlace[0] - 0.34))),
+      y: round3(Math.max(-1.2, Math.min(1.2, rawMobPlace[1]))),
+      headingDeg: 0,
+    };
+    const mobPickWorld: readonly [number, number, number] = [
+      round3(rawMobPick[0]),
+      round3(rawMobPick[1]),
+      round3(Math.max(0.16, rawMobPick[2])),
+    ];
+    const mobPlaceWorld: readonly [number, number, number] = [
+      round3(rawMobPlace[0]),
+      round3(rawMobPlace[1]),
+      round3(Math.max(0.16, rawMobPlace[2])),
+    ];
+
+    const summary = isPureAmr
+      ? `${amrRoute.length} Waypoints (${amrRoute.slice(0, 3).map((w) => w.name).join(" → ")})`
+      : isMobileManipulator
+        ? `${wpName} (${wpId}) · ${pickZone?.name ?? "Infeed"} → ${placeZoneName}`
+        : `${wpName} (${wpId}) → ${placeZoneName}`;
+
+    return {
+      wpId,
+      wpName,
+      wpShape,
+      wpSize,
+      wpColor,
+      wpVarName,
+      wpStepNoun,
+      pickPos,
+      placePos,
+      placeZoneName,
+      placeZoneColor,
+      approachDz,
+      amrRoute,
+      infeedDock,
+      placeDock,
+      mobPickWorld,
+      mobPlaceWorld,
+      summary,
+    };
+  }, [environmentScene, isBimanual, isMobileManipulator, isPureAmr, robotLabel]);
+
+  // 3 focused, robot- and Working-Environment-adapted starter templates
   const templates = useMemo<readonly StarterTemplateSpec[]>(() => {
     const armId = explicitArmComp?.id ?? "arm-1";
     const gripperId = gripperComp?.id ?? "gripper-1";
@@ -306,15 +510,12 @@ export function PythonConnectPanel({
         : explicitArmComp.id
       : "tool0";
 
-    const pickX = robotLabel === "Kouros S5" ? 0.22 : isBimanual ? 0.26 : 0.28;
-    const pickY = isBimanual ? 0.18 : -0.1;
-    const pickZ = isBimanual ? 0.28 : 0.16;
-    const placeX = robotLabel === "Kouros S5" ? -0.18 : isBimanual ? 0.26 : -0.24;
-    const placeY = isBimanual ? -0.18 : 0.14;
-    const placeZ = isBimanual ? 0.28 : 0.12;
-    const approachDz = 0.16;
+    const [pickX, pickY, pickZ] = envCalibration.pickPos;
+    const [placeX, placeY, placeZ] = envCalibration.placePos;
+    const [sizeX, sizeY, sizeZ] = envCalibration.wpSize;
+    const approachDz = envCalibration.approachDz;
 
-    const helloCode = `"""HIYELX Standard Handshake & Inspection for ${machine.name}."""
+    const helloCode = `"""HIYELX Standard Handshake, Saved Poses & Inspection for ${machine.name}."""
 
 from hiyelx import HiyelxProgram, MotionSpeed, RobotCell
 
@@ -333,28 +534,41 @@ class HelloRobotProgram(HiyelxProgram):
             print("Resources:", [r.id for r in state.resources])
             print("Target frame:", cell.target_frame)
 
+        async with cell.step("saved-poses"):
+            slots = await cell.poses.list()
+            for slot in slots:
+                print(f"  Slot {slot.slot}: {slot.name} -> {slot.joints_deg}")
+            await cell.go_to_pose(2, speed=MotionSpeed.PRECISION)
+            await cell.go_to_pose(1, speed=MotionSpeed.PRECISION)
+
 
 if __name__ == "__main__":
     HelloRobotProgram.execute()`;
 
     let primaryTemplate: StarterTemplateSpec;
     if (isPureAmr) {
+      const routeRows = envCalibration.amrRoute
+        .map(
+          (wp) =>
+            `    ("${wp.step}", Pose2D(x=${wp.x}, y=${wp.y}, heading_deg=${wp.headingDeg}.0)),`,
+        )
+        .join("\n");
+      const firstTwo = envCalibration.amrRoute.slice(0, 2);
       primaryTemplate = {
         id: "primary_motion",
         label: "Navigation Patrol",
         filename: "navigate_patrol.py",
-        goal: "Smoothly glide across a 3-station autonomous loop using Pose2D & MotionSpeed.",
+        goal: `Smoothly patrol ${envCalibration.summary} using Pose2D & MotionSpeed.`,
         runCommand: "uv run python navigate_patrol.py",
         expectedOutput:
-          "▶ station-a → ✓ station-a (2.85s)\n▶ station-b → ✓ station-b (3.10s)\nProgram completed cleanly.",
-        code: `"""Smooth 2D autonomous patrol for ${machine.name} (HIYELX Coding Standard)."""
+          firstTwo.map((w) => `▶ ${w.step} → ✓ ${w.step} (2.60s)`).join("\n") +
+          "\nProgram completed cleanly.",
+        code: `"""Smooth 2D autonomous patrol for ${machine.name} · ${envCalibration.summary}."""
 
 from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, RobotCell
 
 ROUTE: tuple[tuple[str, Pose2D], ...] = (
-    ("station-a", Pose2D(x=0.85, y=0.50, heading_deg=0.0)),
-    ("station-b", Pose2D(x=0.80, y=-0.55, heading_deg=-90.0)),
-    ("home-dock", Pose2D(x=0.0, y=0.0, heading_deg=0.0)),
+${routeRows}
 )
 
 
@@ -377,22 +591,32 @@ if __name__ == "__main__":
     NavigationPatrolProgram.execute()`,
       };
     } else if (isMobileManipulator) {
+      const [mpX, mpY, mpZ] = envCalibration.mobPickWorld;
+      const [mdX, mdY, mdZ] = envCalibration.mobPlaceWorld;
+      const shapeArg = envCalibration.wpShape !== "box" ? `, shape="${envCalibration.wpShape}"` : "";
       primaryTemplate = {
         id: "primary_motion",
         label: "Mobile Tending",
         filename: "mobile_tending.py",
-        goal: "Smoothly drive to Infeed, grasp a billet at precision speed, tend the CNC dock, and return home.",
+        goal: `Drive to ${envCalibration.wpName} (${envCalibration.wpId}), grasp smoothly, and tend ${envCalibration.placeZoneName}.`,
         runCommand: "uv run python mobile_tending.py",
         expectedOutput:
-          "▶ drive-to-infeed → ▶ grasp-billet → ▶ drive-to-cnc → ▶ load-billet\nProgram completed cleanly.",
-        code: `"""Smooth mobile tending cycle for ${machine.name} (HIYELX Coding Standard)."""
+          "▶ drive-to-infeed → ▶ grasp-billet → ▶ drive-to-drop → ▶ release-billet\nProgram completed cleanly.",
+        code: `"""Smooth mobile tending for ${machine.name} · ${envCalibration.summary}."""
 
 from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, Pose3D, RobotCell, Workpiece
 
-INFEED_DOCK = Pose2D(x=0.45, y=0.35, heading_deg=0.0)
-CNC_DOCK = Pose2D(x=0.45, y=-0.35, heading_deg=0.0)
-REACH_POSE = Pose3D(x=0.28, y=0.0, z=0.36)
-BILLET = Workpiece(id="billet", size_m=(0.05, 0.05, 0.045), color="#2563eb")
+INFEED_DOCK = Pose2D(x=${envCalibration.infeedDock.x}, y=${envCalibration.infeedDock.y}, heading_deg=${envCalibration.infeedDock.headingDeg}.0)
+DROP_DOCK = Pose2D(x=${envCalibration.placeDock.x}, y=${envCalibration.placeDock.y}, heading_deg=${envCalibration.placeDock.headingDeg}.0)
+REACH_POSE = Pose3D(x=0.28, y=0.0, z=0.34)
+PICK_WORLD = Pose3D(x=${mpX}, y=${mpY}, z=${mpZ})
+PLACE_WORLD = Pose3D(x=${mdX}, y=${mdY}, z=${mdZ})
+BILLET = Workpiece(
+    id="${envCalibration.wpId}",
+    size_m=(${sizeX}, ${sizeY}, ${sizeZ}),
+    color="${envCalibration.wpColor}"${shapeArg},
+    label="${envCalibration.wpName}",
+)
 
 
 class MobileTendingProgram(HiyelxProgram):
@@ -404,7 +628,7 @@ class MobileTendingProgram(HiyelxProgram):
     target_frame = "${targetFrameId}"
 
     async def setup(self, cell: RobotCell) -> None:
-        await cell.spawn(BILLET, at=Pose3D(x=0.70, y=0.35, z=0.36))
+        await cell.spawn(BILLET, at=PICK_WORLD)
         await cell.open_gripper()
 
     async def run(self, cell: RobotCell) -> None:
@@ -416,15 +640,16 @@ class MobileTendingProgram(HiyelxProgram):
             await cell.move_to(REACH_POSE, speed=MotionSpeed.PRECISION)
             await cell.grasp(BILLET)
             await cell.dwell(0.25)
-            await cell.home(speed=MotionSpeed.NOMINAL)
+            await cell.go_to_pose("Home", speed=MotionSpeed.NOMINAL)
 
-        async with cell.step("drive-to-cnc"):
-            await cell.drive_to(CNC_DOCK, speed=MotionSpeed.NOMINAL)
+        async with cell.step("drive-to-drop"):
+            await cell.drive_to(DROP_DOCK, speed=MotionSpeed.NOMINAL)
 
-        async with cell.step("load-billet"):
+        async with cell.step("release-billet"):
             await cell.move_to(REACH_POSE, speed=MotionSpeed.PRECISION)
-            await cell.release(BILLET, at=Pose3D(x=0.70, y=-0.35, z=0.36), color="#10b981")
+            await cell.release(BILLET, at=PLACE_WORLD, color="${envCalibration.placeZoneColor}")
             await cell.dwell(0.25)
+            await cell.move_to(REACH_POSE.above(0.10), speed=MotionSpeed.NOMINAL)
 
     async def teardown(self, cell: RobotCell) -> None:
         await cell.home(speed=MotionSpeed.NOMINAL)
@@ -434,21 +659,30 @@ if __name__ == "__main__":
     MobileTendingProgram.execute()`,
       };
     } else {
+      const varName = envCalibration.wpVarName;
+      const noun = envCalibration.wpStepNoun;
+      const shapeArg = envCalibration.wpShape !== "box" ? `, shape="${envCalibration.wpShape}"` : "";
       primaryTemplate = {
         id: "primary_motion",
         label: "Basic Pick & Place",
         filename: "pick_and_place.py",
-        goal: "Smooth, real-time S-curve pick & place using HiyelxProgram, Pose3D, MotionSpeed & automatic safe_stop().",
+        goal: `Calibrated to ${envCalibration.summary} — collision-free S-curve pick & place with automatic safe_stop().`,
         runCommand: "uv run python pick_and_place.py",
         expectedOutput:
-          "▶ approach-pick → ▶ grasp-cube → ▶ transfer → ▶ release-cube\nProgram completed cleanly.",
-        code: `"""Smooth Pick & Place for ${machine.name} (HIYELX Coding Standard)."""
+          `▶ approach-pick → ▶ grasp-${noun} → ▶ transfer → ▶ release-${noun}\nProgram completed cleanly.`,
+        code: `"""Smooth Pick & Place for ${machine.name} · ${envCalibration.summary}."""
 
 from hiyelx import HiyelxProgram, MotionSpeed, Pose3D, RobotCell, Workpiece
 
-PICK = Pose3D(x=${pickX}, y=${pickY}, z=${pickZ})          # meters (X, Y, Z)
+# Calibrated to active Working Environment (${envCalibration.summary})
+PICK = Pose3D(x=${pickX}, y=${pickY}, z=${pickZ})
 PLACE = Pose3D(x=${placeX}, y=${placeY}, z=${placeZ})
-CUBE = Workpiece(id="blue-cube", size_m=(0.048, 0.048, 0.048), color="#2563eb")
+${varName} = Workpiece(
+    id="${envCalibration.wpId}",
+    size_m=(${sizeX}, ${sizeY}, ${sizeZ}),
+    color="${envCalibration.wpColor}"${shapeArg},
+    label="${envCalibration.wpName}",
+)
 
 
 class PickAndPlaceProgram(HiyelxProgram):
@@ -459,25 +693,25 @@ class PickAndPlaceProgram(HiyelxProgram):
     target_frame = "${targetFrameId}"
 
     async def setup(self, cell: RobotCell) -> None:
-        await cell.spawn(CUBE, at=PICK)
+        await cell.spawn(${varName}, at=PICK)
         await cell.open_gripper()
 
     async def run(self, cell: RobotCell) -> None:
         async with cell.step("approach-pick"):
             await cell.move_to(PICK.above(${approachDz}), speed=MotionSpeed.CRUISE)
 
-        async with cell.step("grasp-cube"):
+        async with cell.step("grasp-${noun}"):
             await cell.move_to(PICK, speed=MotionSpeed.PRECISION)
-            await cell.grasp(CUBE)
+            await cell.grasp(${varName})
             await cell.dwell(0.25)
 
         async with cell.step("transfer"):
             await cell.move_to(PICK.above(${approachDz}), speed=MotionSpeed.NOMINAL)
             await cell.move_to(PLACE.above(${approachDz}), speed=MotionSpeed.CRUISE)
 
-        async with cell.step("release-cube"):
+        async with cell.step("release-${noun}"):
             await cell.move_to(PLACE, speed=MotionSpeed.PRECISION)
-            await cell.release(CUBE, at=PLACE, color="#10b981")
+            await cell.release(${varName}, at=PLACE, color="${envCalibration.placeZoneColor}")
             await cell.dwell(0.25)
             await cell.move_to(PLACE.above(${approachDz}), speed=MotionSpeed.NOMINAL)
 
@@ -491,7 +725,7 @@ if __name__ == "__main__":
     }
 
     const quickLines = [
-      `"""Smooth single-command CLI for ${machine.name}."""`,
+      `"""Smooth single-command CLI for ${machine.name} (${envCalibration.summary})."""`,
       "import asyncio",
       "import sys",
       "from hiyelx import Machine",
@@ -501,9 +735,16 @@ if __name__ == "__main__":
       '    async with await Machine.connect(api_key_file="api-key.json") as machine:',
       '        if cmd == "resources":',
       "            print(await machine.resources())",
+      '        elif cmd == "poses":',
+      "            for slot in await machine.poses.list():",
+      '                print(f"Slot {slot.slot}: {slot.name} -> {slot.joints_deg}")',
     ];
     if (hasArm) {
       quickLines.push(
+        '        elif cmd == "pose":',
+        '            target = sys.argv[2] if len(sys.argv) > 2 else "Home"',
+        "            slot = await machine.poses.get(int(target) if target.isdigit() else target)",
+        `            await machine.arm("${armId}").move_joints(dict(slot.joints_deg), smooth=True, speed=0.45, label=f"pose:{slot.name}")`,
         '        elif cmd == "wave":',
         `            await machine.arm("${armId}").move_joints([0, -45, -30, 0, 60, 0], smooth=True, speed=0.45, label="wave")`,
         '        elif cmd == "zero":',
@@ -519,14 +760,15 @@ if __name__ == "__main__":
       );
     }
     if (hasMobileBase) {
+      const firstWp = envCalibration.amrRoute[0];
       quickLines.push(
         '        elif cmd == "drive":',
-        '            await machine.base("mobile-base").move_to(0.45, 0.0, 0.0, smooth=True, label="forward")',
+        `            await machine.base("mobile-base").move_to(${firstWp?.x ?? 0.45}, ${firstWp?.y ?? 0.0}, 0.0, smooth=True, label="${firstWp?.step ?? "forward"}")`,
       );
     }
     quickLines.push(
       '        elif cmd == "box":',
-      '            await machine.world.set_box("test-cube", 0.30, 0.06, 0.04)',
+      `            await machine.world.set_box("${envCalibration.wpId}", ${pickX}, ${pickY}, ${pickZ}, size=(${sizeX}, ${sizeY}, ${sizeZ}), color="${envCalibration.wpColor}")`,
       "",
       'if __name__ == "__main__":',
       "    asyncio.run(main())",
@@ -537,9 +779,9 @@ if __name__ == "__main__":
         id: "hello_robot",
         label: "Hello Robot",
         filename: "hello_robot.py",
-        goal: "Confirm your connection, print declared resources, and inspect target frames.",
+        goal: "Inspect resources, list the 5 Saved Pose Slots, and glide smoothly between Home & Zero.",
         runCommand: "uv run python hello_robot.py",
-        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]`,
+        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]\n  Slot 1: Zero · Slot 2: Home · … (5 slots)`,
         code: helloCode,
       },
       primaryTemplate,
@@ -547,24 +789,23 @@ if __name__ == "__main__":
         id: "quickstart",
         label: "Quickstart CLI",
         filename: scriptFilename,
-        goal: "Trigger smooth single commands (resources, wave, zero, grip, box) from your terminal.",
-        runCommand: `uv run python ${scriptFilename} ${hasArm ? "wave" : hasMobileBase ? "drive" : "resources"}`,
+        goal: "Trigger smooth single commands (resources, poses, pose Home, wave, zero, grip, box) from your terminal.",
+        runCommand: `uv run python ${scriptFilename} ${hasArm ? "pose Home" : hasMobileBase ? "drive" : "resources"}`,
         expectedOutput: "Command acknowledged · watch Operate (3D) glide smoothly in real time.",
         code: quickLines.join("\n"),
       },
     ];
   }, [
     components,
+    envCalibration,
     explicitArmComp,
     gripperComp,
     hasArm,
     hasMobileBase,
-    isBimanual,
     isMobileManipulator,
     isPureAmr,
     machine.name,
     machine.slug,
-    robotLabel,
     scriptFilename,
   ]);
 
@@ -1421,7 +1662,15 @@ if __name__ == "__main__":
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-4 py-2 text-[11px] text-slate-600">
-          <span>{activeTemplate.goal}</span>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span
+              aria-label="Working environment calibration summary"
+              className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700"
+            >
+              Scene Synced · {envCalibration.summary}
+            </span>
+            <span>{activeTemplate.goal}</span>
+          </div>
           <button
             type="button"
             onClick={() => copyText("run-cmd", activeTemplate.runCommand, activeTemplate.runCommand)}

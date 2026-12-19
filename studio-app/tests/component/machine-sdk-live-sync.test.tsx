@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import type { LiveMachineState } from "@hiyelx/api-client";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LiveMachineCommandPayload, LiveMachineState, StudioApiClient } from "@hiyelx/api-client";
 import { validateRobotConfigYaml } from "@hiyelx/config-engine";
 import { KinematicsLabView } from "../../features/kinematics/KinematicsLabView.tsx";
 import { SimulationStageView } from "../../features/simulation/SimulationStageView.tsx";
@@ -202,5 +202,96 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     const stream = screen.getByLabelText("Live IDE command stream");
     expect(stream).toHaveTextContent("1 event");
     expect(stream).toHaveTextContent("grasp-cube");
+  });
+
+  it("renders 5 editable Saved Pose Slots in Operate, syncs edits to StudioHost, and merges Python SDK pose updates", () => {
+    window.localStorage.clear();
+    const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const sentCommands: LiveMachineCommandPayload[] = [];
+    const mockClient = {
+      sendMachineCommand: vi.fn(async (payload: LiveMachineCommandPayload) => {
+        sentCommands.push(payload);
+        return { ok: true, state: makeLiveState(10, payload.action) };
+      }),
+    } as unknown as StudioApiClient;
+
+    const { rerender } = render(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        apiClient={mockClient}
+        connectedOrigin="http://127.0.0.1:8765"
+        liveExternalState={null}
+      />,
+    );
+
+    const card = screen.getByLabelText("Saved robot pose slots");
+    expect(card).toHaveTextContent("Zero");
+    expect(card).toHaveTextContent("Home");
+    expect(card).toHaveTextContent("Pick Ready");
+    expect(card).toHaveTextContent("Place Ready");
+    expect(card).toHaveTextContent("Stow");
+
+    // 1. Clicking Slot 2 ("Home") dispatches a smooth move_joints command to StudioHost
+    fireEvent.click(within(card).getByRole("button", { name: "Move to saved pose 2: Home" }));
+    expect(
+      sentCommands.some((cmd) => cmd.action === "move_joints" && cmd.label === "pose:Home"),
+    ).toBe(true);
+
+    // 2. Editing Slot 3 ("Pick Ready" -> "Conveyor Pick") captures current pose & syncs set_named_pose
+    fireEvent.click(within(card).getByRole("button", { name: "Edit pose slot 3" }));
+    const nameInput = within(card).getByLabelText("Pose slot 3 name");
+    fireEvent.change(nameInput, { target: { value: "Conveyor Pick" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Save current pose to slot 3" }));
+
+    expect(card).toHaveTextContent("Conveyor Pick");
+    expect(
+      sentCommands.some(
+        (cmd) => cmd.action === "set_named_pose" && cmd.slot === 3 && cmd.name === "Conveyor Pick",
+      ),
+    ).toBe(true);
+
+    // 3. Incoming Python SDK named_poses update merges cleanly and displays the SDK badge
+    const withSdkPoses: LiveMachineState = {
+      ...makeLiveState(3, "pose.save:4:Python Drop"),
+      named_poses: [
+        {
+          slot: 4,
+          name: "Python Drop",
+          joints_deg: {
+            shoulder_pan: -30,
+            shoulder_lift: -35,
+            elbow_flex: 55,
+            wrist_roll: 0,
+            wrist_pitch: 60,
+            wrist_yaw: 0,
+          },
+          updated_by: "python_sdk",
+        },
+      ],
+    };
+    rerender(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        apiClient={mockClient}
+        connectedOrigin="http://127.0.0.1:8765"
+        liveExternalState={withSdkPoses}
+      />,
+    );
+    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("Python Drop");
+    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("SDK");
+
+    // 4. Reset restores the 5 default slot names
+    fireEvent.click(within(screen.getByLabelText("Saved robot pose slots")).getByRole("button", { name: "Reset" }));
+    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("Pick Ready");
+    expect(screen.getByLabelText("Saved robot pose slots")).toHaveTextContent("Place Ready");
   });
 });

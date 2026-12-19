@@ -507,7 +507,7 @@ class StudioHost:
                 )
             if not self._valid_capability(request.headers):
                 return _error_response("request_rejected")
-            return self._forge_session_response(request.body)
+            return await asyncio.to_thread(self._forge_session_response, request.body)
 
         if request.target == "/api/v1/motion/plan":
             if request.method != "POST":
@@ -517,7 +517,7 @@ class StudioHost:
                 )
             if not self._valid_capability(request.headers):
                 return _error_response("request_rejected")
-            return self._motion_plan_rpc_response(request.body)
+            return await asyncio.to_thread(self._motion_plan_rpc_response, request.body)
 
         if request.target == "/api/v1/policy/shield":
             if request.method != "POST":
@@ -527,7 +527,7 @@ class StudioHost:
                 )
             if not self._valid_capability(request.headers):
                 return _error_response("request_rejected")
-            return self._policy_shield_rpc_response(request.body)
+            return await asyncio.to_thread(self._policy_shield_rpc_response, request.body)
 
         if request.target == "/api/v1/machine/command":
             if request.method != "POST":
@@ -537,7 +537,7 @@ class StudioHost:
                 )
             if not self._valid_capability(request.headers):
                 return _error_response("request_rejected")
-            return self._machine_command_rpc_response(request.body)
+            return await asyncio.to_thread(self._machine_command_rpc_response, request.body)
 
         if request.target == "/api/v1/library/designs":
             if request.method == "POST":
