@@ -30,6 +30,10 @@ import {
   type Workspace,
 } from "@hiyelx/workspace-engine";
 import {
+  resolveEffectiveHostState,
+  type HostConnectionHealth,
+} from "../shell/hostHealth.ts";
+import {
   classifyProjectCategory,
   extractProjectSummary,
   formatRelativeTime,
@@ -42,33 +46,44 @@ type StatusFilter = "all" | "active" | "standby";
 
 const COMPUTE_LABELS: Readonly<Record<MachineComputeTarget, string>> = {
   "local-runtime": "LOCAL · 127.0.0.1",
-  "edge-hardware": "EDGE · LINUX/JETSON",
+  "edge-hardware": "EDGE · LOCKED",
 };
 
 function getMachineRuntimeStatus(
   machine: MachineFleetRecord,
+  activeProjectId: string,
   liveSessions: readonly string[],
-): { readonly active: boolean; readonly label: string; readonly tone: "online" | "sim" | "standby" } {
-  const matchedLive = liveSessions.some(
-    (s) => s === machine.slug || s === machine.projectId || s === machine.id,
-  );
-  if (matchedLive) {
-    return { active: true, label: "LIVE · 127.0.0.1", tone: "online" };
+  connectedOrigin: string | null,
+  hostHealth: HostConnectionHealth | null,
+): { readonly active: boolean; readonly label: string; readonly tone: "online" | "busy" | "offline" } {
+  const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
+  if (hostState === "online") {
+    const matchedLive = liveSessions.some(
+      (s) => s === machine.slug || s === machine.projectId || s === machine.id,
+    );
+    if (matchedLive || machine.projectId === activeProjectId) {
+      return { active: true, label: "ONLINE · 127.0.0.1", tone: "online" };
+    }
   }
-  const main = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
-  if (main?.status === "online") {
-    return { active: true, label: "ONLINE", tone: "online" };
+  if (
+    (hostState === "connecting" || hostState === "reconnecting") &&
+    machine.projectId === activeProjectId
+  ) {
+    return {
+      active: false,
+      label: hostState === "connecting" ? "CONNECTING" : "RECONNECTING",
+      tone: "busy",
+    };
   }
-  if (main?.status === "simulated") {
-    return { active: true, label: "SIM READY", tone: "sim" };
-  }
-  return { active: false, label: "STANDBY", tone: "standby" };
+  return { active: false, label: "OFFLINE", tone: "offline" };
 }
 
 export function ProjectsHubView({
   projects,
   activeProjectId,
   deployMode,
+  connectedOrigin = null,
+  hostHealth = null,
   liveSessions = [],
   workspaces,
   activeWorkspace,
@@ -91,6 +106,8 @@ export function ProjectsHubView({
   readonly projects: readonly StoredStudioProject[];
   readonly activeProjectId: string;
   readonly deployMode: StudioDeployMode;
+  readonly connectedOrigin?: string | null;
+  readonly hostHealth?: HostConnectionHealth | null;
   readonly liveSessions?: readonly string[];
   readonly workspaces: readonly Workspace[];
   readonly activeWorkspace: Workspace;
@@ -149,9 +166,15 @@ export function ProjectsHubView({
         .map((machine) => ({
           machine,
           configDoc: projectById.get(machine.projectId) ?? null,
-          runtimeStatus: getMachineRuntimeStatus(machine, liveSessions),
+          runtimeStatus: getMachineRuntimeStatus(
+            machine,
+            activeProjectId,
+            liveSessions,
+            connectedOrigin,
+            hostHealth,
+          ),
         })),
-    [activeWorkspace.id, liveSessions, machines, projectById],
+    [activeProjectId, activeWorkspace.id, connectedOrigin, hostHealth, liveSessions, machines, projectById],
   );
 
   const activeLocation = wsLocations.find((l) => l.id === selectedLocationId) ?? null;
@@ -492,8 +515,8 @@ export function ProjectsHubView({
                     Assign Team &amp; Compute Unit
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                    Register a machine under a Team boundary with its target host architecture
-                    (Local Simulation Host, NVIDIA Jetson Orin, or Linux Edge) and hostname.
+                    Register a machine under a Team boundary running on your Local Runtime
+                    (127.0.0.1). Edge Hardware unlocks post Pre-Seed.
                   </p>
                 </div>
 
@@ -592,7 +615,7 @@ export function ProjectsHubView({
                           : "text-slate-500 hover:text-[#111317]"
                       }`}
                     >
-                      Standby ({scopedStandbyCount})
+                      Offline ({scopedStandbyCount})
                     </button>
                   </div>
 
@@ -688,9 +711,9 @@ export function ProjectsHubView({
                               className={`h-2 w-2 rounded-full ${
                                 runtimeStatus.tone === "online"
                                   ? "bg-emerald-500"
-                                  : runtimeStatus.tone === "sim"
-                                    ? "bg-blue-600"
-                                    : "bg-slate-400"
+                                  : runtimeStatus.tone === "busy"
+                                    ? "bg-amber-500"
+                                    : "bg-rose-500"
                               }`}
                             />
                             <span className="font-semibold tracking-wider text-slate-700">

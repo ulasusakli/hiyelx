@@ -9,11 +9,14 @@ import {
 } from "lucide-react";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import {
-  normalizeComputeTarget,
   slugifyName,
   type MachineFleetRecord,
   type MachinePart,
 } from "@hiyelx/workspace-engine";
+import {
+  resolveEffectiveHostState,
+  type HostConnectionHealth,
+} from "../shell/hostHealth.ts";
 import { formatSimulationHost, resolveHiyelxSimEngine } from "./simulationEngines.ts";
 
 export type ConnectionNodeSelection = "studio" | "cloud" | "main" | "add_part" | string;
@@ -26,6 +29,7 @@ interface ConnectionTopologyCanvasProps {
   readonly robotConfig: RobotConfig | null;
   readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly connectedOrigin: string | null;
+  readonly hostHealth?: HostConnectionHealth | null;
   readonly selectedNode: ConnectionNodeSelection;
   readonly onSelectNode: (node: ConnectionNodeSelection) => void;
 }
@@ -59,6 +63,7 @@ export function ConnectionTopologyCanvas({
   robotConfig,
   workspacePhysicsEngine,
   connectedOrigin,
+  hostHealth = null,
   selectedNode,
   onSelectNode,
 }: ConnectionTopologyCanvasProps) {
@@ -84,35 +89,32 @@ export function ConnectionTopologyCanvas({
   const cloudRightX = BRIDGE_X + BRIDGE_W;
   const cloudCenterY = cloudTop + Math.round(CLOUD_H / 2);
 
-  const computeTarget = normalizeComputeTarget(machine.computeTarget);
-  const isHardware = computeTarget === "edge-hardware" || (robotConfig?.backend ?? "sim") === "hardware";
+  // Pre-Seed lock: all machines execute on Local Runtime (127.0.0.1).
+  const isHardware = false;
+  const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
+  const isOnline = hostState === "online";
+  const isBusy = hostState === "connecting" || hostState === "reconnecting";
   const simEngine = resolveHiyelxSimEngine(workspacePhysicsEngine ?? robotConfig?.physics_engine);
-  const mainDisplayHost = isHardware
-    ? mainPart.host || `${machine.slug}.local`
-    : connectedOrigin
+  const mainDisplayHost =
+    isOnline && connectedOrigin
       ? connectedOrigin.replace(/^https?:\/\//, "")
       : mainPart.host || "127.0.0.1";
-  const effectiveStatus: MachinePart["status"] = connectedOrigin
-    ? "online"
-    : mainPart.status;
   const statusLabel =
-    effectiveStatus === "online"
+    isOnline
       ? "ONLINE"
-      : effectiveStatus === "offline"
-        ? "OFFLINE"
-        : "SIM READY";
+      : hostState === "connecting"
+        ? "CONNECTING"
+        : hostState === "reconnecting"
+          ? "RECONNECTING"
+          : "OFFLINE";
   const statusDotClass =
-    effectiveStatus === "online"
-      ? "bg-emerald-500"
-      : effectiveStatus === "offline"
-        ? "bg-rose-500"
-        : "bg-blue-500";
+    isOnline ? "bg-emerald-500" : isBusy ? "bg-amber-500" : "bg-rose-500";
   const statusPillClass =
-    effectiveStatus === "online"
+    isOnline
       ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-      : effectiveStatus === "offline"
-        ? "border-rose-200 bg-rose-50 text-rose-700"
-        : "border-blue-200 bg-blue-50 text-blue-700";
+      : isBusy
+        ? "border-amber-200 bg-amber-50 text-amber-800"
+        : "border-rose-200 bg-rose-50 text-rose-700";
 
   return (
     <div
@@ -123,7 +125,7 @@ export function ConnectionTopologyCanvas({
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eceef1] bg-[#fafafa] px-5 py-2.5">
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2 w-2" aria-hidden="true">
-            {effectiveStatus !== "offline" && (
+            {(isOnline || isBusy) && (
               <span
                 className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${statusDotClass}`}
               />
@@ -131,15 +133,15 @@ export function ConnectionTopologyCanvas({
             <span className={`relative inline-flex h-2 w-2 rounded-full ${statusDotClass}`} />
           </span>
           <span className="font-mono text-[10.5px] font-semibold tracking-wider text-slate-700 uppercase">
-            {computeTarget === "edge-hardware" ? "Edge Hardware Host" : "Local Runtime Host"}
+            Local Runtime Host
           </span>
           <span className="h-3 w-px bg-slate-200" aria-hidden="true" />
           <span className="font-mono text-[10.5px] text-slate-500">
-            {connectedOrigin
+            {isOnline && connectedOrigin
               ? `Direct SSE · ${connectedOrigin}`
-              : isHardware
-                ? `Direct LAN · ${mainDisplayHost}`
-                : `${mainDisplayHost} · ${simEngine.brandName}`}
+              : isBusy
+                ? `${mainDisplayHost} · ${statusLabel}…`
+                : `${mainDisplayHost} · Not connected (${simEngine.brandName})`}
           </span>
         </div>
 
@@ -242,13 +244,13 @@ export function ConnectionTopologyCanvas({
             <path
               d={`M ${studioRightX} ${localLinkY} C ${studioRightX + 34} ${localLinkY}, ${mainLeftX - 34} ${localLinkY}, ${mainLeftX - 5} ${localLinkY}`}
               fill="none"
-              stroke={effectiveStatus === "offline" ? "#f59e0b" : "#10b981"}
+              stroke={isOnline ? "#10b981" : isBusy ? "#f59e0b" : "#94a3b8"}
               strokeWidth="2.25"
-              strokeDasharray={effectiveStatus === "offline" ? "6 4" : undefined}
+              strokeDasharray={isOnline ? undefined : "6 4"}
               markerEnd={
-                effectiveStatus === "offline"
-                  ? "url(#conn-arrow-slate)"
-                  : "url(#conn-arrow-emerald)"
+                isOnline
+                  ? "url(#conn-arrow-emerald)"
+                  : "url(#conn-arrow-slate)"
               }
             />
 
@@ -316,15 +318,30 @@ export function ConnectionTopologyCanvas({
               {/* Output port anchor */}
               <span
                 aria-hidden="true"
-                className="absolute -right-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white bg-emerald-500 shadow-2xs"
+                className={`absolute -right-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white shadow-2xs ${
+                  isOnline ? "bg-emerald-500" : isBusy ? "bg-amber-500" : "bg-slate-400"
+                }`}
               />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-white shadow-2xs">
                   <Laptop className="h-4.5 w-4.5 text-blue-400" aria-hidden="true" />
                 </div>
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-700">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                  {connectedOrigin ? "SSE LIVE" : "127.0.0.1"}
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
+                    isOnline
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : isBusy
+                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-slate-200 bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      isOnline ? "bg-emerald-500" : isBusy ? "bg-amber-500" : "bg-slate-400"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {isOnline ? "SSE LIVE" : isBusy ? "SYNCING" : "IDLE"}
                 </span>
               </div>
               <div>
@@ -387,12 +404,20 @@ export function ConnectionTopologyCanvas({
             }}
             className="pointer-events-none flex flex-col items-center gap-1"
           >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 shadow-2xs">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 font-mono text-[10px] font-semibold shadow-2xs ${
+                isOnline
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : isBusy
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : "border-slate-200 bg-slate-100 text-slate-600"
+              }`}
+            >
               <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
               Direct Local Link
             </span>
             <span className="rounded bg-white/85 px-1.5 font-mono text-[9.5px] text-slate-400">
-              Offline-First · Zero Cloud Requirement
+              {isOnline ? "Live SSE · Zero Cloud Relay" : "Offline-First · Not Attached"}
             </span>
           </div>
 
@@ -419,7 +444,9 @@ export function ConnectionTopologyCanvas({
               {/* Input & Output port anchors */}
               <span
                 aria-hidden="true"
-                className="absolute -left-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white bg-emerald-500 shadow-2xs"
+                className={`absolute -left-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white shadow-2xs ${
+                  isOnline ? "bg-emerald-500" : isBusy ? "bg-amber-500" : "bg-slate-400"
+                }`}
               />
               <span
                 aria-hidden="true"

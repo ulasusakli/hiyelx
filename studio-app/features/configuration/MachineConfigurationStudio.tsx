@@ -60,7 +60,6 @@ import {
   getPartJobs,
   getPartServices,
   getPartTriggers,
-  normalizeComputeTarget,
   type AssistedSetupRecipe,
   type BuilderFolder,
   type LocationNode,
@@ -80,6 +79,10 @@ import {
   serializeEnvironmentYaml,
   type SharedSimulationScene,
 } from "../simulation/sceneTypes.ts";
+import {
+  resolveEffectiveHostState,
+  type HostConnectionHealth,
+} from "../shell/hostHealth.ts";
 import { AutomationInspectorPanel } from "./AutomationInspectorPanel.tsx";
 import {
   CodeEditorStage,
@@ -246,7 +249,9 @@ export function MachineConfigurationStudio({
   graph,
   dagValidation,
   connectedOrigin,
+  hostHealth = null,
   connectionError,
+  onPingHost,
   apiClient = null,
   localApiKeyHint = null,
   forgeKernelStatus = null,
@@ -320,7 +325,14 @@ export function MachineConfigurationStudio({
   readonly graph: RobotGraphDocument;
   readonly dagValidation: ReturnType<typeof validateDependencyDag>;
   readonly connectedOrigin: string | null;
+  readonly hostHealth?: HostConnectionHealth | null;
   readonly connectionError: string | null;
+  readonly onPingHost?: () => Promise<{
+    readonly ok: boolean;
+    readonly latencyMs?: number;
+    readonly hostVersion?: string;
+    readonly error?: string;
+  }>;
   readonly apiClient?: StudioApiClient | null;
   readonly localApiKeyHint?: string | null;
   readonly forgeKernelStatus?: ForgeKernelStatus | null;
@@ -417,7 +429,7 @@ export function MachineConfigurationStudio({
   );
   const [catalogOpen, setCatalogOpen] = useState(initialBuilderPanel === "designs");
   const [catalogInitialTab, setCatalogInitialTab] = useState<CatalogModalTab>(
-    initialBuilderPanel === "designs" ? "designs" : "components",
+    initialBuilderPanel === "components" ? "components" : "designs",
   );
   const [catalogInitialDesignsSubMode, setCatalogInitialDesignsSubMode] = useState<
     "platforms" | "urdf_bind"
@@ -867,16 +879,11 @@ export function MachineConfigurationStudio({
       ? mainPart
       : machine.parts.find((p) => p.id === selectedConnectionNode) ?? null;
 
-  const normalizedComputeTarget = normalizeComputeTarget(machine.computeTarget);
   const workspacePhysicsEngine: PhysicsEngine =
     workspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
-  const effectiveMainStatus: MachinePart["status"] = connectedOrigin
-    ? "online"
-    : mainPart.status;
+  const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const cliStartCommand =
-    normalizedComputeTarget === "edge-hardware"
-      ? `uv run hiyelx run robot.yaml --host ${mainPart.host || `${machine.slug}.local`}`
-      : "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
+    "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
 
   return (
     <section
@@ -934,7 +941,7 @@ export function MachineConfigurationStudio({
         {activeMode === "connection" && (
           <ConnectionNodeInspector
             machineSlug={machine.slug}
-            computeTarget={normalizedComputeTarget}
+            computeTarget="local-runtime"
             workspacePhysicsEngine={workspacePhysicsEngine}
             mainPartId={mainPart.id}
             mainTickRateHz={mainPart.tickRateHz}
@@ -944,10 +951,12 @@ export function MachineConfigurationStudio({
             workspaceRemoteMachines={workspaceRemoteMachines}
             robotConfig={robotConfig}
             connectedOrigin={connectedOrigin}
+            hostHealth={hostHealth}
             connectionError={connectionError}
             apiClient={apiClient}
             forgeKernelStatus={forgeKernelStatus}
             cliStartCommand={cliStartCommand}
+            {...(onPingHost ? { onPingHost } : {})}
             onConnectLaunchUrl={onConnectLaunchUrl}
             onDisconnectLiveHost={onDisconnectLiveHost}
             {...(onChangeComputeTarget ? { onChangeComputeTarget } : {})}
@@ -967,20 +976,20 @@ export function MachineConfigurationStudio({
             aria-label="Robot Builder Component Tree"
             className="flex min-h-0 flex-1 flex-col overflow-hidden"
           >
-            {/* Primary Action: Open HIYELX Registry (Robot Platforms / URDF / HAL) */}
+            {/* Primary Action: Open HIYELX Registry (Robot Designs / HAL Components / Import YAML) */}
             <div className="border-b border-[#e2e5e9] p-3">
               <button
                 type="button"
                 onClick={() => {
                   setCatalogDefaultFolderId(null);
-                  setCatalogInitialTab("components");
+                  setCatalogInitialTab("designs");
                   setCatalogInitialDesignsSubMode("platforms");
                   setCatalogOpen(true);
                 }}
                 className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#111317] px-3 py-2 text-[11.5px] font-semibold text-white transition hover:bg-slate-800"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add Component / Registry
+                Add Registry
               </button>
             </div>
 
@@ -1202,8 +1211,11 @@ export function MachineConfigurationStudio({
                                     <button
                                       type="button"
                                       aria-label={`Add component to folder ${folder.name}`}
+                                      title="Open Custom Robot robot.yaml to add nodes"
                                       onClick={() => {
                                         setCatalogDefaultFolderId(folder.id);
+                                        setCatalogInitialTab("yaml");
+                                        setCatalogInitialDesignsSubMode("platforms");
                                         setCatalogOpen(true);
                                       }}
                                       className="rounded p-0.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
@@ -1428,7 +1440,7 @@ export function MachineConfigurationStudio({
 
                           {components.length === 0 && (
                             <p className="px-2 py-1.5 text-[10.5px] text-slate-400 italic">
-                              No components yet. Click + Add Component.
+                              No components yet. Click + Add Registry.
                             </p>
                           )}
                         </div>
@@ -1454,30 +1466,6 @@ export function MachineConfigurationStudio({
                           {getSceneZones(environmentScene).length}z ·{" "}
                           {environmentScene.workpieces.length}p ·{" "}
                           {environmentScene.obstacles.length}o
-                        </span>
-                      </button>
-                    </div>
-
-                    {/* Active Robot Design Pill -> Opens Unified HIYELX Registry (Robot Designs tab) */}
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCatalogDefaultFolderId(null);
-                          setCatalogInitialTab("designs");
-                          setCatalogOpen(true);
-                        }}
-                        className="flex w-full items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-2.5 py-2 text-left text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/40"
-                        title="Switch Robot Design, import URDF/ZIP, or calibrate joints in HIYELX Registry"
-                      >
-                        <span className="inline-flex items-center gap-2 text-[11px] font-semibold">
-                          <Link2 className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                          Robot Design
-                        </span>
-                        <span className="max-w-[104px] truncate rounded bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-600">
-                          {robotConfig?.robot.design_ref
-                            ? robotConfig.robot.design_ref.split("/").pop()
-                            : "Unbound"}
                         </span>
                       </button>
                     </div>
@@ -1608,10 +1596,7 @@ export function MachineConfigurationStudio({
               <div className="flex flex-wrap items-end justify-between gap-4">
                 <div>
                   <p className="font-mono text-[10.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                    Hardware &amp; Local Host Topology ·{" "}
-                    {normalizedComputeTarget === "edge-hardware"
-                      ? "Edge Hardware"
-                      : "Local Runtime"}
+                    Hardware &amp; Local Host Topology · Local Runtime
                   </p>
                   <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#111317]">
                     {machine.name}
@@ -1626,29 +1611,32 @@ export function MachineConfigurationStudio({
                     {resolveHiyelxSimEngine(workspacePhysicsEngine).brandName}
                   </span>
                   <span
+                    aria-label="Topology host live status"
                     className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[10.5px] font-semibold ${
-                      effectiveMainStatus === "online"
+                      hostState === "online"
                         ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                        : effectiveMainStatus === "offline"
-                          ? "border-rose-200 bg-rose-50 text-rose-700"
-                          : "border-blue-200 bg-blue-50 text-blue-700"
+                        : hostState === "connecting" || hostState === "reconnecting"
+                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                          : "border-rose-200 bg-rose-50 text-rose-700"
                     }`}
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
-                        effectiveMainStatus === "online"
+                        hostState === "online"
                           ? "bg-emerald-500"
-                          : effectiveMainStatus === "offline"
-                            ? "bg-rose-500"
-                            : "bg-blue-500"
+                          : hostState === "connecting" || hostState === "reconnecting"
+                            ? "bg-amber-500"
+                            : "bg-rose-500"
                       }`}
                       aria-hidden="true"
                     />
-                    {effectiveMainStatus === "online"
-                      ? `Online · ${mainPart.host || "127.0.0.1"}`
-                      : effectiveMainStatus === "offline"
-                        ? `Offline · ${mainPart.host || `${machine.slug}.local`}`
-                        : `Simulated · ${mainPart.host || "127.0.0.1"}`}
+                    {hostState === "online"
+                      ? `Online · ${connectedOrigin ? connectedOrigin.replace(/^https?:\/\//, "") : mainPart.host || "127.0.0.1"}`
+                      : hostState === "connecting"
+                        ? "Connecting…"
+                        : hostState === "reconnecting"
+                          ? "Reconnecting…"
+                          : "Offline · Not connected"}
                   </span>
                 </div>
               </div>
@@ -1662,6 +1650,7 @@ export function MachineConfigurationStudio({
                 robotConfig={robotConfig}
                 workspacePhysicsEngine={workspacePhysicsEngine}
                 connectedOrigin={connectedOrigin}
+                hostHealth={hostHealth}
                 selectedNode={selectedConnectionNode}
                 onSelectNode={setSelectedConnectionNode}
               />
@@ -1920,14 +1909,16 @@ export function MachineConfigurationStudio({
                       No components configured on {machine.name}
                     </h2>
                     <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                      Add individual HAL components or switch to a HIYELX robot platform via{" "}
-                      <span className="font-medium text-slate-700">Add Component / Registry</span>.
+                      Choose a HIYELX robot platform or import your own{" "}
+                      <span className="font-mono text-slate-700">URDF</span> /{" "}
+                      <span className="font-mono text-slate-700">robot.yaml</span> via{" "}
+                      <span className="font-medium text-slate-700">Add Registry</span>.
                     </p>
                     <button
                       type="button"
                       onClick={() => {
                         setCatalogDefaultFolderId(null);
-                        setCatalogInitialTab("components");
+                        setCatalogInitialTab("designs");
                         setCatalogInitialDesignsSubMode("platforms");
                         setCatalogOpen(true);
                       }}
@@ -2919,6 +2910,7 @@ export function MachineConfigurationStudio({
                             robotConfig?.robot.design_ref,
                           )}
                           {...(onToggleFavoriteTemplate ? { onToggleFavoriteTemplate } : {})}
+                          {...(onOpenMotion ? { onOpenOperate: onOpenMotion } : {})}
                           onClose={() => setInspector(null)}
                           onStatusMessage={setStatusBanner}
                         />
@@ -2929,6 +2921,8 @@ export function MachineConfigurationStudio({
                         inspector.kind === "jobs") && (
                         <AutomationInspectorPanel
                           kind={inspector.kind}
+                          activeRobotName={resolveFlagshipRobotLabel(robotConfig?.robot.design_ref)}
+                          onSelectKind={(nextKind) => setInspector({ kind: nextKind })}
                           components={components}
                           preflightOk={diagnostics.length === 0 && dagValidation.ok}
                           services={services}
@@ -2958,7 +2952,7 @@ export function MachineConfigurationStudio({
           </div>
         )}
 
-        {/* CENTER MODE 3: UNIFIED DARK IDE CODE WORKSPACE */}
+        {/* CENTER MODE 3: DEVELOPER CODE STUDIO */}
         {activeMode === "code" && (
           <CodeEditorStage
             machineSlug={machine.slug}
@@ -2967,13 +2961,20 @@ export function MachineConfigurationStudio({
             savedRobotYaml={savedRobotYaml}
             graphYaml={graphYaml}
             environmentYaml={environmentYaml}
+            environmentScene={environmentScene}
             compiledYamlV3={compiledYamlV3}
             compiledJsonV3={compiledJsonV3}
             pythonSdkCode={pythonSdkCode}
             schemaValid={robotConfig !== null}
             dagValid={dagValidation.ok}
             diagnosticCount={diagnostics.length}
+            diagnostics={diagnostics}
+            customDesigns={customDesigns}
             onYamlChange={onYamlChange}
+            onChangeEnvironmentScene={(nextScene) => {
+              onChangeEnvironmentScene(nextScene);
+              setStatusBanner("Updated Working Environment from environment.yaml.");
+            }}
             onRevertYaml={() => {
               onYamlChange(savedRobotYaml);
               setStatusBanner("Reverted robot.yaml to last saved disk state.");
@@ -2987,11 +2988,18 @@ export function MachineConfigurationStudio({
               setActiveMode("builder");
               setInspector({ kind: "environment" });
             }}
+            onOpenCustomRobotUrdf={() => {
+              setCatalogDefaultFolderId(null);
+              setCatalogInitialTab("designs");
+              setCatalogInitialDesignsSubMode("urdf_bind");
+              setCatalogOpen(true);
+            }}
+            {...(onOpenMotion ? { onOpenOperate: onOpenMotion } : {})}
           />
         )}
       </div>
 
-      {/* Unified HIYELX Registry Modal (HAL Components + Verified Robot Designs + URDF Import & Calibration) */}
+      {/* Unified HIYELX Registry Modal (Robot Designs + HAL Components + Import YAML / URDF) */}
       <ComponentCatalogModal
         open={catalogOpen}
         initialTab={catalogInitialTab}
@@ -3004,7 +3012,14 @@ export function MachineConfigurationStudio({
         apiClient={apiClient}
         activeDesignRef={robotConfig?.robot.design_ref ?? null}
         currentRobotConfig={robotConfig}
+        currentRobotYaml={robotYaml}
         customDesigns={customDesigns}
+        onApplyRobotYaml={(nextYaml) => {
+          onYamlChange(nextYaml);
+          setActiveMode("builder");
+          setInspector(null);
+          setStatusBanner("Applied robot.yaml from HIYELX Registry.");
+        }}
         {...(onRegisterDesign ? { onRegisterDesign } : {})}
         {...(onToggleFavoriteTemplate ? { onToggleFavoriteTemplate } : {})}
         onApplyRobotTemplate={(template, options) => {

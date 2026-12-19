@@ -31,29 +31,53 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     fireEvent.click(screen.getByRole("radio", { name: /Blank Machine/i }));
     fireEvent.click(screen.getByRole("button", { name: /Create Machine/ }));
 
-    // 2. Open Builder -> Add arm-1 (sim.arm) and gripper-1 (sim.gripper) directly with ZERO template wall!
+    // 2. Open Builder -> Add Registry exposes strictly 2 Pre-Seed tabs (Robot Designs | Custom Robot; no HAL Components tab)
     fireEvent.click(screen.getByRole("tab", { name: "Builder" }));
-    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/i }));
+    expect(screen.queryByRole("button", { name: /^Robot Design$/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Add Registry$/i }));
     const reg1 = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
-    expect(
-      within(reg1).getByRole("tab", { name: /HAL Components/i }),
-    ).toHaveAttribute("aria-selected", "true");
-    // First component is HIYELX Discobolus Arm (sim.arm), suggested ID: arm-1
-    expect((within(reg1).getByLabelText("New component ID") as HTMLInputElement).value).toBe("arm-1");
-    fireEvent.click(within(reg1).getByRole("button", { name: /Add Component to Machine/i }));
-
-    // Add gripper-1 (sim.gripper, grab_delay_ms: 250) starting at default frame parent: world (0,0,0)
-    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/i }));
-    const reg2 = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
-    fireEvent.click(within(reg2).getByRole("button", { name: /HIYELX Parallel Jaw Gripper/i }));
-    expect((within(reg2).getByLabelText("New component ID") as HTMLInputElement).value).toBe(
-      "gripper-1",
+    expect(within(reg1).getByRole("tab", { name: /Robot Designs/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
     );
-    expect(
-      (within(reg2).getByLabelText("Initial component JSON configuration") as HTMLTextAreaElement)
-        .value,
-    ).toContain('"grab_delay_ms": 250');
-    fireEvent.click(within(reg2).getByRole("button", { name: /Add Component to Machine/i }));
+    expect(within(reg1).getByRole("tab", { name: /Custom Robot/i })).toBeInTheDocument();
+    expect(within(reg1).queryByRole("tab", { name: /HAL Components/i })).not.toBeInTheDocument();
+    expect(reg1.querySelector('[data-modal-tab-row="locked"]')).toBeInTheDocument();
+
+    // Switch to Custom Robot -> robot.yaml (Config) and declare arm-1 + gripper-1 as siblings under world
+    fireEvent.click(within(reg1).getByRole("tab", { name: /Custom Robot/i }));
+    const formatTabs = within(reg1).getByRole("tablist", { name: "Custom robot authoring format" });
+    fireEvent.click(within(formatTabs).getByRole("tab", { name: /robot\.yaml/i }));
+    const yamlEditor = within(reg1).getByLabelText(
+      "Registry robot YAML editor",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(yamlEditor, {
+      target: {
+        value: [
+          'schema_version: "2"',
+          "backend: sim",
+          "robot:",
+          "  id: palletizer-101",
+          "  name: palletizer-101",
+          '  version: "1.0.0"',
+          "components:",
+          "  - id: arm-1",
+          "    category: actuator",
+          "    model: sim.arm",
+          "    settings: {}",
+          "  - id: gripper-1",
+          "    category: actuator",
+          "    model: sim.gripper",
+          "    settings:",
+          "      min_aperture_m: 0.0",
+          "      max_aperture_m: 0.08",
+          "      max_force_n: 40.0",
+          "      grab_delay_ms: 250",
+          "",
+        ].join("\n"),
+      },
+    });
+    fireEvent.click(within(reg1).getByRole("button", { name: /Apply robot\.yaml/i }));
 
     // 3. Open Motion (3D Scene) BEFORE parenting -> World Frame Tree shows BOTH arm-1 and gripper-1 as siblings under World!
     const primaryNav = screen.getByRole("navigation", { name: "Primary studio sections" });
@@ -128,8 +152,9 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     fireEvent.click(within(connectSection).getByRole("button", { name: /Ping Machine/i }));
     await waitFor(() => {
       const pingBox = within(connectSection).getByLabelText("Machine ping response");
-      expect(pingBox).toHaveTextContent("Machine Answered");
-      expect(pingBox).toHaveTextContent('"status": "online"');
+      expect(pingBox).toHaveTextContent("StudioHost Offline · Not Connected");
+      expect(pingBox).toHaveTextContent('"status": "offline"');
+      expect(pingBox).toHaveTextContent('"config_valid": true');
       expect(pingBox).toHaveTextContent("arm-1 -> gripper-1 (z=196mm)");
     });
   });

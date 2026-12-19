@@ -13,6 +13,7 @@ import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
 import { seedDemoWorkspaceInStorage } from "../helpers/seedDemoWorkspace.ts";
 import { KinematicsLabView } from "../../features/kinematics/KinematicsLabView.tsx";
 import { MachineStatusPopover } from "../../features/shell/MachineStatusPopover.tsx";
+import { resolveEffectiveHostState } from "../../features/shell/hostHealth.ts";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
 import { SimulationStageView } from "../../features/simulation/SimulationStageView.tsx";
 import {
@@ -187,7 +188,7 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     expect(end.joint_2).toBeCloseTo(-0.7854, 4);
   });
 
-  it("renders ONLINE and LOCAL UI states in MachineStatusPopover with 1-click api-key.json copy and launch URL attach", () => {
+  it("renders honest OFFLINE and ONLINE states in MachineStatusPopover with IDE copy-paste tabs and launch URL attach", () => {
     const machine = createMachineRecord({
       machineName: "Palletizer 101",
       workspaceId: "ws-local",
@@ -222,12 +223,12 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     );
 
     const trigger = screen.getByRole("button", { name: "Toggle machine connection status" });
-    expect(trigger).toHaveTextContent("LOCAL UI");
+    expect(trigger).toHaveTextContent("OFFLINE");
     fireEvent.click(trigger);
 
     const dialog = screen.getByRole("dialog", { name: "Machine live connection status" });
     expect(dialog).toHaveTextContent("palletizer-101-main");
-    expect(dialog).toHaveTextContent("UI Preview");
+    expect(dialog).toHaveTextContent("Disconnected");
     expect(dialog).toHaveTextContent(
       "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json",
     );
@@ -243,6 +244,13 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
       <MachineStatusPopover
         machine={machine}
         connectedOrigin="http://127.0.0.1:8765"
+        hostHealth={{
+          status: "online",
+          latencyMs: 12,
+          lastCheckedAt: "2026-12-18T12:00:00.000Z",
+          hostVersion: "0.9.0",
+          appVersion: "1.4.3",
+        }}
         capabilityToken="live-capability-token-43chars-example-00000"
         connectionError={null}
         physicsEngine="mujoco"
@@ -257,21 +265,63 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
 
     expect(trigger).toHaveTextContent("ONLINE");
     const liveDialog = screen.getByRole("dialog", { name: "Machine live connection status" });
-    expect(liveDialog).toHaveTextContent("Live");
+    expect(liveDialog).toHaveTextContent("Live · 12 ms");
+    expect(liveDialog).toHaveTextContent("Host v0.9.0");
     expect(liveDialog).toHaveTextContent("HIYELX Forge · 500 Hz");
     expect(liveDialog).toHaveTextContent("127.0.0.1:8765");
     expect(liveDialog).toHaveTextContent("world.set:held-box-1");
     expect(liveDialog).toHaveTextContent("World (2 obj)");
 
-    fireEvent.click(within(liveDialog).getByRole("button", { name: /api-key\.json/i }));
+    fireEvent.click(within(liveDialog).getByRole("button", { name: "Copy api-key.json" }));
     expect(writeText).toHaveBeenCalledTimes(1);
     const copiedJson = JSON.parse(writeText.mock.calls[0]![0] as string) as Record<string, string>;
     expect(copiedJson.address).toBe("http://127.0.0.1:8765");
     expect(copiedJson.key_id).toBe("machine-default");
     expect(copiedJson.key).toBe("live-capability-token-43chars-example-00000");
 
+    // Verify .env and connect.py IDE copy-paste tabs
+    const ideTabs = within(liveDialog).getByRole("tablist", { name: "IDE connection files" });
+    fireEvent.click(within(ideTabs).getByRole("tab", { name: ".env" }));
+    expect(within(liveDialog).getByLabelText("IDE snippet preview")).toHaveTextContent(
+      'HIYELX_MACHINE_ADDRESS="http://127.0.0.1:8765"',
+    );
+    fireEvent.click(within(ideTabs).getByRole("tab", { name: "connect.py" }));
+    expect(within(liveDialog).getByLabelText("IDE snippet preview")).toHaveTextContent(
+      'await Machine.connect(api_key_file="api-key.json")',
+    );
+
     fireEvent.click(within(liveDialog).getByRole("button", { name: /View setup instructions/i }));
     expect(onSetup).toHaveBeenCalledTimes(1);
+
+    // resolveEffectiveHostState never reports online when connectedOrigin is null or health is offline
+    expect(resolveEffectiveHostState(null, null)).toBe("offline");
+    expect(
+      resolveEffectiveHostState(null, {
+        status: "online",
+        latencyMs: 5,
+        lastCheckedAt: null,
+        hostVersion: "1.0.0",
+        appVersion: "1.0.0",
+      }),
+    ).toBe("offline");
+    expect(
+      resolveEffectiveHostState("http://127.0.0.1:8765", {
+        status: "offline",
+        latencyMs: null,
+        lastCheckedAt: null,
+        hostVersion: null,
+        appVersion: null,
+      }),
+    ).toBe("offline");
+    expect(
+      resolveEffectiveHostState("http://127.0.0.1:8765", {
+        status: "reconnecting",
+        latencyMs: null,
+        lastCheckedAt: null,
+        hostVersion: null,
+        appVersion: null,
+      }),
+    ).toBe("reconnecting");
   });
 
   it("displays live Python world_objects in WorldFrameTreeOverlay and WebGLRobotStage with filter & visibility toggles", () => {
@@ -351,8 +401,8 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
       "aria-current",
       "page",
     );
-    const kitPreview = screen.getByLabelText("Connect Kit CLI command preview");
-    expect(kitPreview).toHaveTextContent("uv run hiyelx connect init");
-    expect(kitPreview).toHaveTextContent("uv run hiyelx connect check");
+    const step1 = screen.getByLabelText("Step 1: Connect StudioHost");
+    expect(step1).toHaveTextContent("uv run hiyelx studio --web");
+    expect(screen.getByRole("button", { name: "Download api-key.json" })).toBeInTheDocument();
   });
 });

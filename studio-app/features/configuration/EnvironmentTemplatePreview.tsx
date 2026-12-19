@@ -5,6 +5,7 @@ interface EnvironmentTemplatePreviewProps {
   readonly scene: SharedSimulationScene;
   readonly label?: string;
   readonly reachM?: number;
+  readonly theme?: "light" | "dark";
   readonly className?: string;
 }
 
@@ -20,8 +21,10 @@ export function EnvironmentTemplatePreview({
   scene,
   label = "Environment blueprint preview",
   reachM,
+  theme = "light",
   className = "h-32 w-full",
 }: EnvironmentTemplatePreviewProps) {
+  const isLight = theme === "light";
   const uid = useId().replace(/:/g, "");
   const zones = useMemo(() => getSceneZones(scene), [scene]);
 
@@ -81,9 +84,10 @@ export function EnvironmentTemplatePreview({
     <svg
       role="img"
       aria-label={label}
+      data-preview-theme={theme}
       viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
       preserveAspectRatio="xMidYMid slice"
-      className={`block select-none bg-[#0b1017] ${className}`}
+      className={`block select-none ${isLight ? "bg-[#f6f8fb]" : "bg-[#0b1017]"} ${className}`}
     >
       <defs>
         <pattern
@@ -95,7 +99,7 @@ export function EnvironmentTemplatePreview({
           <path
             d={`M ${gridStepPx} 0 L 0 0 0 ${gridStepPx}`}
             fill="none"
-            stroke="rgba(148,163,184,0.12)"
+            stroke={isLight ? "rgba(100,116,139,0.16)" : "rgba(148,163,184,0.12)"}
             strokeWidth="0.7"
           />
         </pattern>
@@ -106,16 +110,16 @@ export function EnvironmentTemplatePreview({
           patternTransform="rotate(45 0 0)"
           patternUnits="userSpaceOnUse"
         >
-          <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(244,63,94,0.55)" strokeWidth="2" />
+          <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(225,29,72,0.45)" strokeWidth="2" />
         </pattern>
         <radialGradient id={`glow-${uid}`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="rgba(59,130,246,0.18)" />
+          <stop offset="0%" stopColor={isLight ? "rgba(37,99,235,0.10)" : "rgba(59,130,246,0.18)"} />
           <stop offset="100%" stopColor="rgba(59,130,246,0)" />
         </radialGradient>
       </defs>
 
-      {/* Precision dark engineering blueprint surface */}
-      <rect width={VIEW_W} height={VIEW_H} fill="#0b1017" />
+      {/* Precision CAD blueprint surface */}
+      <rect width={VIEW_W} height={VIEW_H} fill={isLight ? "#f6f8fb" : "#0b1017"} />
       <rect width={VIEW_W} height={VIEW_H} fill={`url(#grid-${uid})`} />
 
       {/* Origin axis crosshairs */}
@@ -124,7 +128,7 @@ export function EnvironmentTemplatePreview({
         y1={originY}
         x2={VIEW_W}
         y2={originY}
-        stroke="rgba(148,163,184,0.18)"
+        stroke={isLight ? "rgba(100,116,139,0.28)" : "rgba(148,163,184,0.18)"}
         strokeWidth="0.75"
         strokeDasharray="3 3"
       />
@@ -133,7 +137,7 @@ export function EnvironmentTemplatePreview({
         y1={0}
         x2={originX}
         y2={VIEW_H}
-        stroke="rgba(148,163,184,0.18)"
+        stroke={isLight ? "rgba(100,116,139,0.28)" : "rgba(148,163,184,0.18)"}
         strokeWidth="0.75"
         strokeDasharray="3 3"
       />
@@ -203,8 +207,8 @@ export function EnvironmentTemplatePreview({
               width={lenPx}
               height={widPx}
               rx={2}
-              fill="#1e293b"
-              stroke="#64748b"
+              fill={isLight ? "#cbd5e1" : "#1e293b"}
+              stroke={isLight ? "#475569" : "#64748b"}
               strokeWidth="1.2"
             />
             <line
@@ -212,15 +216,15 @@ export function EnvironmentTemplatePreview({
               y1={0}
               x2={lenPx * 0.32}
               y2={0}
-              stroke="#38bdf8"
+              stroke={isLight ? "#0284c7" : "#38bdf8"}
               strokeWidth="1"
               strokeDasharray="3 3"
-              strokeOpacity="0.7"
+              strokeOpacity="0.8"
             />
             <path
               d={`M ${lenPx * 0.24} -3 L ${lenPx * 0.34} 0 L ${lenPx * 0.24} 3`}
               fill="none"
-              stroke="#38bdf8"
+              stroke={isLight ? "#0284c7" : "#38bdf8"}
               strokeWidth="1.15"
             />
           </g>
@@ -296,16 +300,16 @@ export function EnvironmentTemplatePreview({
 
       {/* Robot Base Origin Marker */}
       <g transform={`translate(${originX}, ${originY})`}>
-        <circle r="7.5" fill="#111317" stroke="#f8fafc" strokeWidth="1.5" />
-        <circle r="2.6" fill="#38bdf8" />
-        <line x1="7.5" y1="0" x2="12" y2="0" stroke="#38bdf8" strokeWidth="1.2" />
+        <circle r="7" fill="#111317" stroke={isLight ? "#ffffff" : "#f8fafc"} strokeWidth="1.5" />
+        <circle r="2.5" fill={isLight ? "#2563eb" : "#38bdf8"} />
+        <line x1="7" y1="0" x2="11.5" y2="0" stroke={isLight ? "#2563eb" : "#38bdf8"} strokeWidth="1.3" />
       </g>
 
       {/* Top-Left Frame Badge + Bottom-Right Scale Bar */}
       <text
         x="8"
         y="13"
-        fill="rgba(148,163,184,0.75)"
+        fill={isLight ? "rgba(71,85,105,0.78)" : "rgba(148,163,184,0.75)"}
         fontFamily="ui-monospace, SFMono-Regular, monospace"
         fontSize="7.5"
         letterSpacing="0.06em"
@@ -313,21 +317,35 @@ export function EnvironmentTemplatePreview({
         TOP-DOWN · +X→ +Y↑
       </text>
       <g transform={`translate(${VIEW_W - scaleBarPx - 10}, ${VIEW_H - 12})`}>
-        <line x1="0" y1="4" x2={scaleBarPx} y2="4" stroke="rgba(226,232,240,0.65)" strokeWidth="1.1" />
-        <line x1="0" y1="1.5" x2="0" y2="6.5" stroke="rgba(226,232,240,0.65)" strokeWidth="1.1" />
+        <line
+          x1="0"
+          y1="4"
+          x2={scaleBarPx}
+          y2="4"
+          stroke={isLight ? "rgba(71,85,105,0.65)" : "rgba(226,232,240,0.65)"}
+          strokeWidth="1.1"
+        />
+        <line
+          x1="0"
+          y1="1.5"
+          x2="0"
+          y2="6.5"
+          stroke={isLight ? "rgba(71,85,105,0.65)" : "rgba(226,232,240,0.65)"}
+          strokeWidth="1.1"
+        />
         <line
           x1={scaleBarPx}
           y1="1.5"
           x2={scaleBarPx}
           y2="6.5"
-          stroke="rgba(226,232,240,0.65)"
+          stroke={isLight ? "rgba(71,85,105,0.65)" : "rgba(226,232,240,0.65)"}
           strokeWidth="1.1"
         />
         <text
           x={scaleBarPx * 0.5}
           y="1"
           textAnchor="middle"
-          fill="rgba(226,232,240,0.75)"
+          fill={isLight ? "rgba(51,65,85,0.8)" : "rgba(226,232,240,0.75)"}
           fontFamily="ui-monospace, SFMono-Regular, monospace"
           fontSize="7"
         >

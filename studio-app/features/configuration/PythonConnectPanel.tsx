@@ -5,28 +5,38 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
-  Compass,
   Copy,
-  Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileJson2,
+  FolderCode,
   KeyRound,
+  Link2,
+  Lock,
+  MonitorPlay,
   Play,
   RefreshCw,
   Server,
   ShieldAlert,
-  Sparkles,
   Terminal,
   Unplug,
   Wifi,
+  WifiOff,
   Zap,
 } from "lucide-react";
 import type { LiveMachineCommandPayload, StudioApiClient } from "@hiyelx/api-client";
+import { HighlightedCodeView } from "@hiyelx/code-editor";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import { resolveMachineFrameTree } from "@hiyelx/kinematics-engine";
-import { normalizeComputeTarget, type MachineFleetRecord } from "@hiyelx/workspace-engine";
+import { STUDIO_DOCS_URL, studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
+import type { MachineFleetRecord } from "@hiyelx/workspace-engine";
+import {
+  formatHostCheckedTime,
+  resolveEffectiveHostState,
+  type HostConnectionHealth,
+} from "../shell/hostHealth.ts";
 import { formatSimulationHost, resolveHiyelxSimEngine } from "./simulationEngines.ts";
 import { resolveFlagshipRobotLabel } from "./WorkingEnvironmentPanel.tsx";
 
@@ -35,6 +45,7 @@ interface PythonConnectPanelProps {
   readonly robotConfig: RobotConfig | null;
   readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly connectedOrigin: string | null;
+  readonly hostHealth?: HostConnectionHealth | null;
   readonly connectionError?: string | null;
   readonly apiClient?: StudioApiClient | null;
   readonly localApiKeyHint?: string | null;
@@ -45,10 +56,12 @@ interface PythonConnectPanelProps {
   readonly onStatusMessage?: (message: string) => void;
 }
 
-type ScriptRecipeId = "quickstart" | "pick_and_place" | "navigation" | "sensors";
+type IdeId = "vscode" | "cursor" | "pycharm";
+type TemplateId = "hello_robot" | "primary_motion" | "quickstart";
 
 interface MachinePingResponse {
-  readonly status: "online" | "error";
+  readonly status: "online" | "offline" | "error";
+  readonly configValid?: boolean;
   readonly answeredAt: string;
   readonly latencyMs: number;
   readonly transport: string;
@@ -65,19 +78,62 @@ interface ActionLogEntry {
   readonly id: string;
   readonly time: string;
   readonly label: string;
-  readonly mode: "LIVE" | "PREVIEW" | "ERROR";
+  readonly mode: "LIVE" | "ERROR";
   readonly detail: string;
   readonly pythonCall?: string;
 }
 
-interface ScriptRecipe {
-  readonly id: ScriptRecipeId;
+interface StarterTemplateSpec {
+  readonly id: TemplateId;
   readonly label: string;
   readonly filename: string;
   readonly goal: string;
   readonly runCommand: string;
+  readonly expectedOutput: string;
   readonly code: string;
 }
+
+const IDE_GUIDES: Readonly<
+  Record<
+    IdeId,
+    {
+      readonly label: string;
+      readonly shortcut: string;
+      readonly steps: readonly string[];
+    }
+  >
+> = {
+  vscode: {
+    label: "VS Code",
+    shortcut: "Ctrl+` / ⌘`",
+    steps: [
+      "Open the new project folder with File → Open Folder…",
+      "Select the local .venv interpreter (⌘⇧P → Python: Select Interpreter).",
+      "Drop api-key.json beside your script and run it in the integrated terminal.",
+    ],
+  },
+  cursor: {
+    label: "Cursor",
+    shortcut: "Ctrl+` / ⌘`",
+    steps: [
+      "Open the project folder in Cursor and open the terminal (Ctrl+` / ⌘`).",
+      "Choose .venv in the bottom-right status bar or run directly with `uv run python`.",
+      "Keep api-key.json in the project root — your scripts stream straight into Operate.",
+    ],
+  },
+  pycharm: {
+    label: "PyCharm",
+    shortcut: "⌥F12 / Alt+F12",
+    steps: [
+      "Open the folder → Settings → Python Interpreter → Existing (.venv/bin/python).",
+      "Save api-key.json in the project root (Run Configuration working directory).",
+      "Run the downloaded .py file or execute `uv run python` in PyCharm Terminal.",
+    ],
+  },
+};
+
+const STUDIO_HOST_CLI =
+  "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
 
 function buildLocalKey(slug: string, seed: number): string {
   const clean = slug.replace(/[^a-z0-9]/gi, "").slice(0, 10) || "machine";
@@ -98,19 +154,18 @@ function downloadTextFile(filename: string, content: string, mime = "text/plain;
   URL.revokeObjectURL(url);
 }
 
-const STUDIO_HOST_CLI =
-  "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
-
 /**
- * Educational & hands-on Python SDK Connect Workbench.
- * Guides beginners from zero to live API ping, quick test commands, and running
- * robot-specific Pick & Place / Navigation scripts inside their own IDE.
+ * Clean, 3-step foundational Connect workbench:
+ * 1. Connect local StudioHost (`127.0.0.1`)
+ * 2. Setup your IDE + download `api-key.json`
+ * 3. Verify with Ping & run your first template movement, then watch live in Operate.
  */
 export function PythonConnectPanel({
   machine,
   robotConfig,
   workspacePhysicsEngine = "kinematic",
   connectedOrigin,
+  hostHealth = null,
   connectionError = null,
   apiClient = null,
   localApiKeyHint = null,
@@ -120,6 +175,7 @@ export function PythonConnectPanel({
   onOpenOperate,
   onStatusMessage,
 }: PythonConnectPanelProps) {
+  const [selectedIde, setSelectedIde] = useState<IdeId>("vscode");
   const [keySeed, setKeySeed] = useState(1);
   const [revealKey, setRevealKey] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -128,28 +184,26 @@ export function PythonConnectPanel({
   const [pingResponse, setPingResponse] = useState<MachinePingResponse | null>(null);
   const [actionLog, setActionLog] = useState<readonly ActionLogEntry[]>([]);
   const [launchUrlDraft, setLaunchUrlDraft] = useState("");
-  const [activeRecipeId, setActiveRecipeId] = useState<ScriptRecipeId>("quickstart");
-  const [completedSteps, setCompletedSteps] = useState<{
-    env: boolean;
-    creds: boolean;
-    script: boolean;
-  }>({ env: false, creds: false, script: false });
+  const [activeTemplateId, setActiveTemplateId] = useState<TemplateId>("primary_motion");
+  const [progress, setProgress] = useState<{ ide: boolean; script: boolean }>({
+    ide: false,
+    script: false,
+  });
 
   const mainPart = machine.parts.find((p) => p.role === "main") ?? machine.parts[0] ?? null;
-  const computeTarget = normalizeComputeTarget(machine.computeTarget);
-  const isHardware =
-    computeTarget === "edge-hardware" || (robotConfig?.backend ?? "sim") === "hardware";
-  const effectiveStatus = connectedOrigin ? "online" : (mainPart?.status ?? "simulated");
+  const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
+  const isOnline = hostState === "online";
+  const isBusy = hostState === "connecting" || hostState === "reconnecting";
   const simEngine = resolveHiyelxSimEngine(workspacePhysicsEngine);
   const robotLabel = resolveFlagshipRobotLabel(robotConfig?.robot.design_ref);
 
-  const machineAddress = connectedOrigin
-    ? connectedOrigin
-    : isHardware
-      ? mainPart?.host || `${machine.slug}.local`
+  const machineAddress =
+    isOnline && connectedOrigin
+      ? connectedOrigin
       : formatSimulationHost(machine.slug, "main");
 
-  const resolvedLiveToken = localApiKeyHint ?? apiClient?.getCapabilityToken() ?? null;
+  const resolvedLiveToken =
+    isOnline ? (localApiKeyHint ?? apiClient?.getCapabilityToken() ?? null) : null;
   const activeApiKey = useMemo(
     () =>
       resolvedLiveToken && keySeed === 1
@@ -157,8 +211,8 @@ export function PythonConnectPanel({
         : buildLocalKey(machine.slug, keySeed + machine.slug.length),
     [keySeed, machine.slug, resolvedLiveToken],
   );
-
   const maskedApiKey = `${activeApiKey.slice(0, 12)}••••••••${activeApiKey.slice(-4)}`;
+
   const components = useMemo(() => robotConfig?.components ?? [], [robotConfig]);
   const frameTree = useMemo(() => resolveMachineFrameTree(robotConfig), [robotConfig]);
 
@@ -166,12 +220,11 @@ export function PythonConnectPanel({
     if (frameTree.nodes.length === 0) return ["world (empty)"];
     return frameTree.nodes.map((n) => {
       const [x, y, z] = n.localTranslationMm;
-      const offsetParts: string[] = [];
-      if (x !== 0) offsetParts.push(`x=${x}mm`);
-      if (y !== 0) offsetParts.push(`y=${y}mm`);
-      if (z !== 0) offsetParts.push(`z=${z}mm`);
-      const suffix = offsetParts.length > 0 ? ` (${offsetParts.join(", ")})` : "";
-      return `${n.parentId} -> ${n.id}${suffix}`;
+      const parts: string[] = [];
+      if (x !== 0) parts.push(`x=${x}mm`);
+      if (y !== 0) parts.push(`y=${y}mm`);
+      if (z !== 0) parts.push(`z=${z}mm`);
+      return `${n.parentId} -> ${n.id}${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
     });
   }, [frameTree.nodes]);
 
@@ -183,18 +236,7 @@ export function PythonConnectPanel({
     [components],
   );
   const gripperComp = useMemo(
-    () =>
-      components.find(
-        (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
-      ),
-    [components],
-  );
-  const cameraComp = useMemo(
-    () => components.find((c) => c.category === "vision" || c.model.includes("camera")),
-    [components],
-  );
-  const imuComp = useMemo(
-    () => components.find((c) => c.model.includes("imu")),
+    () => components.find((c) => c.model === "sim.gripper" || c.model.includes("gripper")),
     [components],
   );
   const hasMobileBase = useMemo(
@@ -206,87 +248,202 @@ export function PythonConnectPanel({
     [components, machine.archetype, robotLabel],
   );
   const isMobileManipulator = robotLabel === "Hera M6" || (hasMobileBase && Boolean(armComp));
+  const isPureAmr = robotLabel === "Lagari R2" || (hasMobileBase && !armComp);
   const isBimanual = robotLabel === "Laocoon B8";
 
   const scriptFilename = `${machine.slug.replace(/[^a-z0-9_-]/gi, "_")}.py`;
   const envSetupCommand = `uv init ${machine.slug}-app && cd ${machine.slug}-app && uv add hiyelx`;
-  const connectScaffoldCommand = useMemo(() => {
-    const parts = [
-      `uv run hiyelx connect init ./${machine.slug}-app`,
-      `--machine-name "${machine.name}"`,
-    ];
-    if (connectedOrigin) {
-      parts.push(`--address ${connectedOrigin}`);
-    }
-    return `${parts.join(" ")} && uv run hiyelx connect check ./${machine.slug}-app`;
-  }, [connectedOrigin, machine.name, machine.slug]);
 
   const apiKeyJsonPreview = useMemo(
     () =>
       JSON.stringify(
         {
-          ...(connectedOrigin ? { address: connectedOrigin } : {}),
+          address: isOnline && connectedOrigin ? connectedOrigin : "http://127.0.0.1:8765",
           key_id: "machine-default",
           key: revealKey ? activeApiKey : "<your-local-api-key>",
         },
         null,
         2,
       ),
-    [activeApiKey, connectedOrigin, revealKey],
+    [activeApiKey, connectedOrigin, isOnline, revealKey],
   );
 
   const apiKeyJsonForCopy = useMemo(
     () =>
       JSON.stringify(
         {
-          ...(connectedOrigin ? { address: connectedOrigin } : { address: "http://127.0.0.1:8765" }),
+          address: isOnline && connectedOrigin ? connectedOrigin : "http://127.0.0.1:8765",
           key_id: "machine-default",
           key: activeApiKey,
         },
         null,
         2,
       ),
-    [activeApiKey, connectedOrigin],
+    [activeApiKey, connectedOrigin, isOnline],
   );
 
-  const recipes = useMemo<readonly ScriptRecipe[]>(() => {
+  // 3 focused, robot-adapted starter templates
+  const templates = useMemo<readonly StarterTemplateSpec[]>(() => {
     const armId = armComp?.id ?? "arm-1";
     const gripperId = gripperComp?.id ?? "gripper-1";
-    const targetFrameId =
-      gripperComp && gripperComp.frame?.parent === armId ? gripperId : armId;
-    const connectExpr = connectedOrigin
-      ? 'Machine.connect(api_key_file="api-key.json")'
-      : 'Machine.connect(ADDRESS, api_key_file="api-key.json" if ADDRESS.startswith("http://") else None)';
+    const targetFrameId = gripperComp && gripperComp.frame?.parent === armId ? gripperId : armId;
 
-    // 1. Quickstart CLI
+    const pickX = robotLabel === "Kouros S5" ? 0.22 : isBimanual ? 0.26 : 0.28;
+    const pickY = isBimanual ? 0.18 : -0.1;
+    const pickZ = isBimanual ? 0.28 : 0.16;
+    const placeX = robotLabel === "Kouros S5" ? -0.18 : isBimanual ? 0.26 : -0.24;
+    const placeY = isBimanual ? -0.18 : 0.14;
+    const placeZ = isBimanual ? 0.28 : 0.12;
+    const liftZ = Number((Math.max(pickZ, placeZ) + 0.16).toFixed(2));
+
+    const helloCode = `"""First handshake & resource discovery for ${machine.name}."""
+import asyncio
+from hiyelx import Machine
+
+async def main() -> None:
+    async with await Machine.connect(api_key_file="api-key.json") as machine:
+        state = await machine.state()
+        print(f"Connected: {state.machine_name} (rev={state.revision})")
+        print("Resources:", await machine.resources())
+        print("Target frames:", await machine.motion.frames())
+
+if __name__ == "__main__":
+    asyncio.run(main())`;
+
+    let primaryTemplate: StarterTemplateSpec;
+    if (isPureAmr) {
+      primaryTemplate = {
+        id: "primary_motion",
+        label: "Navigation Patrol",
+        filename: "navigate_patrol.py",
+        goal: "Drive a 3-waypoint autonomous loop and watch the rover move live in Operate.",
+        runCommand: "uv run python navigate_patrol.py",
+        expectedOutput:
+          "Navigating -> station-a -> station-b -> origin\nPatrol finished at: pose(x=0.00, y=0.00, theta=0.00)",
+        code: `"""First autonomous waypoint loop for ${machine.name}."""
+import asyncio
+from hiyelx import Machine
+
+WAYPOINTS = [
+    ("station-a", 0.85, 0.50, 0.0),
+    ("station-b", 0.80, -0.55, -1.57),
+    ("origin", 0.0, 0.0, 0.0),
+]
+
+async def run_patrol() -> None:
+    async with await Machine.connect(api_key_file="api-key.json") as machine:
+        base = machine.base("mobile-base")
+        try:
+            for name, x, y, theta in WAYPOINTS:
+                print(f"Navigating -> {name} ({x:.2f} m, {y:.2f} m)")
+                await base.move_to(x, y, theta=theta, label=name)
+            await base.stop()
+            print("Patrol finished at:", await base.pose())
+        except Exception as exc:
+            await machine.safe_stop(reason=f"patrol error: {exc}")
+            raise
+
+if __name__ == "__main__":
+    asyncio.run(run_patrol())`,
+      };
+    } else if (isMobileManipulator) {
+      primaryTemplate = {
+        id: "primary_motion",
+        label: "Mobile Tending",
+        filename: "mobile_tending.py",
+        goal: "Drive to Infeed, grasp a billet, carry it to the CNC dock, and return home.",
+        runCommand: "uv run python mobile_tending.py",
+        expectedOutput:
+          "Transit -> Infeed Shelf (pick) -> CNC Dock (load)\nMobile tending cycle complete!",
+        code: `"""First mobile tending cycle for ${machine.name}."""
+import asyncio
+from hiyelx import Machine
+
+async def tend_machine() -> None:
+    async with await Machine.connect(api_key_file="api-key.json") as machine:
+        base = machine.base("mobile-base")
+        arm = machine.arm("${armId}")
+        gripper = machine.gripper("${gripperId}")
+        try:
+            await machine.world.set_box("billet", 0.70, 0.35, 0.36, size_m=(0.05, 0.05, 0.045), color="#2563eb")
+            await base.move_to(0.45, 0.35, theta=0.0, label="infeed")
+            await machine.motion.move_to(0.28, 0.0, 0.36, frame="${targetFrameId}", stream=True, label="pick")
+            await gripper.close()
+            await machine.world.attach_box("billet", parent="${gripperId}", z_offset_m=0.04, size_m=(0.05, 0.05, 0.045))
+            await arm.zero()
+            await base.move_to(0.45, -0.35, theta=0.0, label="cnc-dock")
+            await machine.motion.move_to(0.28, 0.0, 0.36, frame="${targetFrameId}", stream=True, label="place")
+            await gripper.open()
+            await machine.world.set_box("billet", 0.70, -0.35, 0.36, size_m=(0.05, 0.05, 0.045), color="#10b981")
+            await arm.zero()
+            print("Mobile tending cycle complete!")
+        except Exception as exc:
+            await machine.safe_stop(reason=f"mobile_tending error: {exc}")
+            raise
+
+if __name__ == "__main__":
+    asyncio.run(tend_machine())`,
+      };
+    } else {
+      primaryTemplate = {
+        id: "primary_motion",
+        label: "Basic Pick & Place",
+        filename: "pick_and_place.py",
+        goal: "Spawn a cube, pick it up, move across the cell, release it, and return to zero.",
+        runCommand: "uv run python pick_and_place.py",
+        expectedOutput:
+          "Spawned blue-cube · pick → grasp → place\nPick & Place cycle complete!",
+        code: `"""First Pick & Place movement for ${machine.name}."""
+import asyncio
+from hiyelx import Machine
+
+PICK_POS = (${pickX}, ${pickY}, ${pickZ})   # meters (X, Y, Z)
+PLACE_POS = (${placeX}, ${placeY}, ${placeZ})
+SAFE_Z = ${liftZ}
+
+async def run_pick_and_place() -> None:
+    async with await Machine.connect(api_key_file="api-key.json") as machine:
+        arm = machine.arm("${armId}")
+        gripper = machine.gripper("${gripperId}")
+        try:
+            await machine.world.set_box("blue-cube", *PICK_POS, size_m=(0.048, 0.048, 0.048), color="#2563eb")
+            await gripper.open()
+            await machine.motion.move_to(PICK_POS[0], PICK_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="pre-pick")
+            await machine.motion.move_to(*PICK_POS, frame="${targetFrameId}", stream=True, label="pick")
+            await gripper.close()
+            await machine.world.attach_box("blue-cube", parent="${gripperId}", z_offset_m=0.04, size_m=(0.048, 0.048, 0.048))
+            await machine.motion.move_to(PICK_POS[0], PICK_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="lift")
+            await machine.motion.move_to(PLACE_POS[0], PLACE_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="pre-place")
+            await machine.motion.move_to(*PLACE_POS, frame="${targetFrameId}", stream=True, label="place")
+            await gripper.open()
+            await machine.world.set_box("blue-cube", *PLACE_POS, size_m=(0.048, 0.048, 0.048), color="#10b981")
+            await arm.zero()
+            print("Pick & Place cycle complete!")
+        except Exception as exc:
+            await machine.safe_stop(reason=f"pick_and_place error: {exc}")
+            raise
+
+if __name__ == "__main__":
+    asyncio.run(run_pick_and_place())`,
+      };
+    }
+
     const quickLines = [
-      `"""Quickstart CLI for ${machine.name} using the HIYELX Python SDK."""`,
+      `"""Quick single-command CLI for ${machine.name}."""`,
       "import asyncio",
-      ...(connectedOrigin ? [] : ["import os"]),
       "import sys",
       "from hiyelx import Machine",
       "",
-    ];
-    if (!connectedOrigin) {
-      quickLines.push(
-        'ADDRESS = os.environ.get("HIYELX_MACHINE_ADDRESS", "robot/robot.yaml")  # or api-key.json via hiyelx studio --web',
-        "",
-      );
-    }
-    quickLines.push(
       "async def main() -> None:",
       '    cmd = sys.argv[1] if len(sys.argv) > 1 else "resources"',
-      `    async with await ${connectExpr} as machine:`,
+      '    async with await Machine.connect(api_key_file="api-key.json") as machine:',
       '        if cmd == "resources":',
       "            print(await machine.resources())",
-    );
+    ];
     if (armComp) {
       quickLines.push(
         '        elif cmd == "wave":',
-        `            arm = machine.arm("${armId}")`,
-        '            await arm.move_joints([0, -45, -30, 0, 60, 0], label="wave")',
-        '        elif cmd == "move":',
-        `            await machine.motion.move_to(0.30, 0.05, 0.45, frame="${targetFrameId}")`,
+        `            await machine.arm("${armId}").move_joints([0, -45, -30, 0, 60, 0], label="wave")`,
         '        elif cmd == "zero":',
         `            await machine.arm("${armId}").zero()`,
       );
@@ -295,245 +452,72 @@ export function PythonConnectPanel({
       quickLines.push(
         '        elif cmd == "grip":',
         `            await machine.gripper("${gripperId}").close()`,
-        `            await machine.world.attach_box("payload-1", parent="${gripperId}")`,
-        '        elif cmd == "release":',
+        '        elif cmd == "open":',
         `            await machine.gripper("${gripperId}").open()`,
-        '            await machine.world.remove("payload-1")',
       );
     }
     if (hasMobileBase) {
       quickLines.push(
         '        elif cmd == "drive":',
-        '            base = machine.base("mobile-base")',
-        '            await base.move_straight(0.45, label="forward-test")',
-        '            print("Pose:", await base.pose())',
+        '            await machine.base("mobile-base").move_straight(0.45, label="forward")',
       );
     }
     quickLines.push(
       '        elif cmd == "box":',
-      '            await machine.world.set_box("pallet-box-0", x=0.32, y=0.08, z=0.04)',
-      "        else:",
-      '            print(f"Unknown command: {cmd}")',
+      '            await machine.world.set_box("test-cube", 0.30, 0.06, 0.04)',
       "",
       'if __name__ == "__main__":',
       "    asyncio.run(main())",
     );
 
-    const list: ScriptRecipe[] = [
+    return [
+      {
+        id: "hello_robot",
+        label: "Hello Robot",
+        filename: "hello_robot.py",
+        goal: "Confirm your connection, print declared resources, and inspect target frames.",
+        runCommand: "uv run python hello_robot.py",
+        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]`,
+        code: helloCode,
+      },
+      primaryTemplate,
       {
         id: "quickstart",
         label: "Quickstart CLI",
         filename: scriptFilename,
-        goal: "Connect, list resources, and send single test commands (wave, zero, grip, box) from your terminal.",
-        runCommand: `uv run python ${scriptFilename} resources`,
+        goal: "Trigger single commands (resources, wave, zero, grip, box) from your terminal.",
+        runCommand: `uv run python ${scriptFilename} ${armComp ? "wave" : hasMobileBase ? "drive" : "resources"}`,
+        expectedOutput: "Command acknowledged · watch Operate (3D) update live.",
         code: quickLines.join("\n"),
       },
     ];
-
-    // 2. Pick & Place (for manipulators, bimanual, mobile manipulators, or any arm+gripper machine)
-    if (armComp || !hasMobileBase) {
-      const pickX = robotLabel === "Kouros S5" ? 0.22 : isBimanual ? 0.26 : 0.28;
-      const pickY = isBimanual ? 0.18 : -0.10;
-      const pickZ = isBimanual ? 0.28 : 0.16;
-      const placeX = robotLabel === "Kouros S5" ? -0.18 : isBimanual ? 0.26 : -0.24;
-      const placeY = isBimanual ? -0.18 : 0.14;
-      const placeZ = isBimanual ? 0.28 : 0.12;
-      const liftZ = Number((Math.max(pickZ, placeZ) + 0.16).toFixed(2));
-
-      const pnpLines = [
-        `"""Step-by-step Pick & Place tutorial for ${machine.name}${robotLabel ? ` (${robotLabel})` : ""}."""`,
-        "import asyncio",
-        "from hiyelx import Machine",
-        "",
-        "PICK_POS = " + `(${pickX}, ${pickY}, ${pickZ})   # meters (X, Y, Z in world frame)`,
-        "PLACE_POS = " + `(${placeX}, ${placeY}, ${placeZ})  # Green drop zone`,
-        `SAFE_Z = ${liftZ}                         # Clearance height above obstacles`,
-        "",
-        "async def run_pick_and_place() -> None:",
-        '    # 1. Connect using api-key.json exported by `hiyelx studio --web --write-credentials api-key.json`',
-        '    async with await Machine.connect(api_key_file="api-key.json") as machine:',
-        `        arm = machine.arm("${armId}")`,
-        `        gripper = machine.gripper("${gripperId}")`,
-        ...(isMobileManipulator ? ['        base = machine.base("mobile-base")'] : []),
-        "",
-        "        try:",
-        "            # 2. Spawn a visible blue cube in the 3D Scene (watch live in Operate tab)",
-        '            await machine.world.set_box(',
-        '                "blue-cube", *PICK_POS, size_m=(0.048, 0.048, 0.048), color="#2563eb"',
-        "            )",
-        "            await gripper.open()",
-        "",
-        ...(isMobileManipulator
-          ? [
-              "            # 2b. (Hera M6) Drive mobile base to Infeed Shelf before reaching",
-              '            await base.move_to(0.45, 0.35, theta=0.0, label="approach-infeed")',
-              "",
-            ]
-          : []),
-        "            # 3. Approach above the cube, then descend smoothly",
-        `            await machine.motion.move_to(PICK_POS[0], PICK_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="pre-pick")`,
-        `            await machine.motion.move_to(*PICK_POS, frame="${targetFrameId}", stream=True, label="pick")`,
-        "",
-        "            # 4. Close gripper and attach the cube to the tool frame",
-        "            await gripper.close()",
-        `            await machine.world.attach_box("blue-cube", parent="${gripperId}", z_offset_m=0.04, size_m=(0.048, 0.048, 0.048))`,
-        '            print("Grasped blue-cube!")',
-        "",
-        "            # 5. Lift safely and transit to the target drop zone",
-        `            await machine.motion.move_to(PICK_POS[0], PICK_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="lift")`,
-        ...(isMobileManipulator
-          ? [
-              "            # 5b. (Hera M6) Transit base to CNC Chuck Drop station",
-              '            await base.move_to(0.45, -0.35, theta=0.0, label="transit-cnc")',
-            ]
-          : []),
-        `            await machine.motion.move_to(PLACE_POS[0], PLACE_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="pre-place")`,
-        `            await machine.motion.move_to(*PLACE_POS, frame="${targetFrameId}", stream=True, label="place")`,
-        "",
-        "            # 6. Release cube onto the drop zone and return home",
-        "            await gripper.open()",
-        '            await machine.world.set_box("blue-cube", *PLACE_POS, size_m=(0.048, 0.048, 0.048), color="#10b981")',
-        `            await machine.motion.move_to(PLACE_POS[0], PLACE_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="retreat")`,
-        "            await arm.zero()",
-        '            print("Pick & Place cycle complete!")',
-        "        except Exception as exc:",
-        '            await machine.safe_stop(reason=f"pick_and_place error: {exc}")',
-        "            raise",
-        "",
-        'if __name__ == "__main__":',
-        "    asyncio.run(run_pick_and_place())",
-      ];
-
-      list.push({
-        id: "pick_and_place",
-        label: isMobileManipulator ? "Mobile Pick & Place" : "Pick & Place",
-        filename: "pick_and_place.py",
-        goal: isMobileManipulator
-          ? "Drive Hera M6 to the infeed station, pick a billet, transit to the drop dock, and place it safely."
-          : "Complete beginner Pick & Place cycle: spawn cube → approach → grasp → lift → place → return home with safe_stop().",
-        runCommand: "uv run python pick_and_place.py",
-        code: pnpLines.join("\n"),
-      });
-    }
-
-    // 3. Mobile Navigation Patrol (for Lagari R2 & Hera M6)
-    if (hasMobileBase) {
-      const navCode = `"""Autonomous waypoint patrol for ${machine.name} (${robotLabel ?? "Mobile Base"})."""
-import asyncio
-from hiyelx import Machine
-
-WAYPOINTS = [
-    ("station-a", 0.88, 0.55, 0.0),
-    ("station-b", 0.82, -0.58, -1.57),
-    ("charging-dock", -0.62, -0.38, 3.14),
-    ("origin", 0.0, 0.0, 0.0),
-]
-
-async def run_patrol() -> None:
-    async with await Machine.connect(api_key_file="api-key.json") as machine:
-        base = machine.base("mobile-base")
-        try:
-            print("Starting pose:", await base.pose())
-            for name, x, y, theta in WAYPOINTS:
-                print(f"Navigating -> {name} ({x:.2f} m, {y:.2f} m)")
-                await base.move_to(x, y, theta=theta, label=name)
-                await asyncio.sleep(0.4)
-
-            # Fine docking maneuver
-            await base.move_straight(0.15, label="dock-in")
-            await base.spin(90.0, label="align-yaw")
-            await base.stop()
-            print("Patrol finished at:", await base.pose())
-        except Exception as exc:
-            await machine.safe_stop(reason=f"patrol error: {exc}")
-            raise
-
-if __name__ == "__main__":
-    asyncio.run(run_patrol())`;
-
-      list.push({
-        id: "navigation",
-        label: "Navigation Patrol",
-        filename: "navigate_patrol.py",
-        goal: "Drive between Station A, Station B, and Charging Dock using base.move_to(), move_straight(), and spin().",
-        runCommand: "uv run python navigate_patrol.py",
-        code: navCode,
-      });
-    }
-
-    // 4. Sensors & Extensible Loop
-    const camId = cameraComp?.id ?? "wrist_camera";
-    const imuId = imuComp?.id ?? "wrist_imu";
-    const sensorCode = `"""Read live state & sensor telemetry from ${machine.name} (extend with OpenCV / AI)."""
-import asyncio
-from hiyelx import Machine
-
-async def main() -> None:
-    async with await Machine.connect(api_key_file="api-key.json") as machine:
-        state = await machine.state()
-        print(f"Machine revision={state.revision}, resources={[r.id for r in state.resources]}")
-        ${armComp ? `print("Joint angles:", await machine.arm("${armId}").joint_positions())` : ""}
-        ${hasMobileBase ? `print("Base pose:", await machine.base("mobile-base").pose())` : ""}
-        ${imuComp ? `print("IMU reading:", await machine.imu("${imuId}").read())` : `# imu = await machine.imu("${imuId}").read()`}
-        ${cameraComp ? `frame = await machine.camera("${camId}").capture()\n        print(f"Camera frame: {frame.width}x{frame.height}")` : `# frame = await machine.camera("${camId}").capture()`}
-
-if __name__ == "__main__":
-    asyncio.run(main())`;
-
-    list.push({
-      id: "sensors",
-      label: "Sensors & Telemetry",
-      filename: "read_sensors.py",
-      goal: "Poll machine state, joints/odometry, IMU readings, and RGB-D camera frames for custom closed-loop scripts.",
-      runCommand: "uv run python read_sensors.py",
-      code: sensorCode,
-    });
-
-    return list;
   }, [
     armComp,
-    cameraComp,
-    connectedOrigin,
+    components,
     gripperComp,
     hasMobileBase,
-    imuComp,
     isBimanual,
     isMobileManipulator,
+    isPureAmr,
     machine.name,
     robotLabel,
     scriptFilename,
   ]);
 
-  const activeRecipe = useMemo(
-    () => recipes.find((r) => r.id === activeRecipeId) ?? recipes[0]!,
-    [activeRecipeId, recipes],
+  const activeTemplate = useMemo(
+    () => templates.find((t) => t.id === activeTemplateId) ?? templates[0]!,
+    [activeTemplateId, templates],
   );
 
-  const quickCliCommands = useMemo(() => {
-    const cmds = [`uv run python ${scriptFilename} resources`];
-    if (armComp) {
-      cmds.push(`uv run python ${scriptFilename} wave`);
-      cmds.push(`uv run python ${scriptFilename} zero`);
-    }
-    if (gripperComp) {
-      cmds.push(`uv run python ${scriptFilename} grip`);
-    }
-    if (hasMobileBase) {
-      cmds.push(`uv run python ${scriptFilename} drive`);
-    }
-    cmds.push(`uv run python ${scriptFilename} box`);
-    return cmds;
-  }, [armComp, gripperComp, hasMobileBase, scriptFilename]);
-
   function pushLog(entry: Omit<ActionLogEntry, "id" | "time">) {
-    const now = new Date().toLocaleTimeString([], {
+    const time = new Date().toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
     });
     setActionLog((prev) => [
-      { ...entry, id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, time: now },
-      ...prev.slice(0, 7),
+      { ...entry, id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, time },
+      ...prev.slice(0, 4),
     ]);
   }
 
@@ -542,12 +526,11 @@ if __name__ == "__main__":
       void navigator.clipboard.writeText(text);
     }
     setCopiedId(id);
-    if (id === "env" || id === "kit") setCompletedSteps((s) => ({ ...s, env: true }));
-    if (id === "apikeyjson" || id === "key" || id === "addr") {
-      setCompletedSteps((s) => ({ ...s, creds: true }));
+    if (id === "env" || id === "apikeyjson" || id === "key") {
+      setProgress((p) => ({ ...p, ide: true }));
     }
-    if (id === "script" || id.startsWith("cli-")) {
-      setCompletedSteps((s) => ({ ...s, script: true }));
+    if (id === "script" || id === "run-cmd") {
+      setProgress((p) => ({ ...p, script: true }));
     }
     onStatusMessage?.(`Copied ${label} to clipboard.`);
     window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1400);
@@ -557,7 +540,7 @@ if __name__ == "__main__":
     setPinging(true);
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      if (apiClient && connectedOrigin) {
+      if (apiClient && connectedOrigin && isOnline) {
         const [meta, sessions] = await Promise.all([
           apiClient.fetchMeta(),
           apiClient.fetchSessions(),
@@ -575,9 +558,10 @@ if __name__ == "__main__":
         );
         setPingResponse({
           status: "online",
+          configValid: Boolean(robotConfig),
           answeredAt: new Date().toISOString(),
           latencyMs: elapsed,
-          transport: `Loopback StudioHost (v${meta.app_version}) · ${sessions.length} live session(s)`,
+          transport: `Loopback StudioHost (v${meta.app_version}) · ${sessions.length} session(s)`,
           machine: machine.slug,
           address: connectedOrigin,
           resources: components.map((c) => `${c.id} (${c.model})`),
@@ -586,9 +570,9 @@ if __name__ == "__main__":
           safeStopReady: true,
         });
         pushLog({
-          label: "PING /api/v1/meta",
+          label: "PING",
           mode: "LIVE",
-          detail: `200 OK · ${elapsed} ms · v${meta.app_version} · ${components.length} resources`,
+          detail: `200 OK · ${elapsed} ms · ${components.length} resources`,
           pythonCall: "await machine.resources()",
         });
         onStatusMessage?.(`Machine "${machine.name}" answered live on ${connectedOrigin}.`);
@@ -596,11 +580,12 @@ if __name__ == "__main__":
       }
 
       if (!robotConfig) {
-        const errText = "robot.yaml has validation errors. Fix schema issues in Builder or Code first.";
+        const errText = "robot.yaml has validation errors. Fix schema issues in Configure first.";
         setPingResponse({
           status: "error",
+          configValid: false,
           answeredAt: new Date().toISOString(),
-          latencyMs: 1,
+          latencyMs: 0,
           transport: "Local HIYELX Validator",
           machine: machine.slug,
           address: machineAddress,
@@ -609,40 +594,36 @@ if __name__ == "__main__":
           safeStopReady: false,
           error: errText,
         });
-        pushLog({ label: "PING (Schema Check)", mode: "ERROR", detail: errText });
+        pushLog({ label: "PING", mode: "ERROR", detail: errText });
         return;
       }
 
-      const elapsed = Math.max(
-        1,
-        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
-      );
+      const offlineMsg =
+        "StudioHost is not connected. Run Step 1 (`uv run hiyelx studio --web --port 8765 --write-credentials api-key.json`) and attach the Launch URL.";
       setPingResponse({
-        status: "online",
+        status: "offline",
+        configValid: true,
         answeredAt: new Date().toISOString(),
-        latencyMs: elapsed,
-        transport: isHardware
-          ? "Hardware Preflight (Local-First)"
-          : `Local ${simEngine.brandName} Runtime (127.0.0.1)`,
+        latencyMs: 0,
+        transport: `StudioHost Not Connected (${simEngine.brandName})`,
         machine: machine.slug,
         address: machineAddress,
         resources: components.map((c) => `${c.id} (${c.model})`),
         frameTree: frameLinks,
-        safeStopReady: true,
+        safeStopReady: false,
+        error: offlineMsg,
       });
       pushLog({
-        label: "PING (Local Preview)",
-        mode: "PREVIEW",
-        detail: `${elapsed} ms · ${components.length} resources valid · safe_stop ready`,
-        pythonCall: "await machine.resources()",
+        label: "PING (Offline)",
+        mode: "ERROR",
+        detail: `StudioHost offline · robot.yaml valid (${components.length} resources)`,
       });
-      onStatusMessage?.(`Machine "${machine.name}" answered (${components.length} resources ready).`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Machine did not respond.";
       setPingResponse({
         status: "error",
         answeredAt: new Date().toISOString(),
-        latencyMs: 1,
+        latencyMs: 0,
         transport: connectedOrigin ?? "Local",
         machine: machine.slug,
         address: machineAddress,
@@ -663,31 +644,23 @@ if __name__ == "__main__":
     payload: LiveMachineCommandPayload,
     pythonCall: string,
   ) {
+    if (!apiClient || !connectedOrigin || !isOnline) return;
     setRunningAction(actionId);
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      if (apiClient && connectedOrigin) {
-        const nextState = await apiClient.sendMachineCommand(payload);
-        const elapsed = Math.max(
-          1,
-          Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
-        );
-        pushLog({
-          label,
-          mode: "LIVE",
-          detail: `Executed on ${connectedOrigin} (${elapsed} ms · rev ${nextState.revision})`,
-          pythonCall,
-        });
-        onStatusMessage?.(`${label} executed live (rev ${nextState.revision}).`);
-      } else {
-        pushLog({
-          label,
-          mode: "PREVIEW",
-          detail: `StudioHost not attached — payload validated (${JSON.stringify(payload)})`,
-          pythonCall,
-        });
-        onStatusMessage?.(`${label}: preview only. Launch StudioHost to drive the 3D stage live.`);
-      }
+      const nextState = await apiClient.sendMachineCommand(payload);
+      const elapsed = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+      );
+      pushLog({
+        label,
+        mode: "LIVE",
+        detail: `${elapsed} ms · rev ${nextState.revision}`,
+        pythonCall,
+      });
+      setProgress((p) => ({ ...p, script: true }));
+      onStatusMessage?.(`${label} executed live (rev ${nextState.revision}).`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Command failed.";
       pushLog({ label, mode: "ERROR", detail: msg, pythonCall });
@@ -696,221 +669,261 @@ if __name__ == "__main__":
     }
   }
 
-  const stepIndicators = [
-    { num: 1, label: "Install SDK", done: completedSteps.env },
-    { num: 2, label: "Credentials", done: completedSteps.creds || Boolean(connectedOrigin) },
-    { num: 3, label: "Ping & Test", done: pingResponse?.status === "online" },
-    { num: 4, label: "Run in IDE", done: completedSteps.script },
-  ];
+  const steps = [
+    { id: 1, label: "Connect StudioHost", done: isOnline },
+    { id: 2, label: "Setup IDE & Key", done: progress.ide || isOnline },
+    { id: 3, label: "First Movement", done: progress.script || pingResponse?.status === "online" },
+  ] as const;
 
-  const statusPill =
-    effectiveStatus === "online"
-      ? { label: "ONLINE · LIVE", cls: "border-emerald-200 bg-emerald-50 text-emerald-700", dot: "bg-emerald-500" }
-      : effectiveStatus === "offline"
-        ? { label: "OFFLINE", cls: "border-rose-200 bg-rose-50 text-rose-700", dot: "bg-rose-500" }
-        : { label: "SIM READY", cls: "border-blue-200 bg-blue-50 text-blue-700", dot: "bg-blue-500" };
+  const statusPill = isOnline
+    ? { label: "ONLINE · LIVE", cls: "border-emerald-200 bg-emerald-50 text-emerald-700", dot: "bg-emerald-500" }
+    : isBusy
+      ? { label: "CONNECTING…", cls: "border-amber-200 bg-amber-50 text-amber-800", dot: "bg-amber-500" }
+      : { label: "OFFLINE", cls: "border-rose-200 bg-rose-50 text-rose-700", dot: "bg-rose-500" };
+
+  const activeIdeGuide = IDE_GUIDES[selectedIde];
 
   return (
-    <section
-      aria-label="Connect Python to Your Machine"
-      className="space-y-4"
-    >
-      {/* Top Status & Progress Card */}
-      <div className="overflow-hidden rounded-2xl border border-[#e2e5e9] bg-white shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eceef1] px-5 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#111317] text-emerald-400">
-              <Terminal className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-[#111317]">
-                  Connect Python to {machine.name}
-                </h2>
-                <span
-                  aria-label="Connect host live status"
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold ${statusPill.cls}`}
-                >
-                  <span className={`h-1.5 w-1.5 rounded-full ${statusPill.dot}`} aria-hidden="true" />
-                  {statusPill.label}
+    <section aria-label="Connect Python to Your Machine" className="space-y-4">
+      {/* SINGLE CLEAN HEADER + 3-STEP PROGRESS BAR */}
+      <div className={studioCardClass(false, "overflow-hidden")}>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-base font-semibold tracking-tight text-[#111317]">
+                Connect {machine.name}
+              </h1>
+              <span
+                aria-label="Connect host live status"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-semibold ${statusPill.cls}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${statusPill.dot}`} aria-hidden="true" />
+                {statusPill.label}
+              </span>
+              {robotLabel && (
+                <span className="rounded-md border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[9.5px] text-slate-600">
+                  {robotLabel}
                 </span>
-                {robotLabel && (
-                  <span className="rounded-md border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600">
-                    {robotLabel}
-                  </span>
-                )}
-              </div>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                Follow the 4 steps below to connect <span className="font-mono font-semibold text-slate-700">hiyelx.Machine</span>{" "}
-                from VS Code, Cursor, or PyCharm, verify with live pings, and run your first{" "}
-                {hasMobileBase && !isMobileManipulator ? "Navigation Patrol" : "Pick & Place"} script.
-              </p>
+              )}
+              {isOnline && hostHealth?.latencyMs != null && (
+                <span className="font-mono text-[10px] text-emerald-700">
+                  {hostHealth.latencyMs} ms · {formatHostCheckedTime(hostHealth.lastCheckedAt)}
+                </span>
+              )}
             </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Link local <span className="font-mono text-[#111317]">StudioHost</span> to your IDE,
+              verify with Ping, and run your first template movement.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={STUDIO_DOCS_URL}
+              target="_blank"
+              rel="noreferrer"
+              className={studioButtonClass("secondary", "sm")}
+            >
+              <BookOpen className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              Docs
+              <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
+            </a>
             {onOpenTopology && (
               <button
                 type="button"
                 onClick={onOpenTopology}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-[#111317]"
+                className={studioButtonClass("secondary", "sm")}
               >
                 <Server className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                {isHardware ? "Edge Host" : "Local Host"}
+                Local Host
               </button>
             )}
             <button
               type="button"
               disabled={pinging}
-              onClick={() => {
-                void handlePingMachine();
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400"
+              onClick={() => void handlePingMachine()}
+              className={studioButtonClass("secondary", "sm")}
             >
-              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-              {pinging ? "Pinging Machine…" : "Ping Machine"}
+              <Zap className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              {pinging ? "Pinging…" : "Ping Machine"}
             </button>
+            {onOpenOperate && (
+              <button
+                type="button"
+                onClick={onOpenOperate}
+                className={studioButtonClass("primary", "sm", "font-semibold")}
+              >
+                <MonitorPlay className="h-3.5 w-3.5" aria-hidden="true" />
+                Open Operate
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Synced Host Telemetry + 4-Step Guided Progress Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 bg-[#fafafa] px-5 py-2.5 text-[10.5px]">
-          <div className="flex flex-wrap items-center gap-3 font-mono text-slate-600">
-            <span className="inline-flex items-center gap-1">
-              <Cpu className="h-3 w-3 text-slate-400" aria-hidden="true" />
-              {isHardware ? "Edge Hardware" : "Local Runtime"} ·{" "}
-              <strong className="text-[#111317]">{mainPart?.host || "127.0.0.1"}</strong>
-            </span>
-            <span className="text-slate-300">|</span>
-            <span>{simEngine.brandName}</span>
-            <span className="text-slate-300">|</span>
-            <span>
-              {components.length} res · {frameTree.nodes.length} tf
-            </span>
-          </div>
-
-          <ol
-            aria-label="Connect onboarding steps"
-            className="flex flex-wrap items-center gap-2 font-mono text-[10px]"
-          >
-            {stepIndicators.map((step, idx) => (
-              <li key={step.num} className="inline-flex items-center gap-1.5">
-                <span
-                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold ${
-                    step.done
-                      ? "bg-emerald-600 text-white"
-                      : "border border-slate-300 bg-white text-slate-600"
-                  }`}
-                >
-                  {step.done ? <Check className="h-2.5 w-2.5" aria-hidden="true" /> : step.num}
-                </span>
-                <span className={step.done ? "font-semibold text-emerald-700" : "text-slate-600"}>
-                  {step.label}
-                </span>
-                {idx < stepIndicators.length - 1 && (
-                  <ArrowRight className="h-2.5 w-2.5 text-slate-300" aria-hidden="true" />
-                )}
-              </li>
-            ))}
-          </ol>
-        </div>
-
-        {/* Inline Live StudioHost Bridge Attachment Strip */}
-        <div className="border-t border-[#eceef1] px-5 py-3">
-          {connectedOrigin ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
-              <span className="inline-flex items-center gap-2 font-medium">
-                <Wifi className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                Live StudioHost attached at{" "}
-                <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold">
-                  {connectedOrigin}
-                </code>{" "}
-                — Python scripts animate the 3D Stage in real time.
+        {/* Minimal 3-Step Strip */}
+        <ol
+          aria-label="Connect onboarding steps"
+          className="grid grid-cols-1 divide-y divide-[#eceef1] border-t border-[#eceef1] bg-[#fafafa] sm:grid-cols-3 sm:divide-x sm:divide-y-0"
+        >
+          {steps.map((step) => (
+            <li key={step.id} className="flex items-center gap-2.5 px-5 py-2.5 text-xs">
+              <span
+                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold ${
+                  step.done
+                    ? "bg-emerald-600 text-white"
+                    : "border border-[#d6dae0] bg-white text-slate-600"
+                }`}
+              >
+                {step.done ? <Check className="h-3 w-3" aria-hidden="true" /> : step.id}
               </span>
-              {onDisconnectLiveHost && (
+              <span className={step.done ? "font-semibold text-[#111317]" : "font-medium text-slate-600"}>
+                {step.label}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      {/* STEP 1: CONNECT LOCAL STUDIOHOST */}
+      <article aria-label="Step 1: Connect StudioHost" className={studioCardClass(false, "p-4")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="rounded-md bg-[#111317] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+              01
+            </span>
+            <h2 className="text-xs font-semibold text-[#111317]">
+              Start &amp; Attach Local StudioHost ({mainPart?.host || "127.0.0.1"})
+            </h2>
+          </div>
+          {isOnline && connectedOrigin && onDisconnectLiveHost ? (
+            <button
+              type="button"
+              onClick={onDisconnectLiveHost}
+              className={studioButtonClass("secondary", "xs")}
+            >
+              <Unplug className="h-3 w-3 text-slate-500" aria-hidden="true" />
+              Disconnect
+            </button>
+          ) : (
+            <span className="font-mono text-[10px] text-slate-400">
+              {simEngine.brandName} · Local-first · Zero cloud required
+            </span>
+          )}
+        </div>
+
+        {isOnline && connectedOrigin ? (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <Wifi className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              Connected to <code className="font-mono font-semibold">{connectedOrigin}</code>
+              {hostHealth?.hostVersion ? ` (v${hostHealth.hostVersion})` : ""} — IDE commands now
+              stream directly to Operate.
+            </span>
+            <span className="font-mono text-[10px] font-semibold text-emerald-700">Live</span>
+          </div>
+        ) : (
+          <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-12">
+            <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-7">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
+                  <Terminal className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  Run in your terminal
+                </span>
                 <button
                   type="button"
-                  onClick={onDisconnectLiveHost}
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                  aria-label="Copy StudioHost launch CLI"
+                  onClick={() => copyText("hostcli", STUDIO_HOST_CLI, "StudioHost CLI")}
+                  className={studioButtonClass("secondary", "xs")}
                 >
-                  <Unplug className="h-3 w-3" aria-hidden="true" />
-                  Disconnect
+                  {copiedId === "hostcli" ? (
+                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {copiedId === "hostcli" ? "Copied" : "Copy"}
                 </button>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2 rounded-xl border border-amber-200/80 bg-amber-50/60 p-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-semibold text-amber-950">
-                  Start local StudioHost to enable live Python → 3D Stage execution:
-                </p>
-                <div className="mt-1 flex items-center gap-1.5">
-                  <code className="truncate rounded-md bg-[#111317] px-2.5 py-1 font-mono text-[10px] text-emerald-300">
-                    {STUDIO_HOST_CLI}
-                  </code>
-                  <button
-                    type="button"
-                    aria-label="Copy StudioHost launch CLI"
-                    onClick={() => copyText("hostcli", STUDIO_HOST_CLI, "StudioHost CLI")}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-300 bg-white px-2 py-1 font-mono text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
-                  >
-                    {copiedId === "hostcli" ? (
-                      <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    {copiedId === "hostcli" ? "Copied" : "Copy"}
-                  </button>
-                </div>
               </div>
+              <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-2 font-mono text-[11px] text-[#111317]">
+                {STUDIO_HOST_CLI}
+              </pre>
+            </div>
+
+            <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-5">
+              <span className="block text-[11px] font-medium text-slate-600">
+                Paste the printed Launch URL
+              </span>
               {onConnectLaunchUrl && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (launchUrlDraft.trim()) onConnectLaunchUrl(launchUrlDraft.trim());
                   }}
-                  className="flex items-center gap-1.5 lg:w-[360px]"
+                  className="mt-1.5 flex items-center gap-1.5"
                 >
                   <input
                     type="text"
                     aria-label="Connect launch URL"
                     value={launchUrlDraft}
                     onChange={(e) => setLaunchUrlDraft(e.target.value)}
-                    placeholder="Paste http://127.0.0.1:8765/app/#capability=..."
-                    className="min-w-0 flex-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-slate-900 outline-none focus:border-[#111317]"
+                    placeholder="http://127.0.0.1:8765/app/#capability=..."
+                    className="min-w-0 flex-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
                   />
                   <button
                     type="submit"
-                    disabled={!launchUrlDraft.trim()}
-                    className="shrink-0 rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800 disabled:bg-slate-300"
+                    disabled={!launchUrlDraft.trim() || isBusy}
+                    className={studioButtonClass("primary", "sm", "font-semibold")}
                   >
-                    Attach
+                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isBusy ? "Connecting…" : "Attach"}
                   </button>
                 </form>
               )}
               {connectionError && (
-                <p className="w-full font-mono text-[10px] text-rose-700">{connectionError}</p>
+                <p role="alert" className="mt-1.5 font-mono text-[10px] text-rose-700">
+                  {connectionError}
+                </p>
               )}
             </div>
-          )}
-        </div>
-      </div>
+          </div>
+        )}
+      </article>
 
-      {/* Main 2-Column Interactive Workbench */}
+      {/* STEP 2: SETUP IDE & CREDENTIALS */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* LEFT COLUMN: Step 1 (Install SDK) + Step 2 (Address & Credentials) */}
-        <div className="space-y-4 lg:col-span-5">
-          {/* Step 1: Python Environment */}
-          <div className="rounded-2xl border border-[#e2e5e9] bg-white p-4 shadow-2xs">
+        <article
+          aria-label="Step 2: Setup Python and IDE"
+          className={studioCardClass(false, "space-y-3 p-4 lg:col-span-6")}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="rounded-md bg-[#111317] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                02
+              </span>
+              <h2 className="text-xs font-semibold text-[#111317]">Setup Python &amp; Your IDE</h2>
+            </div>
+            <StudioTabBar<IdeId>
+              ariaLabel="IDE setup guide selector"
+              size="xs"
+              activeId={selectedIde}
+              onChange={setSelectedIde}
+              tabs={[
+                { id: "vscode", label: "VS Code" },
+                { id: "cursor", label: "Cursor" },
+                { id: "pycharm", label: "PyCharm" },
+              ]}
+            />
+          </div>
+
+          <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[10px] font-semibold tracking-wider text-blue-600 uppercase">
-                1 · Python Environment (3.12+)
+              <span className="text-[11px] font-medium text-slate-600">
+                Create project &amp; install SDK
               </span>
               <button
                 type="button"
                 aria-label="Copy Python environment setup command"
                 onClick={() => copyText("env", envSetupCommand, "Python setup command")}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-[#111317]"
+                className={studioButtonClass("secondary", "xs")}
               >
                 {copiedId === "env" ? (
                   <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
@@ -920,387 +933,315 @@ if __name__ == "__main__":
                 {copiedId === "env" ? "Copied" : "Copy"}
               </button>
             </div>
-            <p className="mt-1 text-[11px] text-slate-500">
-              Create a project folder in VS Code, Cursor, or PyCharm and install the official{" "}
-              <span className="font-mono text-slate-700">hiyelx</span> package:
-            </p>
-            <pre className="mt-2 overflow-x-auto rounded-xl bg-[#0d1117] px-3 py-2 font-mono text-[11px] text-emerald-300">
+            <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-[#111317]">
               {envSetupCommand}
             </pre>
+          </div>
 
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <span className="font-mono text-[9.5px] font-semibold text-slate-500">
-                Or scaffold a ready workspace + verify in 1 command:
+          <div className="space-y-1.5">
+            <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#111317]">
+              <FolderCode className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+              {activeIdeGuide.label} quick steps
+              <span className="font-mono text-[9.5px] font-normal text-slate-400">
+                (Terminal: {activeIdeGuide.shortcut})
               </span>
+            </p>
+            <ol className="list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-slate-600">
+              {activeIdeGuide.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </div>
+        </article>
+
+        {/* Credentials Card */}
+        <article
+          aria-label="Step 2: Credentials"
+          className={studioCardClass(false, "space-y-2.5 p-4 lg:col-span-6")}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111317]">
+              <FileJson2 className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+              Credentials · <span className="font-mono">api-key.json</span>
+            </span>
+            <span
+              className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium ${
+                resolvedLiveToken
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-amber-200 bg-amber-50 text-amber-800"
+              }`}
+            >
+              {resolvedLiveToken ? "Live Token" : "Offline Placeholder"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5">
+              <div className="min-w-0">
+                <span className="block text-[9.5px] font-medium text-slate-400 uppercase">Address</span>
+                <span
+                  aria-label="Machine connection address"
+                  className="block truncate font-mono text-[10.5px] font-semibold text-[#111317]"
+                >
+                  {machineAddress}
+                </span>
+              </div>
               <button
                 type="button"
-                aria-label="Copy Connect Kit CLI command"
-                onClick={() => copyText("kit", connectScaffoldCommand, "Connect Kit CLI command")}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-[#111317]"
+                aria-label="Copy machine address"
+                onClick={() => copyText("addr", machineAddress, "Machine address")}
+                className={studioButtonClass("ghost", "xs", "p-1")}
               >
-                {copiedId === "kit" ? (
+                {copiedId === "addr" ? (
                   <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3 w-3" aria-hidden="true" />
                 )}
-                {copiedId === "kit" ? "Copied" : "Copy"}
               </button>
             </div>
-            <pre
-              aria-label="Connect Kit CLI command preview"
-              className="mt-1 overflow-x-auto rounded-xl bg-slate-900 px-3 py-2 font-mono text-[10px] text-sky-300"
-            >
-              {connectScaffoldCommand}
-            </pre>
-          </div>
 
-          {/* Step 2: Machine Address & Local API Key (`api-key.json`) */}
-          <div className="space-y-3 rounded-2xl border border-[#e2e5e9] bg-white p-4 shadow-2xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-[10px] font-semibold tracking-wider text-blue-600 uppercase">
-                2 · Address &amp; Local API Key
-              </span>
-              {resolvedLiveToken ? (
-                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-800">
-                  Live StudioHost Token
+            <div className="flex items-center justify-between gap-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5">
+              <div className="min-w-0">
+                <span className="flex items-center gap-1 text-[9.5px] font-medium text-slate-400 uppercase">
+                  <KeyRound className="h-2.5 w-2.5" aria-hidden="true" />
+                  API Key
                 </span>
-              ) : (
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600">
-                  Local Preview Key
-                </span>
-              )}
-            </div>
-
-            <div>
-              <span className="block text-[10.5px] font-semibold text-slate-600">
-                Machine Address
-              </span>
-              <div className="mt-1 flex items-center justify-between gap-2 rounded-xl border border-[#e2e5e9] bg-[#fafafa] px-3 py-1.5">
-                <span
-                  aria-label="Machine connection address"
-                  className="truncate font-mono text-[11px] font-semibold text-[#111317]"
-                >
-                  {machineAddress}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Copy machine address"
-                  onClick={() => copyText("addr", machineAddress, "Machine address")}
-                  className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#111317]"
-                >
-                  {copiedId === "addr" ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-600">
-                  <KeyRound className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                  Local API Key (Machine Default)
-                </span>
-                {!resolvedLiveToken && (
-                  <button
-                    type="button"
-                    onClick={() => setKeySeed((s) => s + 1)}
-                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 hover:underline"
-                  >
-                    <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
-                    Rotate
-                  </button>
-                )}
-              </div>
-              <div className="mt-1 flex items-center justify-between gap-1.5 rounded-xl border border-[#e2e5e9] bg-[#fafafa] px-3 py-1.5">
                 <span
                   aria-label="Machine local API key"
-                  className="truncate font-mono text-[11px] text-slate-800"
+                  className="block truncate font-mono text-[10.5px] text-slate-700"
                 >
                   {revealKey ? activeApiKey : maskedApiKey}
                 </span>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    aria-label={revealKey ? "Hide API key" : "Reveal API key"}
-                    onClick={() => setRevealKey((v) => !v)}
-                    className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#111317]"
-                  >
-                    {revealKey ? (
-                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Copy local API key"
-                    onClick={() => copyText("key", activeApiKey, "Local API key")}
-                    className="rounded-md p-1 text-slate-400 hover:bg-white hover:text-[#111317]"
-                  >
-                    {copiedId === "key" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
               </div>
-            </div>
-
-            {/* Copyable + Downloadable api-key.json */}
-            <div className="rounded-xl border border-[#e2e5e9] bg-[#fafafa] p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-slate-700">
-                  <FileJson2 className="h-3 w-3 text-blue-600" aria-hidden="true" />
-                  api-key.json
-                </span>
-                <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center">
+                <button
+                  type="button"
+                  aria-label={revealKey ? "Hide API key" : "Reveal API key"}
+                  onClick={() => setRevealKey((v) => !v)}
+                  className={studioButtonClass("ghost", "xs", "p-1")}
+                >
+                  {revealKey ? <EyeOff className="h-3 w-3" aria-hidden="true" /> : <Eye className="h-3 w-3" aria-hidden="true" />}
+                </button>
+                {!resolvedLiveToken && (
                   <button
                     type="button"
-                    aria-label="Copy api-key.json"
-                    onClick={() => copyText("apikeyjson", apiKeyJsonForCopy, "api-key.json")}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#e2e5e9] bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-[#111317]"
+                    aria-label="Rotate placeholder key"
+                    onClick={() => setKeySeed((s) => s + 1)}
+                    className={studioButtonClass("ghost", "xs", "p-1")}
                   >
-                    {copiedId === "apikeyjson" ? (
-                      <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    {copiedId === "apikeyjson" ? "Copied" : "Copy JSON"}
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    aria-label="Download api-key.json"
-                    onClick={() => {
-                      downloadTextFile("api-key.json", apiKeyJsonForCopy, "application/json");
-                      setCompletedSteps((s) => ({ ...s, creds: true }));
-                      onStatusMessage?.("Downloaded api-key.json.");
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#e2e5e9] bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:text-[#111317]"
-                  >
-                    <Download className="h-3 w-3" aria-hidden="true" />
-                    Save
-                  </button>
-                </div>
-              </div>
-              <pre
-                aria-label="API key JSON preview"
-                className="mt-1.5 overflow-x-auto rounded-lg bg-[#0d1117] px-2.5 py-2 font-mono text-[10px] leading-relaxed text-slate-200"
-              >
-                {apiKeyJsonPreview}
-              </pre>
-            </div>
-
-            {/* Active Frame Tree Summary */}
-            <div className="rounded-xl border border-[#e2e5e9] bg-[#fafafa] px-3 py-2">
-              <p className="font-mono text-[9.5px] font-semibold text-slate-500 uppercase">
-                Active Frame Tree ({frameTree.nodes.length} resource
-                {frameTree.nodes.length === 1 ? "" : "s"})
-              </p>
-              <div className="mt-1.5 flex flex-wrap gap-1">
-                {frameLinks.map((link) => (
-                  <span
-                    key={link}
-                    className="rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700"
-                  >
-                    {link}
-                  </span>
-                ))}
+                )}
               </div>
             </div>
           </div>
+
+          <div className="overflow-hidden rounded-lg border border-[#e2e5e9] bg-[#fafafa]">
+            <div className="flex items-center justify-between border-b border-[#eceef1] px-2.5 py-1.5">
+              <span className="font-mono text-[10px] font-medium text-slate-500">
+                Save next to your Python script
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="Copy api-key.json"
+                  onClick={() => copyText("apikeyjson", apiKeyJsonForCopy, "api-key.json")}
+                  className={studioButtonClass("secondary", "xs")}
+                >
+                  {copiedId === "apikeyjson" ? "Copied" : "Copy JSON"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Download api-key.json"
+                  onClick={() => {
+                    downloadTextFile("api-key.json", apiKeyJsonForCopy, "application/json");
+                    setProgress((p) => ({ ...p, ide: true }));
+                    onStatusMessage?.("Downloaded api-key.json.");
+                  }}
+                  className={studioButtonClass("primary", "xs")}
+                >
+                  <Download className="h-3 w-3" aria-hidden="true" />
+                  Download
+                </button>
+              </div>
+            </div>
+            <pre
+              aria-label="API key JSON preview"
+              className="overflow-x-auto bg-white px-3 py-2 font-mono text-[10.5px] leading-relaxed text-[#111317]"
+            >
+              {apiKeyJsonPreview}
+            </pre>
+          </div>
+        </article>
+      </div>
+
+      {/* STEP 3: VERIFY & RUN FIRST TEMPLATE MOVEMENT */}
+      <article
+        aria-label="Step 3: Verify and Run First Movement"
+        className={studioCardClass(false, "overflow-hidden")}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e5e9] bg-[#fafafa] px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="rounded-md bg-[#111317] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+              03
+            </span>
+            <div>
+              <h2 className="text-xs font-semibold text-[#111317]">
+                Verify &amp; Run Your First Template Movement
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Test connectivity with Ping or run a starter script from your IDE, then observe live
+                in <strong className="font-medium text-[#111317]">Operate</strong>.
+              </p>
+            </div>
+          </div>
+
+          <div
+            aria-label="Live API verification sandbox"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[9.5px] font-medium ${
+                isOnline
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-[#e2e5e9] bg-white text-slate-500"
+              }`}
+            >
+              {isOnline ? (
+                <Activity className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <Lock className="h-3 w-3 text-slate-400" aria-hidden="true" />
+              )}
+              {isOnline ? "Live Bridge Ready" : "Sandbox Locked · Offline"}
+            </span>
+            <button
+              type="button"
+              disabled={pinging}
+              onClick={() => void handlePingMachine()}
+              className={studioButtonClass("secondary", "xs")}
+            >
+              <Zap className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              Ping
+            </button>
+            {armComp && (
+              <>
+                <button
+                  type="button"
+                  disabled={!isOnline || runningAction !== null}
+                  title={isOnline ? "Send test wave pose" : "Connect StudioHost first."}
+                  onClick={() =>
+                    void handleRunQuickAction(
+                      "wave",
+                      "Wave Test",
+                      {
+                        action: "move_joints",
+                        component: armComp.id,
+                        units: "deg",
+                        values: [0, -45, -30, 0, 60, 0],
+                        label: "wave",
+                      },
+                      `await machine.arm("${armComp.id}").move_joints([0, -45, -30, 0, 60, 0])`,
+                    )
+                  }
+                  className={studioButtonClass("secondary", "xs")}
+                >
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  Wave Test
+                </button>
+                <button
+                  type="button"
+                  disabled={!isOnline || runningAction !== null}
+                  title={isOnline ? "Return arm to zero" : "Connect StudioHost first."}
+                  onClick={() =>
+                    void handleRunQuickAction(
+                      "zero",
+                      "Home",
+                      { action: "zero", component: armComp.id },
+                      `await machine.arm("${armComp.id}").zero()`,
+                    )
+                  }
+                  className={studioButtonClass("secondary", "xs")}
+                >
+                  Home
+                </button>
+              </>
+            )}
+            {isPureAmr && (
+              <button
+                type="button"
+                disabled={!isOnline || runningAction !== null}
+                title={isOnline ? "Return rover to zero origin" : "Connect StudioHost first."}
+                onClick={() =>
+                  void handleRunQuickAction(
+                    "zero-base",
+                    "Zero Base",
+                    { action: "zero" },
+                    'await machine.base("mobile-base").stop()',
+                  )
+                }
+                className={studioButtonClass("secondary", "xs")}
+              >
+                <Play className="h-3 w-3" aria-hidden="true" />
+                Zero Base
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!isOnline || runningAction !== null}
+              title={isOnline ? "Trigger safe_stop()" : "Connect StudioHost first."}
+              onClick={() =>
+                void handleRunQuickAction(
+                  "safe-stop",
+                  "Safe Stop",
+                  { action: "safe_stop", reason: "Connect test safe stop" },
+                  'await machine.safe_stop(reason="operator test")',
+                )
+              }
+              className={studioButtonClass("danger", "xs")}
+            >
+              <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+              Safe Stop
+            </button>
+          </div>
         </div>
 
-        {/* RIGHT COLUMN: Step 3 (Live Ping & Quick Test Actions) + Step 4 (IDE-Ready Script Studio) */}
-        <div className="flex flex-col gap-4 lg:col-span-7">
-          {/* Step 3: Interactive Live API Test Console */}
-          <div className="space-y-3 rounded-2xl border border-[#e2e5e9] bg-white p-4 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="font-mono text-[10px] font-semibold tracking-wider text-blue-600 uppercase">
-                  3 · Live Ping &amp; Quick API Test Actions
-                </span>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  Verify your robot responds before opening your IDE.{" "}
-                  {connectedOrigin
-                    ? "Commands execute directly on your live StudioHost."
-                    : "In preview mode, commands validate payloads and show the exact Python SDK call."}
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600">
-                <Activity className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                {connectedOrigin ? "Live SSE Bridge" : "Dry-Run Preview"}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                disabled={pinging}
-                onClick={() => {
-                  void handlePingMachine();
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-              >
-                <Zap className="h-3 w-3" aria-hidden="true" />
-                Ping
-              </button>
-              {armComp && (
-                <>
-                  <button
-                    type="button"
-                    disabled={runningAction !== null}
-                    onClick={() => {
-                      void handleRunQuickAction(
-                        "wave",
-                        "Wave Test",
-                        {
-                          action: "move_joints",
-                          component: armComp.id,
-                          units: "deg",
-                          values: [0, -35, -25, 0, 50, 0],
-                          label: "wave",
-                        },
-                        `await machine.arm("${armComp.id}").move_joints([0, -35, -25, 0, 50, 0])`,
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111317] transition hover:border-blue-400 hover:bg-blue-50/50"
-                  >
-                    <Play className="h-3 w-3 text-blue-600" aria-hidden="true" />
-                    Wave Test
-                  </button>
-                  <button
-                    type="button"
-                    disabled={runningAction !== null}
-                    onClick={() => {
-                      void handleRunQuickAction(
-                        "zero",
-                        "Home (Zero)",
-                        { action: "zero", component: armComp.id },
-                        `await machine.arm("${armComp.id}").zero()`,
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111317] transition hover:border-[#111317]"
-                  >
-                    Home (Zero)
-                  </button>
-                </>
-              )}
-              {gripperComp && (
-                <>
-                  <button
-                    type="button"
-                    disabled={runningAction !== null}
-                    onClick={() => {
-                      void handleRunQuickAction(
-                        "grip-open",
-                        "Open Gripper",
-                        { action: "set_gripper", component: gripperComp.id, mode: "open" },
-                        `await machine.gripper("${gripperComp.id}").open()`,
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111317] transition hover:border-[#111317]"
-                  >
-                    Open Gripper
-                  </button>
-                  <button
-                    type="button"
-                    disabled={runningAction !== null}
-                    onClick={() => {
-                      void handleRunQuickAction(
-                        "grip-close",
-                        "Close Gripper",
-                        { action: "set_gripper", component: gripperComp.id, mode: "close" },
-                        `await machine.gripper("${gripperComp.id}").close()`,
-                      );
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111317] transition hover:border-[#111317]"
-                  >
-                    Close Gripper
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                disabled={runningAction !== null}
-                onClick={() => {
-                  void handleRunQuickAction(
-                    "spawn-box",
-                    "Spawn Test Cube",
-                    {
-                      action: "set_world_object",
-                      id: "test-cube-01",
-                      shape: "box",
-                      position_m: [0.3, 0.0, 0.04],
-                      size_m: [0.05, 0.05, 0.05],
-                      color: "#2563eb",
-                    },
-                    'await machine.world.set_box("test-cube-01", x=0.30, y=0.0, z=0.04)',
-                  );
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#111317] transition hover:border-[#111317]"
-              >
-                Spawn Cube
-              </button>
-              <button
-                type="button"
-                disabled={runningAction !== null}
-                onClick={() => {
-                  void handleRunQuickAction(
-                    "safe-stop",
-                    "Safe Stop",
-                    { action: "safe_stop", reason: "Connect console test stop" },
-                    'await machine.safe_stop(reason="operator test")',
-                  );
-                }}
-                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white"
-              >
-                <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                Safe Stop
-              </button>
-            </div>
-
-            {hasMobileBase && (
-              <p className="rounded-lg border border-blue-100 bg-blue-50/50 px-2.5 py-1.5 text-[10.5px] text-blue-900">
-                Mobile base waypoint commands (<code className="font-mono">base.move_to</code>,{" "}
-                <code className="font-mono">base.move_straight</code>,{" "}
-                <code className="font-mono">base.spin</code>) are ready in the{" "}
-                <strong>Navigation Patrol</strong> tab below.
-              </p>
-            )}
-
-            {/* Ping JSON Response Card */}
+        {/* Ping Result & Recent Live Log (rendered only when triggered) */}
+        {(pingResponse || actionLog.length > 0) && (
+          <div className="space-y-2 border-b border-[#eceef1] bg-white px-4 py-3">
             {pingResponse && (
               <div
                 role="status"
                 aria-label="Machine ping response"
-                className={`rounded-xl border p-3 text-xs ${
+                className={`rounded-lg border p-2.5 text-xs ${
                   pingResponse.status === "online"
                     ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
-                    : "border-rose-200 bg-rose-50/80 text-rose-950"
+                    : pingResponse.status === "offline"
+                      ? "border-amber-200 bg-amber-50/70 text-amber-950"
+                      : "border-rose-200 bg-rose-50/70 text-rose-950"
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
-                    <CheckCircle2
-                      className={`h-4 w-4 ${
-                        pingResponse.status === "online" ? "text-emerald-600" : "text-rose-600"
-                      }`}
-                      aria-hidden="true"
-                    />
+                    {pingResponse.status === "online" ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <WifiOff className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+                    )}
                     {pingResponse.status === "online"
                       ? `Machine Answered · ${pingResponse.latencyMs} ms`
-                      : "Handshake Error"}
+                      : pingResponse.status === "offline"
+                        ? "StudioHost Offline · Not Connected"
+                        : "Handshake Error"}
                   </span>
                   <span className="font-mono text-[10px] opacity-80">{pingResponse.transport}</span>
                 </div>
-                <pre className="mt-2 overflow-x-auto rounded-lg bg-[#0d1117] p-2.5 font-mono text-[10.5px] leading-relaxed text-emerald-300">
+                <pre className="mt-2 overflow-x-auto rounded-md border border-black/10 bg-white/90 p-2 font-mono text-[10px] leading-relaxed text-[#111317]">
                   {JSON.stringify(
                     {
                       status: pingResponse.status,
+                      ...(pingResponse.configValid !== undefined
+                        ? { config_valid: pingResponse.configValid }
+                        : {}),
                       machine: pingResponse.machine,
                       address: pingResponse.address,
                       resources: pingResponse.resources,
@@ -1318,193 +1259,124 @@ if __name__ == "__main__":
               </div>
             )}
 
-            {/* Compact API Action Log */}
             {actionLog.length > 0 && (
               <div
                 aria-label="Connect API activity log"
-                className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-[#eceef1] bg-[#0d1117] p-2.5 font-mono text-[10px] text-slate-300"
+                className="space-y-1 rounded-lg border border-[#eceef1] bg-[#fafafa] px-3 py-2 font-mono text-[10px] text-slate-600"
               >
                 {actionLog.map((entry) => (
-                  <div key={entry.id} className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-slate-500">{entry.time}</span>
+                  <div key={entry.id} className="flex flex-wrap items-center gap-2">
+                    <span className="text-slate-400">{entry.time}</span>
                     <span
                       className={`rounded px-1 font-semibold ${
                         entry.mode === "LIVE"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : entry.mode === "ERROR"
-                            ? "bg-rose-500/20 text-rose-300"
-                            : "bg-sky-500/20 text-sky-300"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-rose-100 text-rose-700"
                       }`}
                     >
                       {entry.mode}
                     </span>
-                    <span className="font-semibold text-white">{entry.label}</span>
-                    <span className="text-slate-400">{entry.detail}</span>
-                    {entry.pythonCall && (
-                      <code className="w-full pl-14 text-[9.5px] text-emerald-300/90">
-                        {entry.pythonCall}
-                      </code>
-                    )}
+                    <span className="font-semibold text-[#111317]">{entry.label}</span>
+                    <span>{entry.detail}</span>
                   </div>
                 ))}
               </div>
             )}
           </div>
+        )}
 
-          {/* Step 4: Tabbed IDE-Ready Python Starter Script Studio */}
-          <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1117] shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#161b22] px-3.5 py-2">
-              <div
-                role="tablist"
-                aria-label="Python starter script recipes"
-                className="flex flex-wrap items-center gap-1"
-              >
-                {recipes.map((recipe) => {
-                  const active = recipe.id === activeRecipe.id;
-                  return (
-                    <button
-                      key={recipe.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setActiveRecipeId(recipe.id)}
-                      className={`rounded-lg px-2.5 py-1 font-mono text-[10.5px] font-semibold transition ${
-                        active
-                          ? "bg-blue-600 text-white"
-                          : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                      }`}
-                    >
-                      {recipe.label}
-                    </button>
-                  );
-                })}
-              </div>
+        {/* 3 Focused Starter Templates */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-white px-4 py-2.5">
+          <StudioTabBar<TemplateId>
+            ariaLabel="Python starter script recipes"
+            size="sm"
+            activeId={activeTemplate.id}
+            onChange={setActiveTemplateId}
+            tabs={templates.map((tpl) => ({ id: tpl.id, label: tpl.label }))}
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Copy Python connect script"
+              onClick={() => copyText("script", activeTemplate.code, activeTemplate.filename)}
+              className={studioButtonClass("secondary", "xs")}
+            >
+              {copiedId === "script" ? (
+                <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3" aria-hidden="true" />
+              )}
+              {copiedId === "script" ? "Copied" : "Copy Script"}
+            </button>
+            <button
+              type="button"
+              aria-label={`Download ${activeTemplate.filename}`}
+              onClick={() => {
+                downloadTextFile(activeTemplate.filename, activeTemplate.code, "text/x-python");
+                setProgress((p) => ({ ...p, script: true }));
+                onStatusMessage?.(`Downloaded ${activeTemplate.filename}.`);
+              }}
+              className={studioButtonClass("secondary", "xs")}
+            >
+              <Download className="h-3 w-3" aria-hidden="true" />
+              {activeTemplate.filename}
+            </button>
+          </div>
+        </div>
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="Copy Python connect script"
-                  onClick={() => copyText("script", activeRecipe.code, activeRecipe.filename)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[10.5px] font-semibold text-slate-200 hover:bg-slate-700 hover:text-white"
-                >
-                  {copiedId === "script" ? (
-                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  {copiedId === "script" ? "Copied" : "Copy Script"}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Download ${activeRecipe.filename}`}
-                  onClick={() => {
-                    downloadTextFile(activeRecipe.filename, activeRecipe.code, "text/x-python");
-                    setCompletedSteps((s) => ({ ...s, script: true }));
-                    onStatusMessage?.(`Downloaded ${activeRecipe.filename}.`);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10.5px] font-semibold text-slate-200 hover:bg-slate-800"
-                >
-                  <Download className="h-3 w-3" aria-hidden="true" />
-                  {activeRecipe.filename}
-                </button>
-              </div>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-4 py-2 text-[11px] text-slate-600">
+          <span>{activeTemplate.goal}</span>
+          <button
+            type="button"
+            onClick={() => copyText("run-cmd", activeTemplate.runCommand, activeTemplate.runCommand)}
+            className={studioButtonClass("secondary", "xs", "font-mono text-emerald-700")}
+          >
+            $ {activeTemplate.runCommand}
+          </button>
+        </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0f1520] px-3.5 py-2 text-[10.5px] text-slate-300">
-              <span className="inline-flex items-center gap-1.5">
-                <BookOpen className="h-3 w-3 shrink-0 text-blue-400" aria-hidden="true" />
-                {activeRecipe.goal}
-              </span>
+        <div className="max-h-[320px] overflow-auto">
+          <HighlightedCodeView
+            ariaLabel="Python connect script preview"
+            language="python"
+            theme="light"
+            value={activeTemplate.code}
+          />
+        </div>
+
+        {/* Expected Output + Direct Bridge to Operate */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              Expected Terminal Output
+            </p>
+            <pre className="mt-0.5 overflow-x-auto font-mono text-[10.5px] leading-snug text-slate-600">
+              {activeTemplate.expectedOutput}
+            </pre>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={STUDIO_DOCS_URL}
+              target="_blank"
+              rel="noreferrer"
+              className={studioButtonClass("ghost", "xs")}
+            >
+              More examples at hiyelx.com/documents
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+            {onOpenOperate && (
               <button
                 type="button"
-                onClick={() => copyText("cli-active", activeRecipe.runCommand, activeRecipe.runCommand)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-emerald-300 hover:border-emerald-500"
+                onClick={onOpenOperate}
+                className={studioButtonClass("primary", "sm", "font-semibold")}
               >
-                $ {activeRecipe.runCommand}
+                Watch Live in Operate
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-            </div>
-
-            <pre
-              aria-label="Python connect script preview"
-              className="max-h-[340px] overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-200"
-            >
-              {activeRecipe.code}
-            </pre>
-
-            {activeRecipe.id === "quickstart" && (
-              <div className="border-t border-slate-800 bg-[#161b22] px-3.5 py-2.5">
-                <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-                  Quick CLI commands
-                </p>
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {quickCliCommands.map((cmd, idx) => (
-                    <button
-                      key={cmd}
-                      type="button"
-                      onClick={() => copyText(`cli-${idx}`, cmd, cmd)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0d1117] px-2 py-1 font-mono text-[10px] text-slate-200 transition hover:border-blue-500"
-                    >
-                      <span className="text-emerald-400">$</span>
-                      <span>{cmd}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
             )}
           </div>
         </div>
-      </div>
-
-      {/* Step 5: Extensibility & Next-Step Cards */}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        <div className="rounded-2xl border border-[#e2e5e9] bg-white p-3.5 shadow-2xs">
-          <p className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold text-blue-600 uppercase">
-            <Sparkles className="h-3 w-3" aria-hidden="true" />
-            Extend with Vision &amp; AI
-          </p>
-          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            Combine <code className="font-mono text-slate-800">camera.capture()</code>,{" "}
-            <code className="font-mono text-slate-800">imu.read()</code>, and{" "}
-            <code className="font-mono text-slate-800">world.set_box()</code> with OpenCV, PyTorch,
-            or LeRobot policies in the exact same script.
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-[#e2e5e9] bg-white p-3.5 shadow-2xs">
-          <p className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold text-slate-700 uppercase">
-            <Server className="h-3 w-3" aria-hidden="true" />
-            Zero-Rewrite Hardware Parity
-          </p>
-          <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            Because vendor drivers stay behind the HAL, your simulation script runs unchanged on real
-            Linux / Jetson hardware—just switch Compute Host in{" "}
-            <strong className="text-[#111317]">Topology</strong>.
-          </p>
-        </div>
-
-        <div className="flex flex-col justify-between rounded-2xl border border-[#e2e5e9] bg-[#111317] p-3.5 text-white shadow-2xs">
-          <div>
-            <p className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold text-emerald-400 uppercase">
-              <Compass className="h-3 w-3" aria-hidden="true" />
-              Next Step · 3D Stage
-            </p>
-            <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
-              Open <strong className="text-white">Operate</strong> side-by-side to watch your Python
-              Pick &amp; Place script animate live and inspect trajectories.
-            </p>
-          </div>
-          {onOpenOperate && (
-            <button
-              type="button"
-              onClick={onOpenOperate}
-              className="mt-2.5 inline-flex w-fit items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111317] transition hover:bg-emerald-400"
-            >
-              Open Operate (3D)
-              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </div>
+      </article>
     </section>
   );
 }

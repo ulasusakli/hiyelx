@@ -63,25 +63,28 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
     fireEvent.click(within(registryDialog).getByRole("button", { name: /HIYELX Hera M6/i }));
     fireEvent.click(within(registryDialog).getByRole("button", { name: /Apply Robot Design/i }));
 
-    // 6. Now open Registry again -> add a Vision camera bound cleanly to mount:wrist_camera_mount!
-    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/i }));
+    // 6. Open Registry -> HAL Components tab is deferred in Pre-Seed; switch to Custom Robot -> robot.yaml and bind wrist_camera_mount
+    fireEvent.click(screen.getByRole("button", { name: /^Add Registry$/i }));
     const registryAfterDesign = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
-    fireEvent.click(within(registryAfterDesign).getByRole("tab", { name: /HAL Components/i }));
-
-    // Filter to vision category so camera component is selected
-    const catFilter = within(registryAfterDesign).getByRole("group", {
-      name: "Filter components by category",
+    expect(
+      within(registryAfterDesign).queryByRole("tab", { name: /HAL Components/i }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(registryAfterDesign).getByRole("tab", { name: /Custom Robot/i }));
+    const fmtTabs = within(registryAfterDesign).getByRole("tablist", {
+      name: "Custom robot authoring format",
     });
-    fireEvent.click(within(catFilter).getByRole("button", { name: "vision" }));
-
-    const bindingSelect = within(registryAfterDesign).getByLabelText(
-      "Component mount or joint binding",
-    ) as HTMLSelectElement;
-    expect(bindingSelect.value).toBe("mount:wrist_camera_mount");
-
-    fireEvent.click(
-      within(registryAfterDesign).getByRole("button", { name: /Add Component to Machine/i }),
-    );
+    fireEvent.click(within(fmtTabs).getByRole("tab", { name: /robot\.yaml/i }));
+    const regYaml = within(registryAfterDesign).getByLabelText(
+      "Registry robot YAML editor",
+    ) as HTMLTextAreaElement;
+    if (!regYaml.value.includes("mount: wrist_camera_mount")) {
+      fireEvent.change(regYaml, {
+        target: {
+          value: `${regYaml.value.trimEnd()}\n  - id: wrist_cam\n    category: vision\n    model: sim.camera\n    bind_to:\n      mount: wrist_camera_mount\n    settings:\n      fps: 30\n`,
+        },
+      });
+    }
+    fireEvent.click(within(registryAfterDesign).getByRole("button", { name: /Apply robot\.yaml/i }));
 
     // 7. Flowchart & Code (robot.yaml) reflect the exact mount:wrist_camera_mount binding
     expect(screen.getAllByText("mount:wrist_camera_mount").length).toBeGreaterThanOrEqual(1);

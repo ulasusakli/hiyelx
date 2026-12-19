@@ -40,10 +40,13 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("HIYELX Lagari R2 · AMR #01")).toBeInTheDocument();
     expect(screen.getByText("HIYELX Hera M6 · Mobile Arm #01")).toBeInTheDocument();
 
-    // Filter to Active machines only (Standby Hera M6 hidden), then Mobile robots only (Lagari R2)
-    fireEvent.click(screen.getByRole("button", { name: /^Active \(4\)/ }));
+    // Without a live StudioHost attached, all 5 machines are honestly Offline (0 Active)
+    fireEvent.click(screen.getByRole("button", { name: /^Active \(0\)/ }));
+    expect(screen.getByText("No matching machines")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Offline \(5\)/ }));
     expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
-    expect(screen.queryByText("HIYELX Hera M6 · Mobile Arm #01")).not.toBeInTheDocument();
+    expect(screen.getByText("HIYELX Hera M6 · Mobile Arm #01")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^All \(5\)/ }));
     fireEvent.click(screen.getByRole("button", { name: "Mobile" }));
@@ -82,7 +85,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
   });
 
-  it("adds a real HAL component via unified HIYELX Registry modal, hides CI stubs by default, preserves YAML comments round-trip, and displays Diff", () => {
+  it("adds a custom HAL node via HIYELX Registry Custom Robot YAML, hides HAL Components tab in Pre-Seed, preserves YAML comments round-trip, and displays Diff", () => {
     enterDiscobolusMachine();
 
     // Switch to Builder tab -> verify DAG & Saved state
@@ -90,17 +93,28 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("Lifecycle depends_on DAG valid")).toBeInTheDocument();
     expect(screen.getByText("Saved")).toBeDisabled();
 
-    // Open unified HIYELX Registry modal -> mock.motor CI stub is hidden by default
-    fireEvent.click(screen.getByRole("button", { name: /Add Component \/ Registry/ }));
-    expect(screen.getByLabelText("HIYELX Registry Modal")).toBeInTheDocument();
-    expect(screen.queryByText(/CI Mock Motor/i)).not.toBeInTheDocument();
-
-    // Select professional HIYELX Brushless Traction Drive (HX-DRV-BLDC55) and add to machine
-    fireEvent.click(screen.getByRole("button", { name: /HIYELX Brushless Traction Drive/ }));
-    fireEvent.change(screen.getByLabelText("New component ID"), {
-      target: { value: "aux_drive_motor" },
+    // Open unified HIYELX Registry modal -> strictly 2 tabs (Robot Designs | Custom Robot)
+    fireEvent.click(screen.getByRole("button", { name: /^Add Registry$/i }));
+    const registryDialog = screen.getByRole("dialog", { name: "HIYELX Registry Modal" });
+    expect(registryDialog).toBeInTheDocument();
+    expect(
+      within(registryDialog).queryByRole("tab", { name: /HAL Components/i }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(within(registryDialog).getByRole("tab", { name: /Custom Robot/i }));
+    const fmtTabs = within(registryDialog).getByRole("tablist", {
+      name: "Custom robot authoring format",
     });
-    fireEvent.click(screen.getByRole("button", { name: "Add Component to Machine" }));
+    fireEvent.click(within(fmtTabs).getByRole("tab", { name: /robot\.yaml/i }));
+
+    const regYaml = within(registryDialog).getByLabelText(
+      "Registry robot YAML editor",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(regYaml, {
+      target: {
+        value: `${regYaml.value.trimEnd()}\n  - id: aux_drive_motor\n    category: actuator\n    model: sim.bldc\n    settings:\n      bus_id: 9\n      max_torque_nm: 12.0\n`,
+      },
+    });
+    fireEvent.click(within(registryDialog).getByRole("button", { name: "Apply robot.yaml" }));
     expect(screen.getByRole("button", { name: "Save robot.yaml" })).toBeEnabled();
 
     // Switch to Code tab -> verify comment round-trip preservation + new component
@@ -266,24 +280,31 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     );
   });
 
-  it("operates simplified Motion Studio: bound directly to active machine (no model dropdown), Step/Cortex/Scene tabs, 50 Hz trajectory, and compact Planner Settings & Export popover", () => {
+  it("operates streamlined 2-pane Operate stage: bound directly to active machine, Live/Control/Scene tabs, Light/Dark stage toggle, 50 Hz trajectory, and compact Planner Settings & Export popover", () => {
     enterDiscobolusMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
-    expect(screen.getByLabelText("Motion Program Tree")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Motion Program Tree")).not.toBeInTheDocument();
     expect(screen.getByLabelText("3D Robot Kinematic Preview")).toBeInTheDocument();
 
     // Active robot is bound directly from Builder (redundant "Select kinematic model" dropdown removed)
     expect(screen.queryByLabelText("Select kinematic model")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Active robot machine")).toHaveTextContent(/HIYELX Discobolus A6/i);
 
-    // Simplified 3-tab right inspector: Step, Cortex, Scene
-    expect(screen.getByRole("tab", { name: "Step" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /Cortex/ })).toBeInTheDocument();
+    // Streamlined 3-tab right drawer: Live, Control, Scene (Cortex & Send to 3D Simulation removed from pre-seed Operate)
+    expect(screen.getByRole("tab", { name: "Live" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Control" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Scene" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Cortex/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Send to 3D Simulation/ })).not.toBeInTheDocument();
 
-    // Switch Teach Pose to Joints to jog joint_1, record waypoint, then switch back to Cartesian
+    // Default Live tab shows honest Offline card & IDE Command Stream
+    expect(screen.getByLabelText("Live IDE command stream")).toBeInTheDocument();
+    expect(screen.getByText("StudioHost Offline")).toBeInTheDocument();
+
+    // Switch to Control tab -> Joints jog -> Record Waypoint -> Cartesian nudge -> Plan 50 Hz Trajectory
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Joints" }));
     const j1Slider = screen.getByLabelText("joint_1") as HTMLInputElement;
     fireEvent.change(j1Slider, { target: { value: "0.9" } });
@@ -372,54 +393,46 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
   });
 
-  it("compiles Turkish multi-step instructions in HIYELX Cortex VLA tab and executes archetype-aware Smart Routines + Scene quick-edit", () => {
+  it("executes archetype-aware Smart Routines in Control, edits Scene inline, and bridges offline Operate back to Connect", () => {
     enterDiscobolusMachine();
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
-    // 1. Open HIYELX Cortex tab and compile a bilingual multi-step sorting prompt
-    fireEvent.click(screen.getByRole("tab", { name: /Cortex/ }));
-    const promptBox = screen.getByLabelText("HIYELX Cortex task instruction") as HTMLTextAreaElement;
-    fireEvent.change(promptBox, {
-      target: {
-        value: "Mavi küpü al yeşil alana bırak, ardından kırmızı silindiri al mor alana bırak",
-      },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Compile & Run with HIYELX Cortex/i }));
-    expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
-
-    // 2. Open archetype-aware Routines menu & run Pick & Place routine
+    // 1. Open Control tab -> archetype-aware Routines menu -> run Pick & Place routine
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
     const routinesMenu = screen.getByLabelText("Archetype smart routines");
     expect(routinesMenu).toBeInTheDocument();
     fireEvent.click(within(routinesMenu).getByRole("button", { name: /Smart Pick & Place/i }));
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
-    // 3. Inline Scene tab exposes the unified Working Environment v2 authoring panel
+    // 2. Inline Scene tab exposes the unified Working Environment Studio panel
     fireEvent.click(screen.getByRole("tab", { name: "Scene" }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
+
+    // 3. Live tab Go to Connect CTA jumps directly to the Connect onboarding workspace
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
+    fireEvent.click(screen.getByRole("button", { name: /Go to Connect/i }));
+    expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
   });
 
-  it("hands off a Cortex-compiled 50 Hz trajectory into Simulate Run tab with Forge verification, Cortex task instruction, quick Drop Test Box, and Builder deep-link", () => {
+  it("opens Forge Physics Twin Stage via Command Palette with Drop Test Box, Builder cell deep-link, and return to Operate", () => {
     enterDiscobolusMachine();
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
-    // Compile via HIYELX Cortex so taskInstruction flows into Simulate & Synthetic Data
-    fireEvent.click(screen.getByRole("tab", { name: /Cortex/ }));
-    const promptBox = screen.getByLabelText("HIYELX Cortex task instruction") as HTMLTextAreaElement;
-    fireEvent.change(promptBox, {
-      target: { value: "Pick the blue cube and place it in the green zone" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Compile & Run with HIYELX Cortex/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Send to 3D Simulation/ }));
+    // Plan a routine first so Physics Twin Stage receives an active motion plan
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
+    fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
+    fireEvent.click(
+      within(screen.getByLabelText("Archetype smart routines")).getByRole("button", {
+        name: /Smart Pick & Place/i,
+      }),
+    );
+    expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
+    // Open Physics Twin Stage via Command Palette
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
-    expect(screen.getByText(/Motion Plan Active/)).toBeInTheDocument();
-    expect(screen.getByLabelText("Forge trajectory verification scorecard")).toBeInTheDocument();
-    expect(screen.getByText(/Cortex:/)).toBeInTheDocument();
-
-    // Run Dynamic Verification scorecard
-    fireEvent.click(screen.getByRole("button", { name: /Verify in Forge/ }));
-    expect(screen.getByText("FORGE PASS")).toBeInTheDocument();
 
     // Quick physics stress-test action: Drop Test Box increments objects count
     const cellSummary = screen.getByLabelText("Working cell summary");
@@ -441,37 +454,38 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
   });
 
-  it("operates Motion Phase 2: 6-DOF RPY orientation IK, Tool (TCP) frame + Approach step, Named Poses, Ghost toggle, and Risk/Speed trajectory colors", () => {
+  it("supports Light/Dark stage theme toggle, Ghost overlay, Named Poses, RPY orientation lock, and Safe Stop / Resume in Operate", () => {
     enterDiscobolusMachine();
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
-    // Viewport Ghost toggle & Trajectory color mode switcher
+    // Light Studio default stage + 1-click Dark Industrial toggle
+    const stage = screen.getByRole("img", { name: "3D Robot Kinematic Preview" });
+    expect(stage).toHaveAttribute("data-stage-theme", "light-studio");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle 3D stage theme" }));
+    expect(stage).toHaveAttribute("data-stage-theme", "dark-industrial");
+
+    // Ghost overlay starts off cleanly and toggles on
     const ghostBtn = screen.getByRole("button", { name: "Ghost" });
-    expect(ghostBtn).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(ghostBtn);
     expect(ghostBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(ghostBtn);
+    expect(ghostBtn).toHaveAttribute("aria-pressed", "true");
 
-    const pathColorSelect = screen.getByLabelText("Trajectory color mode") as HTMLSelectElement;
-    expect(pathColorSelect.value).toBe("risk");
-    fireEvent.change(pathColorSelect, { target: { value: "speed" } });
-    expect(pathColorSelect.value).toBe("speed");
-
-    // Named Poses quick recall
+    // Control tab: Named Poses + Lock RPY + Record Waypoint
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Ready" }));
+    const lockRpy = screen.getByLabelText("Lock RPY") as HTMLInputElement;
+    expect(lockRpy.checked).toBe(false);
+    fireEvent.click(lockRpy);
+    expect(lockRpy.checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Record Waypoint/ }));
+    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Waypoints (2)");
 
-    // 6-DOF SE(3) Orientation Lock & RPY nudge
-    const orientSwitch = screen.getByRole("switch", { name: "Lock 6-DOF orientation" });
-    expect(orientSwitch).toHaveAttribute("aria-checked", "false");
-    fireEvent.click(screen.getByRole("button", { name: "Orientation pitch plus" }));
-    expect(orientSwitch).toHaveAttribute("aria-checked", "true");
-
-    // Switch Reference Frame to Tool (TCP) and insert Tool-Z Approach (+60 mm) step
-    fireEvent.click(screen.getByRole("button", { name: "Tool (TCP)" }));
-    expect(screen.getByLabelText("Tool TCP relative jog")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Tool z minus" }));
-    fireEvent.click(screen.getByRole("button", { name: /\+ Insert Tool-Z Approach/ }));
-    expect(screen.getByText("2 steps")).toBeInTheDocument();
-    expect(screen.getByText(/Approach \(\+60mm\)/)).toBeInTheDocument();
+    // Always-visible Safe Stop triggers alert on Live tab & Resume clears it
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
+    fireEvent.click(screen.getByRole("button", { name: "Safe Stop" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("SAFE-STOP ACTIVE");
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(screen.queryByText("SAFE-STOP ACTIVE")).not.toBeInTheDocument();
   });
 
   it("closes Real-to-Sim loop (Observe -> Replay in Forge -> Reproduce Incident) and runs Sim-to-Real DR Suite + Synthetic Dataset export", () => {

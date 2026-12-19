@@ -1,1 +1,7 @@
-export { YamlCodeEditor, type YamlCodeEditorProps } from "./index.tsx";
+export {
+  HighlightedCodeView,
+  highlightCodeLine,
+  YamlCodeEditor,
+  type CodeEditorLanguage,
+  type YamlCodeEditorProps,
+} from "./index.tsx";

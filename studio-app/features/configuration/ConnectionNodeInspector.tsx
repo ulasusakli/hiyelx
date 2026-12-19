@@ -11,20 +11,27 @@ import {
   GitBranch,
   Globe,
   Laptop,
+  Link2,
+  Lock,
   Plus,
   Server,
   Sparkles,
   Trash2,
+  Unplug,
   Wifi,
 } from "lucide-react";
 import type { StudioApiClient } from "@hiyelx/api-client";
 import type { BackendMode, PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import {
-  normalizeComputeTarget,
   slugifyName,
   type MachineComputeTarget,
   type MachinePart,
 } from "@hiyelx/workspace-engine";
+import {
+  formatHostCheckedTime,
+  resolveEffectiveHostState,
+  type HostConnectionHealth,
+} from "../shell/hostHealth.ts";
 import type { ConnectionNodeSelection } from "./ConnectionTopologyCanvas.tsx";
 import {
   formatSimulationHost,
@@ -52,10 +59,17 @@ interface ConnectionNodeInspectorProps {
   readonly workspaceRemoteMachines: readonly WorkspaceRemoteMachineOption[];
   readonly robotConfig: RobotConfig | null;
   readonly connectedOrigin: string | null;
+  readonly hostHealth?: HostConnectionHealth | null;
   readonly connectionError: string | null;
   readonly apiClient?: StudioApiClient | null;
   readonly forgeKernelStatus?: ForgeKernelStatus | null;
   readonly cliStartCommand: string;
+  readonly onPingHost?: () => Promise<{
+    readonly ok: boolean;
+    readonly latencyMs?: number;
+    readonly hostVersion?: string;
+    readonly error?: string;
+  }>;
   readonly onConnectLaunchUrl: (url: string) => void;
   readonly onDisconnectLiveHost: () => void;
   readonly onChangeComputeTarget?: (target: MachineComputeTarget) => void;
@@ -101,10 +115,12 @@ export function ConnectionNodeInspector({
   workspaceRemoteMachines,
   robotConfig,
   connectedOrigin,
+  hostHealth = null,
   connectionError,
   apiClient = null,
   forgeKernelStatus = null,
   cliStartCommand,
+  onPingHost,
   onConnectLaunchUrl,
   onDisconnectLiveHost,
   onChangeComputeTarget,
@@ -116,7 +132,10 @@ export function ConnectionNodeInspector({
   onSelectNode,
   onStatusMessage,
 }: ConnectionNodeInspectorProps) {
+  void computeTarget;
+  void robotConfig;
   const [launchUrlInput, setLaunchUrlInput] = useState("");
+  const [mainLaunchUrlInput, setMainLaunchUrlInput] = useState("");
   const [externalHostOpen, setExternalHostOpen] = useState(false);
   const [advancedTimingOpen, setAdvancedTimingOpen] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
@@ -135,39 +154,52 @@ export function ConnectionNodeInspector({
   );
   const [newPartAccess, setNewPartAccess] = useState<"read_only" | "read_write">("read_only");
 
-  const normalizedComputeTarget = normalizeComputeTarget(computeTarget);
-  const isHardware =
-    normalizedComputeTarget === "edge-hardware" || (robotConfig?.backend ?? "sim") === "hardware";
+  // Pre-Seed lock: Edge Hardware is locked; all machines execute locally on 127.0.0.1.
+  const isHardware = false;
+  const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
+  const isOnline = hostState === "online";
+  const isBusy = hostState === "connecting" || hostState === "reconnecting";
   const activeSimEngine = resolveHiyelxSimEngine(workspacePhysicsEngine);
 
   async function handlePingHost(part: MachinePart) {
     setPinging(true);
-    const start = performance.now();
+    const start = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
+      if (onPingHost) {
+        const res = await onPingHost();
+        if (res.ok) {
+          onUpdatePart(part.id, { status: "online" });
+          const msg = `Host reachable${res.hostVersion ? ` · v${res.hostVersion}` : ""}${res.latencyMs != null ? ` (${res.latencyMs} ms)` : ""}`;
+          setPingResult({ ok: true, text: msg });
+          onStatusMessage(msg);
+        } else {
+          onUpdatePart(part.id, { status: "offline" });
+          const msg = `OFFLINE — ${res.error ?? "StudioHost not connected."}`;
+          setPingResult({ ok: false, text: msg });
+          onStatusMessage(msg);
+        }
+        return;
+      }
       if (apiClient && connectedOrigin) {
         const meta = await apiClient.fetchMeta();
-        const elapsed = Math.max(1, Math.round(performance.now() - start));
+        const elapsed = Math.max(
+          1,
+          Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - start),
+        );
         onUpdatePart(part.id, { status: "online" });
         const msg = `Host reachable · v${meta.host_version} (${elapsed} ms)`;
         setPingResult({ ok: true, text: msg });
         onStatusMessage(msg);
-      } else if (!isHardware) {
-        const elapsed = Math.max(1, Math.round(performance.now() - start));
-        const nextStatus: MachinePart["status"] =
-          part.status === "online" ? "online" : "simulated";
-        onUpdatePart(part.id, { status: nextStatus });
-        const msg = `Local loopback 127.0.0.1 ready (${elapsed} ms · ${activeSimEngine.brandName})`;
-        setPingResult({ ok: true, text: msg });
-        onStatusMessage(msg);
       } else {
-        const hostLabel = part.host || `${machineSlug}.local`;
-        const msg = `No live SSE session to ${hostLabel}. Start hiyelx-agent on host or attach Launch URL.`;
+        onUpdatePart(part.id, { status: "offline" });
+        const msg =
+          "OFFLINE — StudioHost not connected. Start hiyelx studio --web and attach the Launch URL.";
         setPingResult({ ok: false, text: msg });
         onStatusMessage(msg);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Host health ping failed";
-      setPingResult({ ok: false, text: msg });
+      setPingResult({ ok: false, text: `OFFLINE — ${msg}` });
       onUpdatePart(part.id, { status: "offline" });
       onStatusMessage(msg);
     } finally {
@@ -205,7 +237,7 @@ export function ConnectionNodeInspector({
         remoteMachineRef: null,
         accessMode: "read_write",
         prefix: slug,
-        status: isHardware ? "offline" : "simulated",
+        status: isOnline ? "online" : "offline",
         tickRateHz: mainTickRateHz,
         heartbeatTimeoutMs: 600,
         fragmentAttachments: [],
@@ -242,7 +274,7 @@ export function ConnectionNodeInspector({
       remoteMachineRef: remoteRef,
       accessMode: newPartAccess,
       prefix: slug,
-      status: isHardware ? "offline" : "simulated",
+      status: isOnline ? "online" : "offline",
       tickRateHz: mainTickRateHz,
       heartbeatTimeoutMs: 1000,
       fragmentAttachments: [],
@@ -279,13 +311,20 @@ export function ConnectionNodeInspector({
             </div>
           </div>
 
-          {connectedOrigin ? (
+          {isOnline && connectedOrigin ? (
             <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
-              <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
-                <p className="font-mono text-[10.5px] font-semibold text-emerald-800">
-                  SSE Connected
-                </p>
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <p className="font-mono text-[10.5px] font-semibold text-emerald-800">
+                    SSE Connected
+                  </p>
+                </div>
+                {hostHealth?.latencyMs != null && (
+                  <span className="font-mono text-[9.5px] font-semibold text-emerald-700">
+                    {hostHealth.latencyMs} ms
+                  </span>
+                )}
               </div>
               <p className="break-all font-mono text-[10.5px] text-emerald-700">
                 {connectedOrigin}
@@ -299,16 +338,30 @@ export function ConnectionNodeInspector({
               </button>
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+            <div
+              className={`rounded-xl border p-3 ${
+                isBusy
+                  ? "border-amber-200 bg-amber-50/70"
+                  : "border-slate-200 bg-slate-50/80"
+              }`}
+            >
               <div className="flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                <span
+                  className={`h-2 w-2 rounded-full ${isBusy ? "bg-amber-500" : "bg-rose-500"}`}
+                  aria-hidden="true"
+                />
                 <p className="text-[11px] font-semibold text-slate-900">
-                  Local Loopback Ready
+                  {hostState === "connecting"
+                    ? "Connecting to StudioHost…"
+                    : hostState === "reconnecting"
+                      ? "Reconnecting to StudioHost…"
+                      : "StudioHost Offline"}
                 </p>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                Studio runs offline on <span className="font-mono text-slate-700">127.0.0.1</span>{" "}
-                with zero cloud requirement.
+                Studio UI runs locally on <span className="font-mono text-slate-700">127.0.0.1</span>{" "}
+                with zero cloud requirement. Start <span className="font-mono text-slate-700">hiyelx studio --web</span>{" "}
+                to attach a live runtime.
               </p>
             </div>
           )}
@@ -429,7 +482,7 @@ export function ConnectionNodeInspector({
           {/* MAIN PART: Compute Host + Live Status + Read-Only Workspace Simulation Engine */}
           {selectedPart.role === "main" && (
             <div className="space-y-3">
-              {/* 1. Compute Host (1:1 synced with New Machine & Fleet Console) */}
+              {/* 1. Compute Host (Pre-Seed: Local Runtime locked, Edge Hardware post Pre-Seed) */}
               <div>
                 <p className="text-[11px] font-semibold text-slate-700">Compute Host</p>
                 <div
@@ -447,39 +500,45 @@ export function ConnectionNodeInspector({
                       {
                         id: "edge-hardware" as const,
                         label: "Edge Hardware",
-                        hint: "Linux / Jetson",
+                        hint: "Locked · Pre-Seed",
                       },
                     ] as const
                   ).map((target) => {
-                    const active = normalizedComputeTarget === target.id;
+                    const locked = target.id === "edge-hardware";
+                    const active = !locked;
                     return (
                       <button
                         key={target.id}
                         type="button"
                         aria-pressed={active}
+                        aria-disabled={locked}
+                        disabled={locked}
+                        title={
+                          locked
+                            ? "Edge Hardware is locked during Pre-Seed. Run locally on 127.0.0.1."
+                            : undefined
+                        }
                         onClick={() => {
+                          if (locked) return;
                           setPingResult(null);
                           if (onChangeComputeTarget) {
-                            onChangeComputeTarget(target.id);
+                            onChangeComputeTarget("local-runtime");
                           } else {
-                            onUpdateRobotMetadata({
-                              backend: target.id === "edge-hardware" ? "hardware" : "sim",
-                            });
+                            onUpdateRobotMetadata({ backend: "sim" });
                           }
-                          onStatusMessage(
-                            target.id === "edge-hardware"
-                              ? `Switched host to Edge Hardware (${selectedPart.host || `${machineSlug}.local`}).`
-                              : "Switched host to Local Runtime (127.0.0.1).",
-                          );
+                          onStatusMessage("Using Local Runtime (127.0.0.1).");
                         }}
                         className={`rounded-lg px-2 py-1.5 text-center transition ${
-                          active
-                            ? "bg-white text-[#111317] shadow-2xs"
-                            : "text-slate-500 hover:text-slate-900"
+                          locked
+                            ? "cursor-not-allowed bg-slate-100/70 text-slate-400 opacity-70"
+                            : "bg-white text-[#111317] shadow-2xs"
                         }`}
                       >
-                        <span className="block text-[11px] font-semibold">{target.label}</span>
-                        <span className="block font-mono text-[9.5px] text-slate-400">
+                        <span className="inline-flex items-center justify-center gap-1 text-[11px] font-semibold">
+                          {target.label}
+                          {locked && <Lock className="h-2.5 w-2.5" aria-hidden="true" />}
+                        </span>
+                        <span className="block font-mono text-[9px] text-slate-400">
                           {target.hint}
                         </span>
                       </button>
@@ -488,11 +547,44 @@ export function ConnectionNodeInspector({
                 </div>
               </div>
 
-              {/* 2. Live Host Status & Ping Diagnostics */}
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+              {/* 2. Real Host Health Monitor (Verified against StudioHost — zero fake toggles) */}
+              <div
+                aria-label="Host health monitor"
+                className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10.5px] font-semibold text-slate-700">
-                    Host Status
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase">
+                    <span className="relative flex h-2 w-2" aria-hidden="true">
+                      {(isOnline || isBusy) && (
+                        <span
+                          className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
+                            isOnline ? "bg-emerald-500" : "bg-amber-500"
+                          }`}
+                        />
+                      )}
+                      <span
+                        className={`relative inline-flex h-2 w-2 rounded-full ${
+                          isOnline ? "bg-emerald-500" : isBusy ? "bg-amber-500" : "bg-rose-500"
+                        }`}
+                      />
+                    </span>
+                    <span
+                      className={
+                        isOnline
+                          ? "text-emerald-700"
+                          : isBusy
+                            ? "text-amber-800"
+                            : "text-rose-700"
+                      }
+                    >
+                      {isOnline
+                        ? "ONLINE"
+                        : hostState === "connecting"
+                          ? "CONNECTING"
+                          : hostState === "reconnecting"
+                            ? "RECONNECTING"
+                            : "OFFLINE"}
+                    </span>
                   </span>
                   <button
                     type="button"
@@ -502,46 +594,88 @@ export function ConnectionNodeInspector({
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700 transition hover:border-[#111317] hover:text-[#111317] disabled:opacity-50"
                   >
-                    <Activity className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                    <Activity
+                      className={`h-3 w-3 ${isOnline ? "text-emerald-600" : "text-slate-500"}`}
+                      aria-hidden="true"
+                    />
                     {pinging ? "Pinging…" : "Ping Host"}
                   </button>
                 </div>
 
-                <div
-                  role="group"
-                  aria-label="Host online status"
-                  className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-white p-0.5"
-                >
-                  {(
-                    [
-                      { id: "online" as const, label: "Online", dot: "bg-emerald-500" },
-                      { id: "simulated" as const, label: "Simulated", dot: "bg-blue-500" },
-                      { id: "offline" as const, label: "Offline", dot: "bg-rose-500" },
-                    ] as const
-                  ).map((st) => {
-                    const effective = connectedOrigin ? "online" : selectedPart.status;
-                    const active = effective === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => {
-                          onUpdatePart(selectedPart.id, { status: st.id });
-                          onStatusMessage(`Main host status set to ${st.label.toUpperCase()}.`);
-                        }}
-                        className={`inline-flex items-center justify-center gap-1 rounded-md py-1 text-[10.5px] font-semibold transition ${
-                          active
-                            ? "bg-[#111317] text-white"
-                            : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                        }`}
-                      >
-                        <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} aria-hidden="true" />
-                        {st.label}
-                      </button>
-                    );
-                  })}
+                <div className="grid grid-cols-3 gap-1.5 font-mono text-[9.5px]">
+                  <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Latency</span>
+                    <span className="mt-0.5 block truncate font-semibold text-[#111317]">
+                      {isOnline && hostHealth?.latencyMs != null ? `${hostHealth.latencyMs} ms` : "—"}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Host Ver</span>
+                    <span className="mt-0.5 block truncate font-semibold text-[#111317]">
+                      {isOnline && hostHealth?.hostVersion ? `v${hostHealth.hostVersion}` : "—"}
+                    </span>
+                  </div>
+                  <div className="rounded-lg border border-slate-200/80 bg-white px-2 py-1">
+                    <span className="block text-[8.5px] text-slate-400 uppercase">Checked</span>
+                    <span className="mt-0.5 block truncate font-semibold text-[#111317]">
+                      {formatHostCheckedTime(hostHealth?.lastCheckedAt ?? null)}
+                    </span>
+                  </div>
                 </div>
+
+                {isOnline && connectedOrigin ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5">
+                    <span className="truncate font-mono text-[9.5px] font-medium text-emerald-800">
+                      {connectedOrigin.replace(/^https?:\/\//, "")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onDisconnectLiveHost}
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-emerald-300 bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <Unplug className="h-2.5 w-2.5" aria-hidden="true" />
+                      Disconnect
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (mainLaunchUrlInput.trim()) {
+                        onConnectLaunchUrl(mainLaunchUrlInput.trim());
+                      }
+                    }}
+                    className="space-y-1.5"
+                  >
+                    <p className="text-[10px] leading-snug text-slate-500">
+                      Run the CLI below and paste the Launch URL to verify connectivity.
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        aria-label="Main host launch URL"
+                        value={mainLaunchUrlInput}
+                        onChange={(event) => setMainLaunchUrlInput(event.target.value)}
+                        placeholder="http://127.0.0.1:8765/app/#capability=..."
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-900 outline-none focus:border-[#111317]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!mainLaunchUrlInput.trim()}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#111317] px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-blue-600 disabled:bg-slate-300"
+                      >
+                        <Link2 className="h-2.5 w-2.5" aria-hidden="true" />
+                        Attach
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {connectionError && !isOnline && (
+                  <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 font-mono text-[9.5px] text-rose-700">
+                    {connectionError}
+                  </p>
+                )}
 
                 {pingResult && (
                   <p
@@ -549,7 +683,7 @@ export function ConnectionNodeInspector({
                     className={`rounded-lg border px-2 py-1 font-mono text-[10px] ${
                       pingResult.ok
                         ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                        : "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-rose-200 bg-rose-50 text-rose-800"
                     }`}
                   >
                     {pingResult.text}

@@ -54,14 +54,25 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     expect(dialog).toHaveTextContent("HIYELX Pulse · 50 Hz");
     expect(within(dialog).getByRole("button", { name: "Import robot.yaml" })).toBeInTheDocument();
 
-    // 2 clean Compute Host modes: Local Runtime vs Edge Hardware
+    // 2 Compute Host modes: Local Runtime active, Edge Hardware strictly locked in Pre-Seed
     const computeGroup = within(dialog).getByRole("radiogroup", { name: "Compute host target" });
+    const localRadio = within(computeGroup).getByRole("radio", { name: /Local Runtime/i });
     const edgeRadio = within(computeGroup).getByRole("radio", { name: /Edge Hardware/i });
+    expect(localRadio).toHaveAttribute("aria-checked", "true");
+    expect(edgeRadio).toBeDisabled();
+    expect(edgeRadio).toHaveTextContent("LOCKED · PRE-SEED");
     fireEvent.click(edgeRadio);
-    expect(edgeRadio).toHaveAttribute("aria-checked", "true");
+    expect(edgeRadio).toHaveAttribute("aria-checked", "false");
 
-    // Pick Blank Machine to verify empty hardware spec plate
+    // Light-mode real-time 3D studio preview renders on the right and switches cleanly when selecting Lagari R2 -> Blank
+    const discPreview = within(dialog).getByLabelText(/HIYELX Discobolus A6 3D studio preview/i);
+    expect(discPreview).toBeInTheDocument();
+    expect(discPreview.querySelector('[data-stage-theme="light-studio"]')).toBeInTheDocument();
     const robotGroup = within(dialog).getByRole("radiogroup", { name: "Robot platform selection" });
+    fireEvent.click(within(robotGroup).getByRole("radio", { name: /HIYELX Lagari R2/i }));
+    expect(
+      within(dialog).getByLabelText(/HIYELX Lagari R2 3D studio preview/i),
+    ).toBeInTheDocument();
     fireEvent.click(within(robotGroup).getByRole("radio", { name: /Blank Machine/i }));
 
     fireEvent.change(within(dialog).getByLabelText("Machine Name"), {
@@ -69,14 +80,15 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Machine" }));
 
-    // Opens directly into Configure, and returning to Fleet displays the provisioned hardware spec plate
+    // Opens directly into Configure, and returning to Fleet displays honest OFFLINE local spec plate
     expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
 
     const card = screen.getByRole("button", { name: "Orin Cell 01" });
-    expect(card).toHaveTextContent("EDGE · LINUX/JETSON");
+    expect(card).toHaveTextContent("LOCAL · 127.0.0.1");
+    expect(card).toHaveTextContent("OFFLINE");
     expect(card).toHaveTextContent("HIYELX Pulse");
-    expect(card).toHaveTextContent("orin-cell-01.local");
+    expect(card).toHaveTextContent("127.0.0.1");
     expect(card).toHaveTextContent("No robot bound");
   });
 
@@ -119,7 +131,7 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Connect" }));
     expect(screen.getByLabelText("Machine Python Connect View")).toBeInTheDocument();
     expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Watch Live in Motion/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Watch Live in Operate/i }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
 
     // Code mode SDK snippet
@@ -164,7 +176,7 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     expect(screen.getByLabelText("Robot Builder Component Tree")).toBeInTheDocument();
     expect(screen.queryByLabelText("Bound robot platform datasheet")).not.toBeInTheDocument();
 
-    // 3. Verify Code tab carries exact design_ref and top-level Operate opens Dark 3D Stage
+    // 3. Verify Code tab carries exact design_ref and top-level Operate opens Light Studio 3D Stage (with 1-click Dark toggle)
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     const yamlEditor = screen.getByLabelText("robot.yaml editor") as HTMLTextAreaElement;
     expect(yamlEditor.value).toContain("design_ref: community/hiyelx/hera-m6@1.0.0");
@@ -173,7 +185,9 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
     expect(screen.getByLabelText("Active robot machine")).toHaveTextContent("AMR + 6-DOF");
     const stage3d = screen.getByRole("img", { name: "3D Robot Kinematic Preview" });
-    expect(stage3d).toHaveAttribute("data-stage-theme", "dark-industrial");
+    expect(stage3d).toHaveAttribute("data-stage-theme", "light-studio");
     expect(stage3d).toHaveTextContent(/mobile_manipulator · 6-DOF/);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle 3D stage theme" }));
+    expect(stage3d).toHaveAttribute("data-stage-theme", "dark-industrial");
   });
 });

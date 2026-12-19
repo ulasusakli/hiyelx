@@ -103,6 +103,18 @@ export interface WebGLRobotStageProps {
   readonly selectedFrameId?: string | null;
   /** Capability-authenticated mesh fetcher for `/api/v1/library/mesh/...` URLs. */
   readonly fetchMeshBuffer?: (meshPath: string) => Promise<ArrayBuffer>;
+  /** Visual stage backdrop & lighting theme. Defaults to `"dark"` (Operate stage). */
+  readonly theme?: "dark" | "light";
+  /** Removes default `min-h-[360px]` when embedded inside compact preview panels. */
+  readonly compact?: boolean;
+  /** Gentle turntable orbit around the robot (useful for selection & design previews). */
+  readonly autoRotate?: boolean;
+  /** Turntable angular velocity passed to Three.js `OrbitControls.autoRotateSpeed`. */
+  readonly autoRotateSpeed?: number;
+  /** Shows or hides the world-origin RGB coordinate triad (defaults to `true`). */
+  readonly showWorldAxes?: boolean;
+  /** Shows or hides the floor reach calibration ring (defaults to `true`). */
+  readonly showReachRing?: boolean;
 }
 
 function mat3ToThreeQuaternion(r: Mat3): THREE.Quaternion {
@@ -1319,6 +1331,9 @@ function buildIndustrialRobotRig(
  */
 export function WebGLRobotStage(props: WebGLRobotStageProps) {
   const isJsdom = typeof navigator !== "undefined" && navigator.userAgent.includes("jsdom");
+  const isLight = props.theme === "light";
+  const isCompact = Boolean(props.compact);
+  const stageThemeAttr = isLight ? "light-studio" : "dark-industrial";
   const containerRef = useRef<HTMLDivElement | null>(null);
   const latestPropsRef = useRef(props);
   latestPropsRef.current = props;
@@ -1352,16 +1367,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = isLight ? 1.0 : 1.06;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.setSize(container.clientWidth || 800, container.clientHeight || 520);
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    // Precision Dark 3D Engineering Stage (obsidian-graphite studio backdrop)
-    scene.background = new THREE.Color("#0b0f17");
-    scene.fog = new THREE.Fog("#0b0f17", 4.4, 12.0);
+    const bgHex = isLight ? "#f4f6f9" : "#0b0f17";
+    scene.background = new THREE.Color(bgHex);
+    scene.fog = new THREE.Fog(bgHex, isLight ? 3.8 : 4.4, isLight ? 10.5 : 12.0);
 
     // Offline Procedural HDR Studio IBL (RoomEnvironment) — makes metallic & ceramic PBR pop!
     let envRenderTarget: THREE.WebGLRenderTarget | null = null;
@@ -1370,7 +1385,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       const roomEnv = new RoomEnvironment();
       envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
       scene.environment = envRenderTarget.texture;
-      scene.environmentIntensity = 0.85;
+      scene.environmentIntensity = isLight ? 0.72 : 0.85;
       roomEnv.dispose();
       pmrem.dispose();
     } catch {
@@ -1378,7 +1393,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     }
 
     const camera = new THREE.PerspectiveCamera(
-      38,
+      isLight && isCompact ? 34 : 38,
       (container.clientWidth || 800) / Math.max(1, container.clientHeight || 520),
       0.02,
       30,
@@ -1390,15 +1405,21 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     controls.maxPolarAngle = Math.PI * 0.488;
     controls.minDistance = 0.32;
     controls.maxDistance = 4.2;
+    controls.autoRotate = Boolean(latestPropsRef.current.autoRotate);
+    controls.autoRotateSpeed = latestPropsRef.current.autoRotateSpeed ?? 1.0;
 
-    // 3-Point Dark Studio + Rim Robotics Lighting
-    const hemi = new THREE.HemisphereLight("#dbeafe", "#111827", 0.72);
+    // 3-Point Studio Lighting (Light Cyclorama or Dark Industrial)
+    const hemi = new THREE.HemisphereLight(
+      isLight ? "#ffffff" : "#dbeafe",
+      isLight ? "#cbd5e1" : "#111827",
+      isLight ? 1.15 : 0.72,
+    );
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight("#fffaf2", 2.1);
+    const keyLight = new THREE.DirectionalLight(isLight ? "#fffdf9" : "#fffaf2", isLight ? 2.15 : 2.1);
     keyLight.position.set(1.75, 3.1, 2.1);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.mapSize.set(isCompact ? 1024 : 2048, isCompact ? 1024 : 2048);
     keyLight.shadow.camera.near = 0.25;
     keyLight.shadow.camera.far = 9;
     const d = 1.45;
@@ -1410,30 +1431,40 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     keyLight.shadow.normalBias = 0.012;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight("#93c5fd", 0.85);
+    const fillLight = new THREE.DirectionalLight(isLight ? "#dbeafe" : "#93c5fd", isLight ? 0.9 : 0.85);
     fillLight.position.set(-2.1, 1.55, -1.65);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight("#38bdf8", 0.95);
+    const rimLight = new THREE.DirectionalLight(isLight ? "#e0f2fe" : "#38bdf8", isLight ? 0.65 : 0.95);
     rimLight.position.set(-1.6, 2.2, -2.4);
     scene.add(rimLight);
 
-    // Matte Anodized Dark Engineering Floor + Dual-Scale Precision Grid
+    // Matte Floor + Dual-Scale Precision CAD Grid
     const floorMat = new THREE.MeshStandardMaterial({
-      color: "#0f141e",
-      roughness: 0.78,
-      metalness: 0.16,
+      color: isLight ? "#f8fafc" : "#0f141e",
+      roughness: isLight ? 0.92 : 0.78,
+      metalness: isLight ? 0.02 : 0.16,
     });
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
 
-    const gridFine = new THREE.GridHelper(3.6, 36, "#1f293b", "#151c29");
+    const gridFine = new THREE.GridHelper(
+      isLight ? 4.8 : 3.6,
+      isLight ? 48 : 36,
+      isLight ? "#dce3ec" : "#1f293b",
+      isLight ? "#e8edf3" : "#151c29",
+    );
     gridFine.position.y = 0.0006;
     scene.add(gridFine);
 
-    const gridMajor = new THREE.GridHelper(3.6, 6, "#3b4c69", "#243044");
+    const gridMajor = new THREE.GridHelper(
+      isLight ? 4.8 : 3.6,
+      isLight ? 8 : 6,
+      isLight ? "#94a3b8" : "#3b4c69",
+      isLight ? "#cbd5e1" : "#243044",
+    );
     gridMajor.position.y = 0.0011;
     scene.add(gridMajor);
 
@@ -1441,9 +1472,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const floorReachRing = new THREE.Mesh(
       new THREE.RingGeometry(0.985, 1.0, 64),
       new THREE.MeshBasicMaterial({
-        color: "#38bdf8",
+        color: isLight ? "#2563eb" : "#38bdf8",
         transparent: true,
-        opacity: 0.34,
+        opacity: isLight ? 0.22 : 0.34,
         side: THREE.DoubleSide,
       }),
     );
@@ -1460,15 +1491,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     // World Origin TF Triad (in Z-up coordinates!)
     const worldAxes = buildFrameTriad(0.14, 0.0024);
     worldAxes.position.z = 0.002;
+    worldAxes.visible = latestPropsRef.current.showWorldAxes !== false;
     worldZUpRoot.add(worldAxes);
 
-    // HIYELX Robotics Industrial PBR Material Palette (tuned for Dark 3D Stage contrast)
+    // HIYELX Robotics Industrial PBR Material Palette
     const robotMats: RobotMaterialPalette = {
       ceramicShell: new THREE.MeshPhysicalMaterial({
-        color: "#e9edf2",
-        roughness: 0.24,
-        metalness: 0.18,
-        clearcoat: 0.48,
+        color: isLight ? "#e2e8f0" : "#e9edf2",
+        roughness: isLight ? 0.22 : 0.24,
+        metalness: isLight ? 0.22 : 0.18,
+        clearcoat: isLight ? 0.55 : 0.48,
         clearcoatRoughness: 0.16,
       }),
       ceramicAlert: new THREE.MeshPhysicalMaterial({
@@ -1478,20 +1510,20 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         clearcoat: 0.35,
       }),
       darkGraphite: new THREE.MeshPhysicalMaterial({
-        color: "#1b2230",
-        roughness: 0.30,
-        metalness: 0.76,
+        color: isLight ? "#1e293b" : "#1b2230",
+        roughness: isLight ? 0.32 : 0.30,
+        metalness: isLight ? 0.68 : 0.76,
         clearcoat: 0.24,
       }),
       brushedTitanium: new THREE.MeshStandardMaterial({
-        color: "#cbd5e1",
-        roughness: 0.20,
-        metalness: 0.90,
+        color: isLight ? "#94a3b8" : "#cbd5e1",
+        roughness: isLight ? 0.24 : 0.20,
+        metalness: isLight ? 0.84 : 0.90,
       }),
       accentCobalt: new THREE.MeshStandardMaterial({
-        color: "#38bdf8",
-        emissive: "#0284c7",
-        emissiveIntensity: 0.45,
+        color: isLight ? "#2563eb" : "#38bdf8",
+        emissive: isLight ? "#1d4ed8" : "#0284c7",
+        emissiveIntensity: isLight ? 0.18 : 0.45,
         roughness: 0.20,
         metalness: 0.46,
       }),
@@ -2480,8 +2512,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       const reachR = Math.max(0.28, p.maxReachM * 0.85);
       domeMesh.visible = p.showDome !== false && rig.archetype !== "amr_diff";
       domeMesh.scale.setScalar(reachR);
-      floorReachRing.visible = rig.archetype !== "amr_diff";
+      floorReachRing.visible = p.showReachRing !== false && rig.archetype !== "amr_diff";
       floorReachRing.scale.setScalar(reachR);
+      worldAxes.visible = p.showWorldAxes !== false;
 
       // 3. Legacy Drop Pallet Zone (only when semantic v2 zones are not provided)
       const hasSemanticZones = Boolean(p.zones && p.zones.length > 0);
@@ -3067,7 +3100,14 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       engineRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isJsdom]);
+  }, [isJsdom, isLight]);
+
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.controls.autoRotate = Boolean(props.autoRotate);
+    engine.controls.autoRotateSpeed = props.autoRotateSpeed ?? 1.0;
+  }, [props.autoRotate, props.autoRotateSpeed]);
 
   useEffect(() => {
     engineRef.current?.syncScene();
@@ -3110,6 +3150,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.hiddenFrameIds,
     props.selectedFrameId,
     props.fetchMeshBuffer,
+    props.showWorldAxes,
+    props.showReachRing,
   ]);
 
   useEffect(() => {
@@ -3136,8 +3178,10 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       <div
         role="img"
         aria-label={props.ariaLabel}
-        data-stage-theme="dark-industrial"
-        className="flex h-full min-h-[360px] w-full flex-1 items-center justify-center bg-[#0b0f17] font-mono text-xs text-slate-300"
+        data-stage-theme={stageThemeAttr}
+        className={`flex h-full ${isCompact ? "" : "min-h-[360px]"} w-full flex-1 items-center justify-center font-mono text-xs ${
+          isLight ? "bg-[#f4f6f9] text-slate-600" : "bg-[#0b0f17] text-slate-300"
+        }`}
       >
         HIYELX Robotics 3D Stage · {arch} · {props.chain.joints.length}-DOF ·{" "}
         {(props.conveyors ?? []).length} conveyor(s) · {(props.workpieces ?? []).length} part(s)
@@ -3156,8 +3200,10 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       ref={containerRef}
       role="img"
       aria-label={props.ariaLabel}
-      data-stage-theme="dark-industrial"
-      className="h-full min-h-[360px] w-full flex-1 cursor-grab bg-[#0b0f17] active:cursor-grabbing"
+      data-stage-theme={stageThemeAttr}
+      className={`h-full ${isCompact ? "" : "min-h-[360px]"} w-full flex-1 cursor-grab active:cursor-grabbing ${
+        isLight ? "bg-[#f4f6f9]" : "bg-[#0b0f17]"
+      }`}
     />
   );
 }

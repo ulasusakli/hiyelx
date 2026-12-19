@@ -126,6 +126,9 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
 
     const badge = screen.getByLabelText("Live Python SDK status");
     expect(badge).toHaveTextContent("Python SDK Live · wave");
+    const stream = screen.getByLabelText("Live IDE command stream");
+    expect(stream).toHaveTextContent("wave");
+    expect(stream).toHaveTextContent("python_sdk");
   });
 
   it("displays Python SDK Live badge and reflects external safe_stop in Simulation 3D Stage", () => {

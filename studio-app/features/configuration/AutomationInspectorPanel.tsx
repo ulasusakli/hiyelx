@@ -7,7 +7,11 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Code2,
+  Copy,
   Cpu,
   Link2,
   Pencil,
@@ -36,6 +40,8 @@ import {
 
 interface AutomationInspectorPanelProps {
   readonly kind: "services" | "triggers" | "jobs";
+  readonly activeRobotName?: string | null;
+  readonly onSelectKind?: (nextKind: "services" | "triggers" | "jobs") => void;
   readonly components: RobotConfig["components"];
   readonly preflightOk?: boolean;
   readonly services: readonly PartServiceBlock[];
@@ -131,6 +137,8 @@ function suggestedMetricsForComponent(
 
 export function AutomationInspectorPanel({
   kind,
+  activeRobotName = null,
+  onSelectKind,
   components,
   preflightOk = true,
   services,
@@ -153,6 +161,8 @@ export function AutomationInspectorPanel({
 }: AutomationInspectorPanelProps) {
   const componentIdSet = new Set(components.map((c) => c.id));
   const jobById = new Map(jobs.map((j) => [j.id, j]));
+  const [yamlPreviewOpen, setYamlPreviewOpen] = useState(false);
+  const [copiedYaml, setCopiedYaml] = useState(false);
 
   // ===== SERVICES STATE (Create Custom & Edit Attached) =====
   const [creatingCustomService, setCreatingCustomService] = useState(false);
@@ -541,6 +551,268 @@ export function AutomationInspectorPanel({
     onStatusMessage(`Verified job "${job.name}" — ${msg}.`);
   }
 
+  // ----- Robot-Tailored 1-Click Automation Blueprint (All 5 Flagship Robots + Generic) -----
+  const primaryActuatorId =
+    components.find((c) => c.category === "actuator" || c.model.includes("servo") || c.model.includes("arm") || c.model.includes("bldc"))?.id ??
+    components[0]?.id ??
+    null;
+  const primaryRangeId =
+    components.find((c) => c.model.includes("range") || c.model.includes("lidar") || c.category === "spatial")?.id ??
+    primaryActuatorId;
+  const isMobileRobot = activeRobotName === "Lagari R2" || activeRobotName === "Hera M6";
+  const isDualArm = activeRobotName === "Laocoon B8";
+
+  const blueprintTitle =
+    activeRobotName === "Discobolus A6"
+      ? "Palletizer & Pick-Place Guard Pack"
+      : activeRobotName === "Kouros S5"
+        ? "Desktop Kitting Starter Pack"
+        : activeRobotName === "Laocoon B8"
+          ? "Bimanual Sync & Torque Pack"
+          : activeRobotName === "Lagari R2"
+            ? "Autonomous Patrol & LiDAR Guard Pack"
+            : activeRobotName === "Hera M6"
+              ? "Mobile Machine Tending Pack"
+              : "Standard Local Automation Pack";
+
+  const blueprintSummary = isMobileRobot
+    ? "Navigation + Data Capture services · Proximity & Fault triggers · Startup Pre-Flight job"
+    : isDualArm
+      ? "Motion + Vision + Data Capture · Over-Torque & Fault triggers · Startup Calibration job"
+      : "Motion + Data Capture services · Over-Torque & Fault triggers · Startup Pre-Flight job";
+
+  function applyRobotBlueprint() {
+    const stamp = Date.now().toString(36).slice(-3);
+    const wantedServices: PartServiceBlock["serviceType"][] = isMobileRobot
+      ? activeRobotName === "Hera M6"
+        ? ["hiyelx.navigation.v1", "hiyelx.motion.v1", "hiyelx.data_capture.v1"]
+        : ["hiyelx.navigation.v1", "hiyelx.data_capture.v1"]
+      : isDualArm || activeRobotName === "Kouros S5"
+        ? ["hiyelx.motion.v1", "hiyelx.vision.v1", "hiyelx.data_capture.v1"]
+        : ["hiyelx.motion.v1", "hiyelx.data_capture.v1"];
+
+    let addedCount = 0;
+    for (const svcTypeKey of wantedServices) {
+      if (services.some((s) => s.serviceType === svcTypeKey)) continue;
+      const builtin = BUILTIN_SERVICE_BLOCKS.find((b) => b.serviceType === svcTypeKey);
+      if (builtin) {
+        onAddService({
+          ...builtin,
+          id: `svc-bp-${slugifyName(builtin.name)}-${stamp}-${addedCount}`,
+          enabled: true,
+        });
+        addedCount += 1;
+      }
+    }
+
+    const triggerName = isMobileRobot ? "Obstacle Proximity Stop" : "Over-Torque Guard";
+    if (!triggers.some((t) => t.name === triggerName)) {
+      onAddTrigger({
+        id: `trig-bp-${stamp}-1`,
+        name: triggerName,
+        enabled: true,
+        event: "sensor_threshold",
+        sourceComponent: isMobileRobot ? primaryRangeId : primaryActuatorId,
+        metric: isMobileRobot ? "distance_m" : "torque_ratio",
+        operator: isMobileRobot ? "lt" : "gt",
+        threshold: isMobileRobot ? 0.25 : 0.9,
+        action: "safe_stop",
+        actionTarget: "runtime.safe_stop",
+        cooldownSeconds: isMobileRobot ? 1 : 2,
+      });
+      addedCount += 1;
+    }
+
+    if (!triggers.some((t) => t.name === "Fault Blackbox Capture")) {
+      onAddTrigger({
+        id: `trig-bp-${stamp}-2`,
+        name: "Fault Blackbox Capture",
+        enabled: true,
+        event: "safe_stop_triggered",
+        sourceComponent: null,
+        metric: null,
+        operator: null,
+        threshold: null,
+        action: "log_history",
+        actionTarget: null,
+        cooldownSeconds: 5,
+      });
+      addedCount += 1;
+    }
+
+    const starterJobName = isDualArm ? "Dual-Arm Zero Calibration" : "Startup Pre-Flight Check";
+    if (!jobs.some((j) => j.name === starterJobName)) {
+      onAddJob({
+        id: `job-bp-${stamp}-1`,
+        name: starterJobName,
+        enabled: true,
+        scheduleType: "on_startup",
+        intervalSeconds: null,
+        cron: null,
+        taskKind: isDualArm ? "calibration" : "preflight_check",
+        target: isDualArm ? "applications/calibrate_bimanual.yaml" : "applications/preflight.yaml",
+        timeoutSeconds: 90,
+        requirePreflightPass: true,
+      });
+      addedCount += 1;
+    }
+
+    onStatusMessage(
+      addedCount > 0
+        ? `Applied "${blueprintTitle}" (${addedCount} automation block${addedCount === 1 ? "" : "s"} added).`
+        : `"${blueprintTitle}" is already fully attached.`,
+    );
+  }
+
+  const automationYamlSnippet = (() => {
+    const lines: string[] = [
+      "# Saved inside robot.yaml / hiyelx.yaml v3 (Pre-Seed Blueprint)",
+      "automation:",
+      `  services:${services.length === 0 ? " []" : ""}`,
+      ...services.map(
+        (s) =>
+          `    - name: "${s.name}"\n      type: ${s.serviceType}\n      enabled: ${s.enabled}`,
+      ),
+      `  triggers:${triggers.length === 0 ? " []" : ""}`,
+      ...triggers.map(
+        (t) =>
+          `    - name: "${t.name}"\n      when: ${t.event}${t.sourceComponent ? ` (${t.sourceComponent}.${t.metric ?? "value"} ${t.operator ?? "gt"} ${t.threshold ?? 0})` : ""}\n      do: ${t.action}\n      enabled: ${t.enabled}`,
+      ),
+      `  jobs:${jobs.length === 0 ? " []" : ""}`,
+      ...jobs.map(
+        (j) =>
+          `    - name: "${j.name}"\n      schedule: ${j.scheduleType}\n      task: ${j.taskKind}\n      enabled: ${j.enabled}`,
+      ),
+    ];
+    return lines.join("\n");
+  })();
+
+  const workbenchBanner = (
+    <div aria-label="Automation workbench header" className="space-y-2.5">
+      {/* Honest Pre-Seed Runtime Note */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/70 px-3 py-2 text-[10.5px] text-amber-950">
+        <div className="min-w-0 flex-1">
+          <span className="font-mono text-[9.5px] font-bold tracking-wider text-amber-800 uppercase">
+            Saved in robot.yaml · Pre-Seed Blueprint
+          </span>
+          <p className="mt-0.5 text-[10px] leading-snug text-amber-900/85">
+            Rules &amp; schedules are saved and dry-run validated now; autonomous background scheduler activates post Pre-Seed.
+          </p>
+        </div>
+        <span
+          className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold ${
+            preflightOk
+              ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+              : "border-rose-200 bg-rose-50 text-rose-700"
+          }`}
+        >
+          {preflightOk ? "Preflight OK" : "Fix Config"}
+        </span>
+      </div>
+
+      {/* Unified Services | Triggers | Jobs Switcher */}
+      <div
+        role="tablist"
+        aria-label="Automation workbench sections"
+        className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1"
+      >
+        {(
+          [
+            { id: "services" as const, label: "Services", count: services.length, icon: Blocks },
+            { id: "triggers" as const, label: "Triggers", count: triggers.length, icon: BellRing },
+            { id: "jobs" as const, label: "Jobs", count: jobs.length, icon: CalendarClock },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = kind === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onSelectKind?.(tab.id)}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-semibold transition ${
+                active
+                  ? "bg-white text-[#111317] shadow-2xs"
+                  : "text-slate-500 hover:text-[#111317]"
+              }`}
+            >
+              <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{tab.label}</span>
+              <span className="rounded bg-slate-100 px-1 font-mono text-[9px] text-slate-500">
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1-Click Robot-Tailored Automation Blueprint */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e5e9] bg-[#fafafa] px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <p className="inline-flex items-center gap-1 font-mono text-[9px] font-semibold tracking-wider text-blue-600 uppercase">
+            <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+            {activeRobotName ? `${activeRobotName} Blueprint` : "Starter Blueprint"}
+          </p>
+          <p className="truncate text-[11px] font-semibold text-[#111317]">{blueprintTitle}</p>
+          <p className="truncate text-[9.5px] text-slate-500">{blueprintSummary}</p>
+        </div>
+        <button
+          type="button"
+          onClick={applyRobotBlueprint}
+          className="shrink-0 rounded-lg bg-[#111317] px-2.5 py-1.5 text-[10.5px] font-semibold text-white transition hover:bg-blue-600"
+        >
+          Apply Blueprint
+        </button>
+      </div>
+
+      {/* Collapsible Declarative YAML Preview */}
+      <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white">
+        <button
+          type="button"
+          aria-expanded={yamlPreviewOpen}
+          onClick={() => setYamlPreviewOpen((prev) => !prev)}
+          className="flex w-full items-center justify-between px-3 py-1.5 font-mono text-[10px] font-semibold text-slate-600 hover:bg-slate-50 hover:text-[#111317]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <Code2 className="h-3 w-3 text-slate-400" aria-hidden="true" />
+            Automation YAML Preview ({services.length + triggers.length + jobs.length} blocks)
+          </span>
+          {yamlPreviewOpen ? (
+            <ChevronDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+          )}
+        </button>
+        {yamlPreviewOpen && (
+          <div className="relative border-t border-slate-800 bg-[#0d1117]">
+            <button
+              type="button"
+              aria-label="Copy automation YAML"
+              onClick={() => {
+                void navigator.clipboard?.writeText(automationYamlSnippet);
+                setCopiedYaml(true);
+                window.setTimeout(() => setCopiedYaml(false), 1200);
+              }}
+              className="absolute top-2 right-2 inline-flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-200 hover:bg-slate-700"
+            >
+              {copiedYaml ? (
+                <Check className="h-2.5 w-2.5 text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Copy className="h-2.5 w-2.5" aria-hidden="true" />
+              )}
+              {copiedYaml ? "Copied" : "Copy"}
+            </button>
+            <pre className="max-h-40 overflow-auto p-3 pr-16 font-mono text-[10px] leading-relaxed text-emerald-300">
+              {automationYamlSnippet}
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   // =========================================================================
   // 1. SERVICES PANEL
   // =========================================================================
@@ -579,6 +851,8 @@ export function AutomationInspectorPanel({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+
+        {workbenchBanner}
 
         {/* Create / Edit Service Card */}
         {showServiceForm ? (
@@ -884,6 +1158,8 @@ export function AutomationInspectorPanel({
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+
+        {workbenchBanner}
 
         {/* 1-Click Industrial Quick Presets */}
         <div className="space-y-1.5">
@@ -1256,17 +1532,26 @@ export function AutomationInspectorPanel({
                     </div>
                   </div>
 
-                  {/* Visual WHEN -> THEN Rule Flow Pill */}
-                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
-                      {EVENT_LABELS[trig.event]}
-                      {trig.metric && trig.operator && trig.threshold !== null
-                        ? `: ${trig.metric} ${OPERATOR_SYMBOLS[trig.operator]} ${trig.threshold}`
-                        : ""}
+                  {/* Visual WHEN [sensor] [op] [value] -> DO [action] Rule Flow Pill */}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/80 px-2 py-1.5 font-mono text-[10px]">
+                    <span className="rounded bg-[#111317] px-1.5 py-0.5 text-[8.5px] font-bold tracking-wider text-white uppercase">
+                      WHEN
                     </span>
-                    <span className="text-slate-400">→</span>
+                    <span className="rounded-md bg-white px-1.5 py-0.5 text-slate-800 ring-1 ring-slate-200/80">
+                      {trig.event === "sensor_threshold" && trig.sourceComponent
+                        ? `${trig.sourceComponent}.${trig.metric ?? "value"} ${OPERATOR_SYMBOLS[trig.operator ?? "gt"]} ${trig.threshold ?? 0}`
+                        : `${EVENT_LABELS[trig.event]}${
+                            trig.metric && trig.operator && trig.threshold !== null
+                              ? `: ${trig.metric} ${OPERATOR_SYMBOLS[trig.operator]} ${trig.threshold}`
+                              : ""
+                          }`}
+                    </span>
+                    <span className="font-bold text-slate-400">→</span>
+                    <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[8.5px] font-bold tracking-wider text-white uppercase">
+                      DO
+                    </span>
                     <span
-                      className={`rounded-md px-2 py-0.5 font-semibold ${
+                      className={`rounded-md px-1.5 py-0.5 font-semibold ${
                         isSafety
                           ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200/70"
                           : "bg-blue-50 text-blue-700 ring-1 ring-blue-200/70"
@@ -1355,6 +1640,8 @@ export function AutomationInspectorPanel({
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
+
+      {workbenchBanner}
 
       {/* 1-Click Job Quick Presets */}
       <div className="space-y-1.5">

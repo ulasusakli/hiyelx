@@ -152,6 +152,10 @@ import {
 import { ProjectsHubView } from "../../../../features/projects/ProjectsHubView.tsx";
 import { ReplayTimelineView } from "../../../../features/replay/ReplayTimelineView.tsx";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
+import {
+  INITIAL_HOST_HEALTH,
+  type HostConnectionHealth,
+} from "../../../../features/shell/hostHealth.ts";
 import { MachineStatusPopover } from "../../../../features/shell/MachineStatusPopover.tsx";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
@@ -428,6 +432,7 @@ function StudioWorkbench() {
   const [droppedFrames, setDroppedFrames] = useState(0);
   const [missingSequences, setMissingSequences] = useState(0);
   const [connectedOrigin, setConnectedOrigin] = useState<string | null>(null);
+  const [hostHealth, setHostHealth] = useState<HostConnectionHealth>(INITIAL_HOST_HEALTH);
   const [activeCapabilityToken, setActiveCapabilityToken] = useState<string | null>(null);
   const [liveExternalState, setLiveExternalState] = useState<LiveMachineState | null>(null);
   const [liveSessions, setLiveSessions] = useState<readonly string[]>([]);
@@ -503,24 +508,66 @@ function StudioWorkbench() {
       });
   }, [activeProjectId, connectedOrigin, customDesigns, manifest.project.name, validation, workingRobotYaml]);
 
-  // Poll local loopback StudioHost for live external Python SDK commands (250 ms) and push
-  // changes into Motion / Simulation 3D Scenes strictly when command_revision advances.
+  // Poll local loopback StudioHost for live external Python SDK commands (250 ms) and real
+  // heartbeat reachability. Drops honestly to reconnecting -> offline if StudioHost stops.
   useEffect(() => {
     const client = apiClientRef.current;
     if (!client || !connectedOrigin) return;
     let cancelled = false;
     let lastCommandRev = -1;
+    let consecutiveFailures = 0;
     const poll = async () => {
       if (cancelled) return;
+      const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       try {
         const snapshot = await client.fetchMachineState();
         if (cancelled) return;
+        const rtt = Math.max(
+          1,
+          Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+        );
+        consecutiveFailures = 0;
+        setHostHealth((prev) => ({
+          ...prev,
+          status: "online",
+          latencyMs: rtt,
+          lastCheckedAt: new Date().toISOString(),
+        }));
         if (snapshot.command_revision !== lastCommandRev) {
           lastCommandRev = snapshot.command_revision;
           setLiveExternalState(snapshot);
         }
-      } catch {
-        // Ignore transient disconnect or older host without /api/v1/machine/state.
+      } catch (err) {
+        if (cancelled) return;
+        // Older host returning 404/422 on /api/v1/machine/state may still be alive on /api/v1/meta
+        if (err instanceof StudioApiError && err.status !== 0 && err.status < 500) {
+          return;
+        }
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 3) {
+          streamAbortRef.current?.abort();
+          streamAbortRef.current = null;
+          apiClientRef.current = null;
+          setConnectedOrigin(null);
+          setActiveCapabilityToken(null);
+          setLiveExternalState(null);
+          setLiveSessions([]);
+          setSelectedLiveSession(null);
+          setStreamStatus("disconnected");
+          setHostHealth((prev) => ({
+            ...prev,
+            status: "offline",
+            latencyMs: null,
+            lastCheckedAt: new Date().toISOString(),
+          }));
+          setConnectionError("Lost connection to local StudioHost (heartbeat timed out).");
+        } else {
+          setHostHealth((prev) => ({
+            ...prev,
+            status: "reconnecting",
+            lastCheckedAt: new Date().toISOString(),
+          }));
+        }
       }
     };
     void poll();
@@ -932,7 +979,7 @@ function StudioWorkbench() {
         workspaceId: input.workspaceId,
         locationId: input.locationId,
         archetype: machineArchetype,
-        computeTarget: input.computeTarget,
+        computeTarget: "local-runtime",
         primaryProjectId: primaryProject.id,
         existingMachines: prev.machines,
       });
@@ -1182,8 +1229,9 @@ function StudioWorkbench() {
   }
 
   function handleChangeComputeTarget(nextTarget: MachineComputeTarget) {
+    // Pre-Seed lock: Edge Hardware is locked; always run on Local Runtime (127.0.0.1).
     const normalized = normalizeComputeTarget(nextTarget);
-    const isEdge = normalized === "edge-hardware";
+    if (normalized === "edge-hardware") return;
     setWorkspaceState((prev) => {
       const current = ensureMachineRecordForProject(activeProjectId, prev);
       return {
@@ -1192,38 +1240,25 @@ function StudioWorkbench() {
           ...prev.machines,
           [current.id]: {
             ...current,
-            computeTarget: normalized,
+            computeTarget: "local-runtime",
             parts: current.parts.map((part) => {
               if (part.role !== "main") return part;
-              const nextHost = isEdge
-                ? part.host === "127.0.0.1" || !part.host.trim()
-                  ? `${current.slug}.local`
-                  : part.host
-                : "127.0.0.1";
-              const nextStatus: MachinePart["status"] = connectedOrigin
-                ? "online"
-                : isEdge
-                  ? "offline"
-                  : "simulated";
               return {
                 ...part,
-                name: isEdge ? "Edge Linux / Jetson Host" : "Local Workstation Host",
-                host: nextHost,
-                status: nextStatus,
+                name: "Local Workstation Host",
+                host: "127.0.0.1",
+                status: connectedOrigin ? "online" : "offline",
               };
             }),
           },
         },
       };
     });
-    if (validation.ok) {
-      const nextBackend: BackendMode = isEdge ? "hardware" : "sim";
-      if (validation.config.backend !== nextBackend) {
-        applyConfigUpdate({
-          ...validation.config,
-          backend: nextBackend,
-        });
-      }
+    if (validation.ok && validation.config.backend !== "sim") {
+      applyConfigUpdate({
+        ...validation.config,
+        backend: "sim",
+      });
     }
   }
 
@@ -2353,13 +2388,32 @@ function StudioWorkbench() {
       origin: parsed.origin,
       capability: parsed.capability,
     });
-    apiClientRef.current = client;
-    setConnectedOrigin(parsed.origin);
-    setActiveCapabilityToken(parsed.capability);
     setStreamStatus("connecting");
+    setHostHealth({
+      status: "connecting",
+      latencyMs: null,
+      lastCheckedAt: new Date().toISOString(),
+      hostVersion: null,
+      appVersion: null,
+    });
 
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      await client.fetchMeta();
+      const meta = await client.fetchMeta();
+      const rtt = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+      );
+      apiClientRef.current = client;
+      setConnectedOrigin(parsed.origin);
+      setActiveCapabilityToken(parsed.capability);
+      setHostHealth({
+        status: "online",
+        latencyMs: rtt,
+        lastCheckedAt: new Date().toISOString(),
+        hostVersion: meta.host_version,
+        appVersion: meta.app_version,
+      });
       const sessions = await client.fetchSessions();
       setLiveSessions(sessions);
       const firstSession = sessions[0];
@@ -2392,12 +2446,69 @@ function StudioWorkbench() {
         // Optional history read-only fetch; live session stream remains unaffected.
       }
     } catch (error) {
+      apiClientRef.current = null;
+      setConnectedOrigin(null);
+      setActiveCapabilityToken(null);
       setStreamStatus("disconnected");
+      setHostHealth({
+        status: "offline",
+        latencyMs: null,
+        lastCheckedAt: new Date().toISOString(),
+        hostVersion: null,
+        appVersion: null,
+      });
       setConnectionError(
         error instanceof StudioApiError
           ? `${error.code}: ${error.message}`
           : "Could not reach local Studio Host.",
       );
+    }
+  }
+
+  async function handlePingLiveHost(): Promise<{
+    readonly ok: boolean;
+    readonly latencyMs?: number;
+    readonly hostVersion?: string;
+    readonly error?: string;
+  }> {
+    const client = apiClientRef.current;
+    const now = new Date().toISOString();
+    if (!client || !connectedOrigin) {
+      setHostHealth({
+        status: "offline",
+        latencyMs: null,
+        lastCheckedAt: now,
+        hostVersion: null,
+        appVersion: null,
+      });
+      return { ok: false, error: "StudioHost is not connected. Start hiyelx studio --web and attach the Launch URL." };
+    }
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      const meta = await client.fetchMeta();
+      const rtt = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
+      );
+      setHostHealth({
+        status: "online",
+        latencyMs: rtt,
+        lastCheckedAt: new Date().toISOString(),
+        hostVersion: meta.host_version,
+        appVersion: meta.app_version,
+      });
+      setConnectionError(null);
+      return { ok: true, latencyMs: rtt, hostVersion: meta.host_version };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "Could not reach local StudioHost.";
+      setHostHealth((prev) => ({
+        ...prev,
+        status: "offline",
+        latencyMs: null,
+        lastCheckedAt: new Date().toISOString(),
+      }));
+      setConnectionError(msg);
+      return { ok: false, error: msg };
     }
   }
 
@@ -2450,6 +2561,7 @@ function StudioWorkbench() {
     setLiveReplayTimeline(null);
     setConnectionError(null);
     setStreamStatus("disconnected");
+    setHostHealth(INITIAL_HOST_HEALTH);
   }
 
   function handleClearTelemetry() {
@@ -2652,12 +2764,14 @@ function StudioWorkbench() {
               <MachineStatusPopover
                 machine={activeMachineRecord}
                 connectedOrigin={connectedOrigin}
+                hostHealth={hostHealth}
                 capabilityToken={activeCapabilityToken}
                 connectionError={connectionError}
                 physicsEngine={headerPhysicsEngine}
                 resourceCount={headerResourceCount}
                 frameCount={headerFrameCount}
                 liveExternalState={liveExternalState}
+                onPingHost={handlePingLiveHost}
                 onOpenSetupInstructions={handleOpenPythonConnect}
                 onConnectLaunchUrl={handleConnectLaunchUrl}
                 onDisconnectHost={handleDisconnectLiveHost}
@@ -2744,7 +2858,15 @@ function StudioWorkbench() {
             </>
           ) : (
             <span className="hidden items-center gap-1.5 rounded border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1 font-mono text-[10px] font-medium text-slate-600 md:inline-flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  connectedOrigin && hostHealth.status === "online"
+                    ? "bg-emerald-500"
+                    : hostHealth.status === "connecting" || hostHealth.status === "reconnecting"
+                      ? "bg-amber-500"
+                      : "bg-slate-400"
+                }`}
+              />
               {activeWorkspace.defaultPhysicsEngine === "mujoco"
                 ? "HIYELX Forge · 500 Hz"
                 : "HIYELX Pulse · 50 Hz"}
@@ -2889,6 +3011,8 @@ function StudioWorkbench() {
             projects={projects}
             activeProjectId={activeProjectId}
             deployMode={runtimeEnv.mode}
+            connectedOrigin={connectedOrigin}
+            hostHealth={hostHealth}
             liveSessions={liveSessions}
             workspaces={workspaceState.workspaces}
             activeWorkspace={activeWorkspace}
@@ -3017,7 +3141,9 @@ function StudioWorkbench() {
             graph={graph}
             dagValidation={dagValidation}
             connectedOrigin={connectedOrigin}
+            hostHealth={hostHealth}
             connectionError={connectionError}
+            onPingHost={handlePingLiveHost}
             apiClient={apiClientRef.current}
             localApiKeyHint={activeCapabilityToken}
             forgeKernelStatus={forgeKernelStatus}
@@ -3075,17 +3201,19 @@ function StudioWorkbench() {
             machineName={activeMachineRecord.name}
             apiClient={apiClientRef.current}
             liveExternalState={liveExternalState}
+            connectedOrigin={connectedOrigin}
+            hostHealth={hostHealth}
+            workspacePhysicsEngine={
+              activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
+            }
             configRevision={savedConfigRevision}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
             onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
             onOpenBuilderDesigns={handleOpenBuilderDesigns}
             onOpenBuilderComponents={handleOpenBuilderComponents}
+            onOpenConnect={handleOpenPythonConnect}
             onEditComponentFrame={handleOpenBuilderComponent}
-            onSendToSimulation={(handoff) => {
-              setMotionHandoffForActive(handoff);
-              setActiveView("simulation");
-            }}
           />
         )}
 
@@ -3126,38 +3254,7 @@ function StudioWorkbench() {
             aria-label="Machine Python Connect View"
             className="min-h-0 flex-1 overflow-y-auto bg-[#f4f5f6]"
           >
-            <div className="mx-auto max-w-[1180px] space-y-4 px-6 py-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="font-mono text-[10px] font-semibold tracking-[0.14em] text-slate-500 uppercase">
-                    {activeLocationBreadcrumb} · {activeMachineRecord.name}
-                  </p>
-                  <h1 className="mt-0.5 text-lg font-semibold tracking-tight text-[#111317]">
-                    Connect &amp; Python SDK
-                  </h1>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBuilderPanelRequest("connection");
-                      setActiveView("configurator");
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#d6dae0] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-[#111317] hover:text-[#111317]"
-                  >
-                    Host Topology
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveView("kinematics")}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#111317] px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-slate-800"
-                  >
-                    <Compass className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    Watch Live in Motion (Operate)
-                  </button>
-                </div>
-              </div>
-
+            <div className="mx-auto max-w-[1120px] px-6 py-5">
               <PythonConnectPanel
                 machine={activeMachineRecord}
                 robotConfig={validation.ok ? validation.config : null}
@@ -3165,6 +3262,7 @@ function StudioWorkbench() {
                   activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
                 }
                 connectedOrigin={connectedOrigin}
+                hostHealth={hostHealth}
                 connectionError={connectionError}
                 apiClient={apiClientRef.current}
                 localApiKeyHint={activeCapabilityToken}

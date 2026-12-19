@@ -55,105 +55,176 @@ export function HardwareVisual({
 
   let graphic: ReactNode;
 
-  if (key.includes("servo")) {
+  if (key.includes("arm")) {
     graphic = (
       <g>
-        {/* Servo housing + mounting tabs */}
-        <rect x="20" y="20" width="44" height="34" rx="6" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        <rect x="13" y="27" width="7" height="20" rx="2" fill="#e2e8f0" stroke="#64748b" strokeWidth="1.4" />
-        <rect x="64" y="27" width="7" height="20" rx="2" fill="#e2e8f0" stroke="#64748b" strokeWidth="1.4" />
-        <rect x="26" y="25" width="16" height="24" rx="3" fill="#f1f5f9" />
+        {/* Dashed workspace reach arc */}
+        <path d="M16 56 A 28 28 0 0 1 70 40" stroke="#3b82f6" strokeOpacity="0.4" strokeWidth="1.4" strokeDasharray="3 2.5" fill="none" />
+        {/* Machined pedestal base */}
+        <rect x="20" y="52" width="28" height="7" rx="2.5" fill="#1e293b" stroke="#0f172a" strokeWidth="1.5" />
+        <rect x="26" y="45" width="16" height="8" rx="2.5" fill="url(#hx-metal)" stroke="#334155" strokeWidth="1.6" />
+        {/* Upper arm, forearm & wrist links */}
+        <line x1="34" y1="44" x2="22" y2="26" stroke="#334155" strokeWidth="8.5" strokeLinecap="round" />
+        <line x1="34" y1="44" x2="22" y2="26" stroke="#f8fafc" strokeWidth="5" strokeLinecap="round" />
+        <line x1="22" y1="26" x2="48" y2="16" stroke="#334155" strokeWidth="7" strokeLinecap="round" />
+        <line x1="22" y1="26" x2="48" y2="16" stroke="#e2e8f0" strokeWidth="3.8" strokeLinecap="round" />
+        <line x1="48" y1="16" x2="60" y2="28" stroke="#0f172a" strokeWidth="4.5" strokeLinecap="round" />
+        {/* Articulated servo joints */}
+        <circle cx="34" cy="44" r="6" fill="#0f172a" stroke="#2563eb" strokeWidth="2" />
+        <circle cx="34" cy="44" r="2" fill="#93c5fd" />
+        <circle cx="22" cy="26" r="5.5" fill="#0f172a" stroke="#2563eb" strokeWidth="2" />
+        <circle cx="22" cy="26" r="1.8" fill="#93c5fd" />
+        <circle cx="48" cy="16" r="4.8" fill="#0f172a" stroke="#38bdf8" strokeWidth="1.8" />
+        <circle cx="48" cy="16" r="1.6" fill="#ffffff" />
+        {/* ISO tool flange */}
+        <rect x="56" y="27" width="11" height="5" rx="1.5" transform="rotate(35 56 27)" fill="#2563eb" stroke="#0f172a" strokeWidth="1.2" />
+      </g>
+    );
+  } else if (key.includes("servo")) {
+    graphic = (
+      <g>
+        {/* Mounting tabs with bolt holes */}
+        <rect x="11" y="26" width="9" height="22" rx="2.5" fill="url(#hx-metal)" stroke="#475569" strokeWidth="1.5" />
+        <rect x="64" y="26" width="9" height="22" rx="2.5" fill="url(#hx-metal)" stroke="#475569" strokeWidth="1.5" />
+        <circle cx="15.5" cy="31" r="1.4" fill="#475569" />
+        <circle cx="15.5" cy="43" r="1.4" fill="#475569" />
+        <circle cx="68.5" cy="31" r="1.4" fill="#475569" />
+        <circle cx="68.5" cy="43" r="1.4" fill="#475569" />
+        {/* Anodized servo housing */}
+        <rect x="19" y="19" width="46" height="36" rx="6.5" fill="url(#hx-metal)" stroke="#1e293b" strokeWidth="2" />
+        <rect x="24" y="24" width="16" height="26" rx="3" fill="#0f172a" />
+        <line x1="27" y1="29" x2="37" y2="29" stroke="#334155" strokeWidth="1.4" />
+        <line x1="27" y1="34" x2="37" y2="34" stroke="#334155" strokeWidth="1.4" />
+        <line x1="27" y1="39" x2="37" y2="39" stroke="#334155" strokeWidth="1.4" />
         {/* Angle sweep arc */}
-        <path d="M 46 15 A 20 20 0 0 1 68 33" stroke="#2563eb" strokeWidth="1.6" strokeDasharray="3 2.5" fill="none" />
+        <path d="M 46 13 A 22 22 0 0 1 70 33" stroke="#2563eb" strokeWidth="1.8" strokeDasharray="3 2.5" fill="none" />
         {/* Spline horn & pivot */}
-        <line x1="50" y1="37" x2="64" y2="23" stroke="#0f172a" strokeWidth="4.5" strokeLinecap="round" />
-        <circle cx="50" cy="37" r="7.5" fill="#eff6ff" stroke="#2563eb" strokeWidth="2" />
-        <circle cx="50" cy="37" r="2.5" fill="#2563eb" />
+        <line x1="51" y1="37" x2="65" y2="22" stroke="#0f172a" strokeWidth="5.2" strokeLinecap="round" />
+        <circle cx="51" cy="37" r="8" fill="#eff6ff" stroke="#2563eb" strokeWidth="2.2" />
+        <circle cx="51" cy="37" r="2.8" fill="#2563eb" />
       </g>
     );
   } else if (key.includes("gripper")) {
     graphic = (
       <g>
-        {/* Actuator base */}
-        <rect x="24" y="14" width="36" height="16" rx="4" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        <rect x="33" y="18" width="18" height="7" rx="2" fill="#eff6ff" stroke="#2563eb" strokeWidth="1.4" />
-        {/* Parallel jaws */}
-        <path d="M30 30V48L36 54" stroke="#0f172a" strokeWidth="3.8" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M54 30V48L48 54" stroke="#0f172a" strokeWidth="3.8" strokeLinecap="round" strokeLinejoin="round" />
-        {/* Aperture motion arrows */}
-        <path d="M36 41H48" stroke="#2563eb" strokeWidth="1.8" strokeDasharray="2.5 2" />
-        <circle cx="30" cy="30" r="2.4" fill="#2563eb" />
-        <circle cx="54" cy="30" r="2.4" fill="#2563eb" />
+        {/* Top wrist coupling */}
+        <rect x="33" y="8" width="18" height="7" rx="2" fill="#334155" />
+        {/* Actuator body */}
+        <rect x="20" y="14" width="44" height="18" rx="4.5" fill="url(#hx-metal)" stroke="#1e293b" strokeWidth="2" />
+        <rect x="29" y="19" width="26" height="8" rx="2" fill="#0f172a" stroke="#2563eb" strokeWidth="1.4" />
+        <circle cx="57" cy="23" r="1.8" fill="#10b981" />
+        {/* Parallel sliding jaws */}
+        <path d="M28 32V49L35 56" stroke="#0f172a" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M56 32V49L49 56" stroke="#0f172a" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M28 32V49L35 56" stroke="#cbd5e1" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M56 32V49L49 56" stroke="#cbd5e1" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+        {/* Rubber grip pads */}
+        <line x1="34" y1="49" x2="37" y2="53" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" />
+        <line x1="50" y1="49" x2="47" y2="53" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" />
+        {/* Aperture stroke guide */}
+        <path d="M35 42H49" stroke="#2563eb" strokeWidth="1.8" strokeDasharray="2.5 2" />
+        <circle cx="28" cy="32" r="2.6" fill="#2563eb" />
+        <circle cx="56" cy="32" r="2.6" fill="#2563eb" />
+      </g>
+    );
+  } else if (key.includes("dynamixel")) {
+    graphic = (
+      <g>
+        <rect x="21" y="13" width="42" height="42" rx="6" fill="#0f172a" stroke="#334155" strokeWidth="2" />
+        <rect x="26" y="18" width="32" height="32" rx="4" fill="#1e293b" stroke="#475569" strokeWidth="1.2" />
+        <circle cx="42" cy="30" r="10" fill="url(#hx-metal)" stroke="#2563eb" strokeWidth="2" />
+        <circle cx="42" cy="30" r="5" fill="#0f172a" />
+        <circle cx="42" cy="30" r="1.8" fill="#60a5fa" />
+        {/* TTL 3-pin bus header */}
+        <rect x="33" y="44" width="18" height="4.5" rx="1.2" fill="#e2e8f0" />
+        <circle cx="37" cy="46.2" r="1" fill="#0f172a" />
+        <circle cx="42" cy="46.2" r="1" fill="#0f172a" />
+        <circle cx="47" cy="46.2" r="1" fill="#0f172a" />
+        <circle cx="54" cy="21" r="2" fill="#f59e0b" />
       </g>
     );
   } else if (key.includes("bldc") || key.includes("motor") || category === "actuator") {
     graphic = (
       <g>
-        {/* Brushless stator outer ring */}
-        <circle cx="42" cy="34" r="21" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        <circle cx="42" cy="34" r="14.5" fill="#f8fafc" stroke="#2563eb" strokeWidth="1.8" strokeDasharray="5 3" />
-        {/* Copper coil lobes */}
-        <circle cx="42" cy="22" r="2.6" fill="#d97706" />
-        <circle cx="53" cy="29" r="2.6" fill="#d97706" />
-        <circle cx="53" cy="39" r="2.6" fill="#d97706" />
-        <circle cx="42" cy="46" r="2.6" fill="#d97706" />
-        <circle cx="31" cy="39" r="2.6" fill="#d97706" />
-        <circle cx="31" cy="29" r="2.6" fill="#d97706" />
+        {/* Brushless outrunner stator outer bell */}
+        <circle cx="42" cy="34" r="23" fill="url(#hx-metal)" stroke="#1e293b" strokeWidth="2" />
+        <circle cx="42" cy="34" r="16.5" fill="#0f172a" stroke="#2563eb" strokeWidth="1.8" strokeDasharray="5 3" />
+        {/* Copper stator winding lobes */}
+        <circle cx="42" cy="21.5" r="3.1" fill="#f59e0b" stroke="#b45309" strokeWidth="0.9" />
+        <circle cx="53" cy="27.8" r="3.1" fill="#f59e0b" stroke="#b45309" strokeWidth="0.9" />
+        <circle cx="53" cy="40.2" r="3.1" fill="#f59e0b" stroke="#b45309" strokeWidth="0.9" />
+        <circle cx="42" cy="46.5" r="3.1" fill="#f59e0b" stroke="#b45309" strokeWidth="0.9" />
+        <circle cx="31" cy="40.2" r="3.1" fill="#f59e0b" stroke="#b45309" strokeWidth="0.9" />
+        <circle cx="31" cy="27.8" r="3.1" fill="#f59e0b" stroke="#b45309" strokeWidth="0.9" />
         {/* Keyed output shaft */}
-        <circle cx="42" cy="34" r="6" fill="#0f172a" />
-        <circle cx="42" cy="34" r="2.2" fill="#ffffff" />
+        <circle cx="42" cy="34" r="6.8" fill="#e2e8f0" stroke="#334155" strokeWidth="1.6" />
+        <circle cx="42" cy="34" r="2.6" fill="#0f172a" />
       </g>
     );
   } else if (key.includes("camera") || category === "vision") {
     graphic = (
       <g>
-        {/* Camera body */}
-        <rect x="17" y="18" width="50" height="32" rx="7" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        {/* Optical barrel */}
-        <circle cx="42" cy="34" r="12.5" fill="#0f172a" stroke="#2563eb" strokeWidth="2" />
-        <circle cx="42" cy="34" r="7.5" fill="#1e293b" stroke="#60a5fa" strokeWidth="1.3" />
-        <circle cx="45" cy="31" r="2.2" fill="#93c5fd" />
+        {/* Depth/RGB-D machined camera bar */}
+        <rect x="13" y="18" width="58" height="32" rx="7.5" fill="url(#hx-metal)" stroke="#1e293b" strokeWidth="2" />
+        <rect x="18" y="22" width="48" height="24" rx="4.5" fill="#0f172a" />
+        {/* Primary optical lens */}
+        <circle cx="38" cy="34" r="10.5" fill="#1e293b" stroke="#2563eb" strokeWidth="2" />
+        <circle cx="38" cy="34" r="6.2" fill="#0f172a" stroke="#60a5fa" strokeWidth="1.3" />
+        <circle cx="40.5" cy="31.5" r="2" fill="#93c5fd" />
+        {/* Stereo IR emitter */}
+        <circle cx="56" cy="34" r="4.8" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.4" />
+        <circle cx="56" cy="34" r="1.8" fill="#38bdf8" />
         {/* Status LED */}
-        <circle cx="58" cy="24" r="2" fill="#10b981" />
+        <circle cx="24" cy="27" r="2" fill="#10b981" />
       </g>
     );
   } else if (key.includes("encoder") || category === "feedback") {
     graphic = (
       <g>
         {/* Optical slotted codewheel */}
-        <circle cx="38" cy="34" r="19" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        <circle cx="38" cy="34" r="12" fill="none" stroke="#059669" strokeWidth="3.5" strokeDasharray="3.5 3.5" />
-        <circle cx="38" cy="34" r="4.5" fill="#0f172a" />
+        <circle cx="37" cy="34" r="21" fill="url(#hx-metal)" stroke="#1e293b" strokeWidth="2" />
+        <circle cx="37" cy="34" r="14" fill="#0f172a" />
+        <circle cx="37" cy="34" r="10.5" fill="none" stroke="#10b981" strokeWidth="3.5" strokeDasharray="3.2 3.2" />
+        <circle cx="37" cy="34" r="4.6" fill="#e2e8f0" stroke="#0f172a" strokeWidth="1.4" />
         {/* Quadrature optical readhead */}
-        <rect x="52" y="24" width="16" height="20" rx="3.5" fill="#ecfdf5" stroke="#059669" strokeWidth="1.8" />
-        <line x1="56" y1="30" x2="64" y2="30" stroke="#059669" strokeWidth="1.6" />
-        <line x1="56" y1="36" x2="62" y2="36" stroke="#059669" strokeWidth="1.6" />
+        <rect x="52" y="23" width="18" height="22" rx="4" fill="#064e3b" stroke="#10b981" strokeWidth="1.8" />
+        <line x1="56" y1="30" x2="66" y2="30" stroke="#6ee7b7" strokeWidth="1.7" />
+        <line x1="56" y1="36" x2="64" y2="36" stroke="#6ee7b7" strokeWidth="1.7" />
+        <circle cx="64" cy="40.5" r="1.4" fill="#34d399" />
       </g>
     );
   } else if (key.includes("range")) {
     graphic = (
       <g>
-        {/* ToF / Ultrasonic emitter board */}
-        <rect x="15" y="18" width="22" height="32" rx="5" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        <circle cx="26" cy="27" r="4.5" fill="#0f172a" stroke="#2563eb" strokeWidth="1.5" />
-        <circle cx="26" cy="41" r="4.5" fill="#0f172a" stroke="#2563eb" strokeWidth="1.5" />
-        {/* Conical wave arcs */}
-        <path d="M44 26C48 30 48 38 44 42" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" fill="none" />
-        <path d="M52 20C59 27 59 41 52 48" stroke="#3b82f6" strokeOpacity="0.7" strokeWidth="2" strokeLinecap="round" fill="none" />
-        <path d="M60 15C70 25 70 43 60 53" stroke="#60a5fa" strokeOpacity="0.45" strokeWidth="2" strokeLinecap="round" fill="none" />
+        {/* ToF / LiDAR emitter housing */}
+        <rect x="13" y="16" width="24" height="36" rx="5.5" fill="#0f172a" stroke="#1e293b" strokeWidth="2" />
+        <rect x="17" y="20" width="16" height="28" rx="3" fill="#1e293b" />
+        <circle cx="25" cy="28" r="4.5" fill="#0f172a" stroke="#38bdf8" strokeWidth="1.7" />
+        <circle cx="25" cy="40" r="4.5" fill="#0f172a" stroke="#2563eb" strokeWidth="1.7" />
+        {/* Laser cone sweep */}
+        <path d="M40 24 L69 12 L69 56 L40 44 Z" fill="#3b82f6" fillOpacity="0.1" />
+        <path d="M44 26C48 30 48 38 44 42" stroke="#2563eb" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+        <path d="M52 20C59 27 59 41 52 48" stroke="#3b82f6" strokeOpacity="0.75" strokeWidth="2" strokeLinecap="round" fill="none" />
+        <path d="M60 14C70 25 70 43 60 54" stroke="#60a5fa" strokeOpacity="0.5" strokeWidth="2" strokeLinecap="round" fill="none" />
       </g>
     );
   } else if (key.includes("imu") || category === "spatial") {
     graphic = (
       <g>
-        {/* MEMS IMU PCB */}
-        <rect x="20" y="16" width="44" height="36" rx="6" fill="#ffffff" stroke="#334155" strokeWidth="2" />
-        <rect x="33" y="25" width="18" height="18" rx="3" fill="#0f172a" />
+        {/* Precision MEMS IMU PCB */}
+        <rect x="17" y="14" width="50" height="40" rx="6.5" fill="#0f172a" stroke="#334155" strokeWidth="2" />
+        {/* Corner mounting pads */}
+        <circle cx="23" cy="20" r="2" fill="#f59e0b" />
+        <circle cx="61" cy="20" r="2" fill="#f59e0b" />
+        <circle cx="23" cy="48" r="2" fill="#f59e0b" />
+        <circle cx="61" cy="48" r="2" fill="#f59e0b" />
+        {/* MEMS die */}
+        <rect x="32" y="24" width="20" height="20" rx="3.5" fill="#1e293b" stroke="#64748b" strokeWidth="1.4" />
         {/* 3-Axis XYZ triad */}
-        <line x1="42" y1="34" x2="57" y2="34" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" />
-        <line x1="42" y1="34" x2="42" y2="19" stroke="#2563eb" strokeWidth="2" strokeLinecap="round" />
-        <line x1="42" y1="34" x2="31" y2="44" stroke="#10b981" strokeWidth="2" strokeLinecap="round" />
-        <circle cx="42" cy="34" r="2.2" fill="#ffffff" />
+        <line x1="42" y1="34" x2="58" y2="34" stroke="#ef4444" strokeWidth="2.2" strokeLinecap="round" />
+        <line x1="42" y1="34" x2="42" y2="18" stroke="#3b82f6" strokeWidth="2.2" strokeLinecap="round" />
+        <line x1="42" y1="34" x2="30" y2="45" stroke="#10b981" strokeWidth="2.2" strokeLinecap="round" />
+        <circle cx="42" cy="34" r="2.4" fill="#ffffff" />
       </g>
     );
   } else if (kind === "controller" || kind === "safety" || category === "service") {
@@ -175,7 +246,7 @@ export function HardwareVisual({
   } else {
     graphic = (
       <g>
-        <rect x="20" y="16" width="44" height="36" rx="7" fill="#ffffff" stroke="#334155" strokeWidth="2" />
+        <rect x="20" y="16" width="44" height="36" rx="7" fill="url(#hx-metal)" stroke="#334155" strokeWidth="2" />
         <circle cx="42" cy="34" r="9" fill="#eff6ff" stroke="#2563eb" strokeWidth="2" />
         <circle cx="42" cy="34" r="3" fill="#2563eb" />
       </g>
@@ -191,6 +262,12 @@ export function HardwareVisual({
       aria-hidden="true"
       className="shrink-0"
     >
+      <defs>
+        <linearGradient id="hx-metal" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="100%" stopColor="#e2e8f0" />
+        </linearGradient>
+      </defs>
       {graphic}
     </svg>
   );

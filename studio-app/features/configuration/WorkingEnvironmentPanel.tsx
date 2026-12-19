@@ -1,18 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   Code2,
   Copy,
   Download,
+  ExternalLink,
   FileCode2,
   LayoutGrid,
+  Lock,
   RotateCcw,
   Sparkles,
   Star,
   Upload,
   X,
 } from "lucide-react";
+import { YamlCodeEditor } from "@hiyelx/code-editor";
+import { STUDIO_DOCS_URL, studioButtonClass, studioCardClass } from "@hiyelx/ui";
 import {
   HIYELX_ENVIRONMENT_TEMPLATES,
   getSceneZones,
@@ -67,6 +72,7 @@ export function WorkingEnvironmentPanel({
   reachM = 0.56,
   compact = false,
   onClose,
+  onOpenOperate,
   onStatusMessage,
 }: {
   readonly scene: SharedSimulationScene;
@@ -77,14 +83,17 @@ export function WorkingEnvironmentPanel({
   readonly reachM?: number;
   readonly compact?: boolean;
   readonly onClose?: () => void;
+  readonly onOpenOperate?: () => void;
   readonly onStatusMessage?: (msg: string) => void;
 }) {
   const [mode, setMode] = useState<EnvironmentAuthoringMode>("templates");
   const [robotFilter, setRobotFilter] = useState<RobotFilter>("all");
   const [yamlDraft, setYamlDraft] = useState<string>(() => serializeEnvironmentYaml(scene));
   const [yamlDirty, setYamlDirty] = useState(false);
+  const [autoSync, setAutoSync] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
   const [lastAppliedId, setLastAppliedId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -98,7 +107,8 @@ export function WorkingEnvironmentPanel({
   }, [canonicalYaml, yamlDirty]);
 
   const yamlValidation = useMemo(() => parseEnvironmentYaml(yamlDraft), [yamlDraft]);
-  const yamlLineCount = useMemo(() => Math.max(12, yamlDraft.split("\n").length), [yamlDraft]);
+  const livePreviewScene = yamlValidation.ok ? yamlValidation.scene : scene;
+  const livePreviewZones = useMemo(() => getSceneZones(livePreviewScene), [livePreviewScene]);
   const favoriteSet = useMemo(() => new Set(favoriteTemplateIds), [favoriteTemplateIds]);
 
   const previewScenesById = useMemo(() => {
@@ -124,6 +134,35 @@ export function WorkingEnvironmentPanel({
     });
   }, [activeRobotName, favoriteSet, robotFilter]);
 
+  const { matchedTemplates, otherTemplates, shouldGroupByRobot } = useMemo(() => {
+    if (!activeRobotName || robotFilter !== "all") {
+      return {
+        matchedTemplates: filteredTemplates,
+        otherTemplates: [] as readonly EnvironmentTemplateSpec[],
+        shouldGroupByRobot: false,
+      };
+    }
+    const matched = filteredTemplates.filter((tpl) =>
+      tpl.recommendedRobots?.includes(activeRobotName),
+    );
+    const other = filteredTemplates.filter(
+      (tpl) => !tpl.recommendedRobots?.includes(activeRobotName),
+    );
+    return {
+      matchedTemplates: matched,
+      otherTemplates: other,
+      shouldGroupByRobot: matched.length > 0 && other.length > 0,
+    };
+  }, [activeRobotName, filteredTemplates, robotFilter]);
+
+  const appliedTemplate = useMemo(
+    () => (lastAppliedId ? HIYELX_ENVIRONMENT_TEMPLATES.find((t) => t.id === lastAppliedId) ?? null : null),
+    [lastAppliedId],
+  );
+  const appliedMatchesActiveRobot = Boolean(
+    activeRobotName && appliedTemplate?.recommendedRobots?.includes(activeRobotName),
+  );
+
   function notify(msg: string) {
     onStatusMessage?.(msg);
   }
@@ -139,6 +178,37 @@ export function WorkingEnvironmentPanel({
     setUploadError(null);
     setLastAppliedId(tpl.id);
     notify(`Applied Working Environment template "${tpl.name}".`);
+  }
+
+  function handleEditTemplateInCode(tpl: EnvironmentTemplateSpec) {
+    const next = tpl.buildScene(reachM);
+    setYamlDraft(serializeEnvironmentYaml(next));
+    setYamlDirty(true);
+    setUploadError(null);
+    setMode("write_code");
+    notify(`Loaded "${tpl.name}" into YAML editor. Review and apply to update the 3D stage.`);
+  }
+
+  function handleYamlDraftChange(nextText: string) {
+    setYamlDraft(nextText);
+    if (autoSync) {
+      const parsed = parseEnvironmentYaml(nextText);
+      if (parsed.ok) {
+        updateScene(parsed.scene);
+        setYamlDirty(false);
+        setUploadError(null);
+        setLastAppliedId(null);
+        return;
+      }
+    }
+    setYamlDirty(true);
+  }
+
+  function handleCopyExampleSnippet(key: string, snippet: string) {
+    void navigator.clipboard?.writeText(snippet);
+    setCopiedSnippet(key);
+    notify(`Copied ${key} YAML snippet to clipboard.`);
+    setTimeout(() => setCopiedSnippet((prev) => (prev === key ? null : prev)), 1400);
   }
 
   function handleApplyEnvironmentCode() {
@@ -198,8 +268,9 @@ export function WorkingEnvironmentPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-[#111317]">Working Environment</h3>
-              <span className="rounded-full border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600">
-                Templates &amp; YAML v2 Only
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#fafafa] px-2 py-0.5 font-mono text-[9px] font-semibold text-slate-600">
+                <Lock className="h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
+                Pre-Seed · Templates &amp; YAML Only
               </span>
             </div>
             <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
@@ -246,9 +317,22 @@ export function WorkingEnvironmentPanel({
                 </p>
               </div>
               {activeRobotName && (
-                <span className="shrink-0 rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-700">
-                  {activeRobotName}
-                </span>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <span className="rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-700">
+                    {activeRobotName}
+                  </span>
+                  {appliedTemplate && (
+                    <span
+                      className={`rounded-md border px-1.5 py-0.5 font-mono text-[8.5px] font-semibold ${
+                        appliedMatchesActiveRobot
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                          : "border-amber-200 bg-amber-50 text-amber-800"
+                      }`}
+                    >
+                      {appliedMatchesActiveRobot ? "Exact Robot Match" : "Other Robot Scene"}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
 
@@ -384,118 +468,125 @@ export function WorkingEnvironmentPanel({
                 Star any scene template to pin it here for quick access.
               </p>
             </div>
-          ) : (
-            <div className={`grid grid-cols-1 gap-3 ${compact ? "" : "sm:grid-cols-2"}`}>
-              {filteredTemplates.map((tpl) => {
-                const tplScene = previewScenesById.get(tpl.id) ?? tpl.buildScene();
-                const tplZones = getSceneZones(tplScene);
-                const isFav = favoriteSet.has(tpl.id);
-                const isRecommended = Boolean(
-                  activeRobotName && tpl.recommendedRobots?.includes(activeRobotName),
-                );
-                const isApplied = lastAppliedId === tpl.id;
-                const difficulty = tpl.difficulty ?? "Standard";
+          ) : (() => {
+            const renderTemplateCard = (tpl: EnvironmentTemplateSpec) => {
+              const tplScene = previewScenesById.get(tpl.id) ?? tpl.buildScene();
+              const tplZones = getSceneZones(tplScene);
+              const isFav = favoriteSet.has(tpl.id);
+              const isRecommended = Boolean(
+                activeRobotName && tpl.recommendedRobots?.includes(activeRobotName),
+              );
+              const isApplied = lastAppliedId === tpl.id;
+              const difficulty = tpl.difficulty ?? "Standard";
 
-                return (
-                  <article
-                    key={tpl.id}
-                    className={`flex flex-col overflow-hidden rounded-2xl border bg-white transition ${
-                      isApplied
-                        ? "border-blue-500 ring-2 ring-blue-500/15"
+              return (
+                <article
+                  key={tpl.id}
+                  className={`flex flex-col overflow-hidden rounded-2xl border bg-white transition ${
+                    isApplied
+                      ? "border-blue-500 ring-2 ring-blue-500/15"
+                      : isRecommended
+                        ? "border-blue-200/90 hover:border-blue-400 hover:shadow-xs"
                         : "border-[#e2e5e9] hover:border-slate-300 hover:shadow-xs"
-                    }`}
-                  >
-                    {/* Bespoke CAD Blueprint Visual */}
-                    <div className="relative">
-                      <EnvironmentTemplatePreview
-                        scene={tplScene}
-                        label={`${tpl.name} blueprint illustration`}
-                        className="h-32 w-full"
-                      />
-                      <div className="absolute top-2 right-2 flex items-center gap-1">
-                        {isRecommended && (
-                          <span className="rounded-full bg-blue-600/95 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-white shadow-2xs">
-                            Recommended
-                          </span>
-                        )}
-                        <span
-                          className={`rounded-full border px-1.5 py-0.5 font-mono text-[8.5px] font-semibold ${DIFFICULTY_STYLES[difficulty]}`}
-                        >
-                          {difficulty}
+                  }`}
+                >
+                  {/* Bespoke CAD Blueprint Visual */}
+                  <div className="relative">
+                    <EnvironmentTemplatePreview
+                      scene={tplScene}
+                      label={`${tpl.name} blueprint illustration`}
+                      className="h-32 w-full"
+                    />
+                    <div className="absolute top-2 right-2 flex items-center gap-1">
+                      {isRecommended && (
+                        <span className="rounded-full bg-blue-600/95 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-white shadow-2xs">
+                          Recommended
+                        </span>
+                      )}
+                      <span
+                        className={`rounded-full border px-1.5 py-0.5 font-mono text-[8.5px] font-semibold ${DIFFICULTY_STYLES[difficulty]}`}
+                      >
+                        {difficulty}
+                      </span>
+                    </div>
+                    {onToggleFavoriteTemplate && (
+                      <button
+                        type="button"
+                        aria-label={`Toggle favorite environment template ${tpl.id}`}
+                        aria-pressed={isFav}
+                        onClick={() => onToggleFavoriteTemplate(tpl.id)}
+                        className={`absolute bottom-2 left-2 rounded-lg border p-1 backdrop-blur-xs transition-colors duration-150 ${
+                          isFav
+                            ? "border-amber-300 bg-amber-50/95 text-amber-500"
+                            : "border-[#dce1e8] bg-white/90 text-slate-500 hover:text-amber-500"
+                        }`}
+                      >
+                        <Star
+                          className={`h-3 w-3 ${isFav ? "fill-amber-400" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Template Details */}
+                  <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <h4 className="text-xs font-semibold text-[#111317]">{tpl.name}</h4>
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-slate-600">
+                          @hiyelx
                         </span>
                       </div>
-                      {onToggleFavoriteTemplate && (
-                        <button
-                          type="button"
-                          aria-label={`Toggle favorite environment template ${tpl.id}`}
-                          aria-pressed={isFav}
-                          onClick={() => onToggleFavoriteTemplate(tpl.id)}
-                          className={`absolute bottom-2 left-2 rounded-lg border p-1 backdrop-blur-xs transition ${
-                            isFav
-                              ? "border-amber-300 bg-amber-50/95 text-amber-500"
-                              : "border-slate-700 bg-slate-900/75 text-slate-300 hover:text-amber-400"
-                          }`}
-                        >
-                          <Star
-                            className={`h-3 w-3 ${isFav ? "fill-amber-400" : ""}`}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      )}
+                      <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                        {tpl.summary}
+                      </p>
                     </div>
 
-                    {/* Template Details */}
-                    <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <h4 className="text-xs font-semibold text-[#111317]">{tpl.name}</h4>
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-slate-600">
-                            @hiyelx
-                          </span>
+                    <div className="space-y-2">
+                      {/* Robot Compatibility Pills */}
+                      {tpl.recommendedRobots && tpl.recommendedRobots.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {tpl.recommendedRobots.slice(0, 3).map((robot) => (
+                            <span
+                              key={robot}
+                              className={`rounded border px-1.5 py-0.2 font-mono text-[8.5px] font-medium ${
+                                robot === activeRobotName
+                                  ? "border-blue-200 bg-blue-50 text-blue-700"
+                                  : "border-[#eceef1] bg-[#fafafa] text-slate-600"
+                              }`}
+                            >
+                              {robot}
+                            </span>
+                          ))}
+                          {tpl.recommendedRobots.length > 3 && (
+                            <span className="rounded border border-[#eceef1] bg-[#fafafa] px-1.5 py-0.2 font-mono text-[8.5px] text-slate-500">
+                              +{tpl.recommendedRobots.length - 3} robots
+                            </span>
+                          )}
                         </div>
-                        <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                          {tpl.summary}
-                        </p>
-                      </div>
+                      )}
 
-                      <div className="space-y-2">
-                        {/* Robot Compatibility Pills */}
-                        {tpl.recommendedRobots && tpl.recommendedRobots.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
-                            {tpl.recommendedRobots.slice(0, 3).map((robot) => (
-                              <span
-                                key={robot}
-                                className={`rounded border px-1.5 py-0.2 font-mono text-[8.5px] font-medium ${
-                                  robot === activeRobotName
-                                    ? "border-blue-200 bg-blue-50 text-blue-700"
-                                    : "border-[#eceef1] bg-[#fafafa] text-slate-600"
-                                }`}
-                              >
-                                {robot}
-                              </span>
-                            ))}
-                            {tpl.recommendedRobots.length > 3 && (
-                              <span className="rounded border border-[#eceef1] bg-[#fafafa] px-1.5 py-0.2 font-mono text-[8.5px] text-slate-500">
-                                +{tpl.recommendedRobots.length - 3} robots
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="flex items-center justify-between gap-2 border-t border-[#eceef1] pt-2">
-                          <span className="font-mono text-[9.5px] text-slate-500">
-                            {tplZones.length}z · {tplScene.workpieces.length}obj ·{" "}
-                            {tplScene.conveyors.length}conv · {tplScene.obstacles.length}obs
-                          </span>
+                      <div className="flex items-center justify-between gap-2 border-t border-[#eceef1] pt-2">
+                        <span className="font-mono text-[9.5px] text-slate-500">
+                          {tplZones.length}z · {tplScene.workpieces.length}obj ·{" "}
+                          {tplScene.conveyors.length}conv · {tplScene.obstacles.length}obs
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            aria-label={`Edit ${tpl.name} in YAML`}
+                            onClick={() => handleEditTemplateInCode(tpl)}
+                            className={studioButtonClass("secondary", "xs")}
+                          >
+                            <Code2 className="h-3 w-3" aria-hidden="true" />
+                            Code
+                          </button>
                           <button
                             type="button"
                             aria-label={`Apply environment template ${tpl.name}`}
                             onClick={() => handleApplyTemplate(tpl)}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold transition ${
-                              isApplied
-                                ? "bg-blue-600 text-white"
-                                : "bg-[#111317] text-white hover:bg-blue-600"
-                            }`}
+                            className={studioButtonClass("primary", "xs", "font-semibold")}
                           >
                             {isApplied ? (
                               <Check className="h-3 w-3" aria-hidden="true" />
@@ -507,17 +598,58 @@ export function WorkingEnvironmentPanel({
                         </div>
                       </div>
                     </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
+                  </div>
+                </article>
+              );
+            };
 
-          {/* Subtle CTA for custom YAML upload */}
+            if (shouldGroupByRobot && activeRobotName) {
+              return (
+                <div className="space-y-4">
+                  <div aria-label={`Matched environments for ${activeRobotName}`} className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-wider text-blue-700 uppercase">
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                        Matched for {activeRobotName}
+                      </span>
+                      <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[9px] font-semibold text-blue-700">
+                        {matchedTemplates.length} calibrated
+                      </span>
+                    </div>
+                    <div className={`grid grid-cols-1 gap-3 ${compact ? "" : "sm:grid-cols-2"}`}>
+                      {matchedTemplates.map(renderTemplateCard)}
+                    </div>
+                  </div>
+
+                  <div aria-label="Other working environments" className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e5e9] pt-3">
+                      <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                        All Other Environments ({otherTemplates.length})
+                      </span>
+                      <span className="font-mono text-[9px] text-slate-400">
+                        Built for other platforms · editable via YAML v2
+                      </span>
+                    </div>
+                    <div className={`grid grid-cols-1 gap-3 ${compact ? "" : "sm:grid-cols-2"}`}>
+                      {otherTemplates.map(renderTemplateCard)}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div className={`grid grid-cols-1 gap-3 ${compact ? "" : "sm:grid-cols-2"}`}>
+                {filteredTemplates.map(renderTemplateCard)}
+              </div>
+            );
+          })()}
+
+          {/* Pre-Seed lock note: no manual obstacle/component authoring */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-300 bg-[#fafafa] px-3 py-2 text-[10.5px] text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <FileCode2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-              Need a custom cell layout? Upload or write{" "}
+              Manual obstacle authoring is locked in Pre-Seed. Customize scenes by editing{" "}
               <span className="font-mono font-semibold text-slate-800">environment.yaml</span>.
             </span>
             <button
@@ -532,13 +664,13 @@ export function WorkingEnvironmentPanel({
       )}
 
       {/* =====================================================================
-          MODE 2: CODE & FILE UPLOAD (environment/environment.yaml v2)
+          MODE 2: LIVE SPLIT CODE & SIMULATION PREVIEW (environment.yaml v2)
           ===================================================================== */}
       {mode === "write_code" && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {/* File Upload & Quick Actions Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#e2e5e9] bg-[#fafafa] px-3 py-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -552,23 +684,44 @@ export function WorkingEnvironmentPanel({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800"
+                className={studioButtonClass("secondary", "xs")}
               >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <Upload className="h-3 w-3" aria-hidden="true" />
                 Upload environment.yaml
               </button>
               <button
                 type="button"
                 onClick={handleDownloadYaml}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-[#111317]"
+                className={studioButtonClass("secondary", "xs")}
               >
                 <Download className="h-3 w-3" aria-hidden="true" />
                 Download
               </button>
+              <a
+                href={STUDIO_DOCS_URL}
+                target="_blank"
+                rel="noreferrer"
+                className={studioButtonClass("ghost", "xs")}
+              >
+                Schema Docs
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
             </div>
-            <span className="font-mono text-[9.5px] text-slate-500">
-              schema_version: &quot;2&quot; · Z-up meters
-            </span>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[10px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={autoSync}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setAutoSync(checked);
+                  if (checked && yamlValidation.ok && yamlDirty) {
+                    handleApplyEnvironmentCode();
+                  }
+                }}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
+              />
+              Auto-sync to 3D Stage
+            </label>
           </div>
 
           {uploadError && (
@@ -581,94 +734,191 @@ export function WorkingEnvironmentPanel({
             </div>
           )}
 
-          {/* Dark Code Editor */}
-          <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1117] shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-800 bg-[#161b22] px-3 py-2">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                <span className="font-mono text-[10.5px] font-semibold text-slate-200">
-                  environment/environment.yaml (v2)
+          <div className={`grid grid-cols-1 gap-3 ${compact ? "" : "lg:grid-cols-12"}`}>
+            {/* Syntax-Highlighted Light YAML Editor */}
+            <div
+              className={`${studioCardClass(false, "flex flex-col overflow-hidden")} ${compact ? "" : "lg:col-span-7"}`}
+            >
+              <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                <span className="font-mono text-[10.5px] font-semibold text-[#111317]">
+                  environment/environment.yaml
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {yamlValidation.ok ? (
+                    <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700">
+                      {yamlDirty ? "Unsaved" : "Valid YAML"}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-rose-700">
+                      <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                      Invalid
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    title="Reset YAML"
+                    onClick={() => {
+                      setYamlDraft(canonicalYaml);
+                      setYamlDirty(false);
+                      setUploadError(null);
+                    }}
+                    className={studioButtonClass("ghost", "xs", "p-1")}
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Copy YAML"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(yamlDraft);
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1200);
+                    }}
+                    className={studioButtonClass("ghost", "xs", "p-1")}
+                  >
+                    {copied ? (
+                      <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="h-72 overflow-hidden">
+                <YamlCodeEditor
+                  ariaLabel="Working environment YAML editor"
+                  language="yaml"
+                  theme="light"
+                  value={yamlDraft}
+                  onChange={handleYamlDraftChange}
+                  onSave={handleApplyEnvironmentCode}
+                />
+              </div>
+
+              {!yamlValidation.ok && (
+                <div
+                  role="alert"
+                  className="border-t border-rose-200 bg-rose-50 px-3 py-1.5 font-mono text-[10px] text-rose-700"
+                >
+                  {yamlValidation.error}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                <span className="font-mono text-[9.5px] text-slate-400">
+                  schema_version: &quot;2&quot; · Z-up meters · Cmd/Ctrl+S
+                </span>
+                <button
+                  type="button"
+                  disabled={!yamlDirty || !yamlValidation.ok}
+                  onClick={handleApplyEnvironmentCode}
+                  className={studioButtonClass("primary", "xs", "font-semibold")}
+                >
+                  Apply environment.yaml
+                </button>
+              </div>
+            </div>
+
+            {/* Real-Time Simulation Blueprint Preview */}
+            <div
+              className={`${studioCardClass(false, "flex flex-col overflow-hidden")} ${compact ? "" : "lg:col-span-5"}`}
+            >
+              <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+                  Live Scene Preview
+                </span>
+                <span className="font-mono text-[9.5px] text-slate-400">
+                  {yamlValidation.ok ? "Synced to editor" : "Last valid"}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                {yamlValidation.ok ? (
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-300">
-                    {yamlDirty ? "Unsaved" : "Valid YAML"}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-rose-300">
-                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                    Invalid
-                  </span>
-                )}
-                <button
-                  type="button"
-                  title="Reset YAML"
-                  onClick={() => {
-                    setYamlDraft(canonicalYaml);
-                    setYamlDirty(false);
-                    setUploadError(null);
-                  }}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                >
-                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  title="Copy YAML"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(yamlDraft);
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1200);
-                  }}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                >
-                  {copied ? (
-                    <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3 w-3" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex min-h-[260px]">
-              <div
-                aria-hidden="true"
-                className="w-9 shrink-0 select-none border-r border-slate-800/80 py-2.5 pr-2 text-right font-mono text-[10.5px] leading-5 text-slate-600"
-              >
-                {Array.from({ length: yamlLineCount }, (_, idx) => (
-                  <div key={idx + 1}>{idx + 1}</div>
-                ))}
-              </div>
-              <textarea
-                aria-label="Working environment YAML editor"
-                rows={Math.max(14, Math.min(26, yamlLineCount))}
-                value={yamlDraft}
-                onChange={(e) => {
-                  setYamlDraft(e.target.value);
-                  setYamlDirty(true);
-                }}
-                spellCheck={false}
-                className="w-full resize-y bg-[#0d1117] p-2.5 font-mono text-[11.5px] leading-5 text-emerald-300 outline-none"
+              <EnvironmentTemplatePreview
+                scene={livePreviewScene}
+                label="Live environment YAML preview"
+                reachM={reachM}
+                className="h-44 w-full"
               />
-            </div>
-
-            {!yamlValidation.ok && (
-              <div className="border-t border-rose-900/60 bg-rose-950/60 px-3 py-1.5 font-mono text-[10px] text-rose-300">
-                {yamlValidation.error}
+              <div className="grid grid-cols-4 gap-1 border-t border-[#eceef1] bg-[#fafafa] px-2.5 py-2 text-center font-mono text-[9.5px]">
+                <div>
+                  <span className="block font-semibold text-[#111317]">{livePreviewZones.length}</span>
+                  <span className="text-[8px] text-slate-400 uppercase">Zones</span>
+                </div>
+                <div>
+                  <span className="block font-semibold text-[#111317]">
+                    {livePreviewScene.workpieces.length}
+                  </span>
+                  <span className="text-[8px] text-slate-400 uppercase">Objects</span>
+                </div>
+                <div>
+                  <span className="block font-semibold text-[#111317]">
+                    {livePreviewScene.conveyors.length}
+                  </span>
+                  <span className="text-[8px] text-slate-400 uppercase">Conv.</span>
+                </div>
+                <div>
+                  <span className="block font-semibold text-[#111317]">
+                    {livePreviewScene.obstacles.length}
+                  </span>
+                  <span className="text-[8px] text-slate-400 uppercase">Obst.</span>
+                </div>
               </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-800 bg-[#161b22] px-3 py-2">
-              <button
-                type="button"
-                disabled={!yamlDirty || !yamlValidation.ok}
-                onClick={handleApplyEnvironmentCode}
-                className="rounded-lg bg-blue-600 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-blue-700 disabled:bg-slate-700 disabled:text-slate-400"
-              >
-                Apply environment.yaml
-              </button>
+              <div className="flex flex-1 flex-col justify-between gap-2 border-t border-[#eceef1] p-2.5">
+                <div>
+                  <p className="font-mono text-[9px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Copy YAML Reference Snippets
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap gap-1">
+                    {(
+                      [
+                        {
+                          key: "zone",
+                          label: "Zone",
+                          code: `- id: zone_pick_2\n  name: Pick Bay 2\n  kind: pick\n  shape: box\n  position_m: [0.32, 0.18, 0.0]\n  size_xyz_m: [0.16, 0.16, 0.02]\n  yaw_deg: 0\n  color: "#2563eb"\n  color_name: blue`,
+                        },
+                        {
+                          key: "workpiece",
+                          label: "Workpiece",
+                          code: `- id: part_blue_1\n  label: Blue Block\n  shape: box\n  position_m: [0.32, 0.18, 0.03]\n  size_m: 0.045\n  color: "#2563eb"`,
+                        },
+                        {
+                          key: "obstacle",
+                          label: "Obstacle",
+                          code: `- id: guard_post\n  label: Guard Post\n  shape: box\n  x: 0.18\n  y: -0.24\n  z: 0.08\n  size_m: 0.08\n  color: "#e11d48"`,
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => handleCopyExampleSnippet(item.key, item.code)}
+                        className={studioButtonClass("secondary", "xs")}
+                      >
+                        {copiedSnippet === item.key ? (
+                          <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                        ) : (
+                          <Copy className="h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
+                        )}
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {onOpenOperate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (yamlDirty && yamlValidation.ok) handleApplyEnvironmentCode();
+                      onOpenOperate();
+                    }}
+                    className={studioButtonClass("secondary", "xs", "w-full justify-center")}
+                  >
+                    {yamlDirty && yamlValidation.ok
+                      ? "Apply & Open in Operate"
+                      : "Inspect in Operate (3D)"}
+                    <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

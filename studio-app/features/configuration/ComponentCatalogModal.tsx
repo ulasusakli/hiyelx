@@ -1,52 +1,64 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  BookmarkPlus,
+  Box,
   Calendar,
   CheckCircle2,
-  Cpu,
-  Folder,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FileCode2,
   Globe2,
   Layers,
   Link2,
-  Lock,
   Package,
-  Plus,
   Scale,
   Search,
   ShieldCheck,
   Sparkles,
   Star,
   Tag,
-  Trash2,
   Upload,
   UserCheck,
-  X,
+  Wrench,
 } from "lucide-react";
 import type { LibraryDesignDetail, StudioApiClient } from "@hiyelx/api-client";
+import { YamlCodeEditor } from "@hiyelx/code-editor";
 import {
-  createDefaultComponentFrame,
+  validateRobotConfigYaml,
   type BuiltInModelSpec,
   type ComponentFrame,
   type RobotConfig,
 } from "@hiyelx/config-engine";
-import { HardwareVisual } from "@hiyelx/ui";
 import {
-  HIYELX_COMPONENT_PROFILES,
+  HardwareVisual,
+  STUDIO_DOCS_URL,
+  studioButtonClass,
+  studioCardClass,
+  StudioModalShell,
+  StudioTabBar,
+} from "@hiyelx/ui";
+import {
   HIYELX_ROBOT_TEMPLATES,
   type BuilderFolder,
   type CatalogVisibility,
-  type ComponentCatalogProfile,
   type RobotTemplateSpec,
   type Workspace,
 } from "@hiyelx/workspace-engine";
+import { buildProjectSnapshotFromRobotTemplate } from "../projects/projectLibrary.ts";
+import { UrdfLightStage } from "../simulation/UrdfLightStage.tsx";
+import { WebGLRobotStage } from "../simulation/WebGLRobotStage.tsx";
 import { findEnvironmentTemplate } from "../simulation/sceneTypes.ts";
 import { DesignLibraryPanel } from "./DesignLibraryPanel.tsx";
 import {
-  getCompatibleMountsForCategory,
-  getJointBindingSlots,
-  resolveRobotDesignForConfig,
-} from "./designCatalogStore.ts";
+  RobotPlatformMotionPreview,
+  RobotPlatformThumb,
+} from "./RobotPlatformMotionPreview.tsx";
+import {
+  buildRobotPreviewFromYaml,
+  parseUrdfDocument,
+  STARTER_URDF_TEMPLATES,
+} from "./urdfPreview.ts";
 
 export interface AddComponentModalPayload {
   readonly spec: BuiltInModelSpec;
@@ -61,145 +73,84 @@ export interface AddComponentModalPayload {
   };
 }
 
-export type CatalogModalTab = "components" | "designs" | "templates";
-type NormalizedTab = "components" | "designs";
+export type CatalogModalTab = "designs" | "components" | "yaml" | "templates";
+type PreSeedTab = "designs" | "custom";
+type CustomSubMode = "urdf" | "yaml";
 type DesignsSubMode = "platforms" | "urdf_bind";
-type SourceFilter = "all" | "workspace" | "community";
 type TemplateFilter = "all" | "favorites" | "community";
-type CategoryFilter = "all" | ComponentCatalogProfile["category"];
 
-const WORKSPACE_COMPONENTS_STORAGE_PREFIX = "hiyelx.workspace-components.v1.";
-
-function loadWorkspaceComponents(workspaceId: string | undefined): ComponentCatalogProfile[] {
-  if (!workspaceId || typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(`${WORKSPACE_COMPONENTS_STORAGE_PREFIX}${workspaceId}`);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ComponentCatalogProfile[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveWorkspaceComponents(
-  workspaceId: string | undefined,
-  profiles: readonly ComponentCatalogProfile[],
-): void {
-  if (!workspaceId || typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      `${WORKSPACE_COMPONENTS_STORAGE_PREFIX}${workspaceId}`,
-      JSON.stringify(profiles),
-    );
-  } catch {
-    // Ignore storage quota errors in restricted environments
-  }
-}
-
-function normalizeTab(tab: CatalogModalTab): NormalizedTab {
-  return tab === "components" ? "components" : "designs";
-}
-
-function visibilityBadge(
-  visibility: CatalogVisibility,
-  publisher: string,
-  verified: boolean,
-): {
-  readonly label: string;
-  readonly className: string;
+function normalizeTab(tab: CatalogModalTab, subMode: DesignsSubMode): {
+  readonly tab: PreSeedTab;
+  readonly customMode: CustomSubMode;
 } {
-  if (visibility === "community" && verified && publisher === "hiyelx") {
+  if (subMode === "urdf_bind") {
+    return { tab: "custom", customMode: "urdf" };
+  }
+  if (tab === "yaml" || tab === "components") {
+    return { tab: "custom", customMode: "yaml" };
+  }
+  return { tab: "designs", customMode: "urdf" };
+}
+
+function visibilityBadge(visibility: CatalogVisibility, publisher: string, verified: boolean) {
+  if (verified && publisher === "hiyelx") {
     return {
-      label: "@hiyelx · Verified",
-      className: "border-blue-200 bg-blue-50 text-blue-700",
+      label: "Official",
+      className: "border-emerald-200 bg-emerald-50 text-emerald-700",
     };
   }
   if (visibility === "community") {
     return {
       label: "Community",
-      className: "border-violet-200 bg-violet-50 text-violet-700",
-    };
-  }
-  if (visibility === "workspace") {
-    return {
-      label: "Workspace",
-      className: "border-indigo-200 bg-indigo-50 text-indigo-700",
+      className: "border-blue-200 bg-blue-50 text-blue-700",
     };
   }
   return {
-    label: "Local",
+    label: "Workspace",
     className: "border-slate-200 bg-slate-100 text-slate-700",
   };
 }
 
-function suggestUniqueId(model: string, existingIds: readonly string[]): string {
-  const existing = new Set(existingIds);
-  const friendlyPrefix: Record<string, string> = {
-    "sim.arm": "arm",
-    "sim.gripper": "gripper",
-    "mock.camera": "camera",
-    "sim.imu": "imu",
-    "sim.range_sensor": "lidar",
-    "sim.servo": "servo",
-    "sim.bldc": "motor",
-  };
-  const base =
-    friendlyPrefix[model] ??
-    (model
-      .replace(/^(sim|mock|community|arm\.hiyelx|motor\.dynamixel)\./, "")
-      .replace(/[^a-zA-Z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "")
-      .toLowerCase() ||
-      "component");
-  const hyphenPrefix = model in friendlyPrefix;
-  if (hyphenPrefix) {
-    let idx = 1;
-    while (existing.has(`${base}-${idx}`)) {
-      idx += 1;
-    }
-    return `${base}-${idx}`;
-  }
-  if (!existing.has(base)) return base;
-  let suffix = 2;
-  while (existing.has(`${base}_${suffix}`)) {
-    suffix += 1;
-  }
-  return `${base}_${suffix}`;
-}
-
+/**
+ * HIYELX Registry Modal (Pre-Seed 2-Tab Standard):
+ * 1. `Robot Designs` — Browse the 5 curated HIYELX flagship platforms with real light-mode 3D previews.
+ * 2. `Custom Robot` — Author/upload your own `URDF` (3D physical body & joints, rendered live)
+ *    or `robot.yaml` (HIYELX runtime configuration & HAL bindings, previewed live).
+ *
+ * Standalone HAL component picking is intentionally deferred post Pre-Seed because each
+ * curated platform bundles its full validated HAL topology and custom nodes live in `robot.yaml`.
+ */
 export function ComponentCatalogModal({
   open,
-  initialTab = "components",
+  initialTab = "designs",
   initialDesignsSubMode = "platforms",
-  existingComponentIds,
-  folders,
-  defaultFolderId = null,
   favoriteTemplateIds = [],
   workspace,
   apiClient = null,
   activeDesignRef = null,
   currentRobotConfig = null,
+  currentRobotYaml = "",
   customDesigns = [],
   onRegisterDesign,
   onToggleFavoriteTemplate,
   onApplyRobotTemplate,
+  onApplyRobotYaml,
   onApplyBoundRobotYaml,
   onStatusMessage,
   onClose,
-  onAddComponent,
 }: {
   readonly open: boolean;
   readonly initialTab?: CatalogModalTab;
   readonly initialDesignsSubMode?: DesignsSubMode;
-  readonly existingComponentIds: readonly string[];
-  readonly folders: readonly BuilderFolder[];
+  readonly existingComponentIds?: readonly string[];
+  readonly folders?: readonly BuilderFolder[];
   readonly defaultFolderId?: string | null;
   readonly favoriteTemplateIds?: readonly string[];
   readonly workspace?: Workspace;
   readonly apiClient?: StudioApiClient | null;
   readonly activeDesignRef?: string | null;
   readonly currentRobotConfig?: RobotConfig | null;
+  readonly currentRobotYaml?: string;
   readonly customDesigns?: readonly LibraryDesignDetail[];
   readonly onRegisterDesign?: (design: LibraryDesignDetail) => void;
   readonly onToggleFavoriteTemplate?: (templateId: string) => void;
@@ -207,6 +158,7 @@ export function ComponentCatalogModal({
     template: RobotTemplateSpec,
     options?: { readonly applyRecommendedEnvironment: boolean },
   ) => void;
+  readonly onApplyRobotYaml?: (robotYaml: string) => void;
   readonly onApplyBoundRobotYaml?: (
     robotYaml: string,
     designRef: string,
@@ -214,87 +166,60 @@ export function ComponentCatalogModal({
   ) => void;
   readonly onStatusMessage?: (message: string) => void;
   readonly onClose: () => void;
-  readonly onAddComponent: (payload: AddComponentModalPayload) => void;
+  readonly onAddComponent?: (payload: AddComponentModalPayload) => void;
 }) {
-  const activeDesign = useMemo(
-    () => resolveRobotDesignForConfig(currentRobotConfig, customDesigns),
-    [currentRobotConfig, customDesigns],
-  );
-
-  const [activeTab, setActiveTab] = useState<NormalizedTab>(normalizeTab(initialTab));
-  const [designsSubMode, setDesignsSubMode] = useState<DesignsSubMode>(initialDesignsSubMode);
-  const [applyMatchingEnv, setApplyMatchingEnv] = useState(true);
-  const [showInternalStubs, setShowInternalStubs] = useState(false);
+  const initial = normalizeTab(initialTab, initialDesignsSubMode);
+  const [activeTab, setActiveTab] = useState<PreSeedTab>(initial.tab);
+  const [customMode, setCustomMode] = useState<CustomSubMode>(initial.customMode);
   const [search, setSearch] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [templateFilter, setTemplateFilter] = useState<TemplateFilter>("all");
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-  const [workspaceProfiles, setWorkspaceProfiles] = useState<ComponentCatalogProfile[]>(() =>
-    loadWorkspaceComponents(workspace?.id),
-  );
-  const [selectedProfileKey, setSelectedProfileKey] = useState<string>(
-    HIYELX_COMPONENT_PROFILES[0]?.model ?? "sim.arm",
-  );
-  const [savePresetOpen, setSavePresetOpen] = useState(false);
-  const [presetNameDraft, setPresetNameDraft] = useState("");
+  const [applyMatchingEnv, setApplyMatchingEnv] = useState(true);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
     HIYELX_ROBOT_TEMPLATES[0]?.id ?? "tpl-hiyelx-discobolus-a6",
   );
-  const [customId, setCustomId] = useState("");
-  const [folderId, setFolderId] = useState<string>(defaultFolderId ?? "");
-  const [dependsOn, setDependsOn] = useState<readonly string[]>([]);
-  const [settingsJson, setSettingsJson] = useState("{}");
-  const [bindingValue, setBindingValue] = useState<string>("");
-  const [frameParent, setFrameParent] = useState<string>("world");
+
+  // Custom URDF state
+  const [urdfName, setUrdfName] = useState("Custom Arm 3-DOF");
+  const [urdfDraft, setUrdfDraft] = useState<string>(STARTER_URDF_TEMPLATES[0]!.xml);
+  const [urdfFilename, setUrdfFilename] = useState<string>("custom_arm_3dof.urdf");
+  const [urdfUploadError, setUrdfUploadError] = useState<string | null>(null);
+  const [zipPackageOpen, setZipPackageOpen] = useState(false);
+  const urdfFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Custom robot.yaml state
+  const [yamlDraft, setYamlDraft] = useState<string>(currentRobotYaml);
+  const [yamlUploadError, setYamlUploadError] = useState<string | null>(null);
+  const yamlFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setWorkspaceProfiles(loadWorkspaceComponents(workspace?.id));
-  }, [workspace?.id, open]);
-
-  useEffect(() => {
-    if (open) {
-      setActiveTab(normalizeTab(initialTab));
-      setDesignsSubMode(initialDesignsSubMode);
-      setFrameParent("world");
-      setSavePresetOpen(false);
+    if (!open) return;
+    const next = normalizeTab(initialTab, initialDesignsSubMode);
+    setActiveTab(next.tab);
+    setCustomMode(next.customMode);
+    setYamlDraft(currentRobotYaml);
+    setYamlUploadError(null);
+    setUrdfUploadError(null);
+    setZipPackageOpen(false);
+    setSearch("");
+    setApplyMatchingEnv(true);
+    if (activeDesignRef) {
+      const matched = HIYELX_ROBOT_TEMPLATES.find((t) => t.designRef === activeDesignRef);
+      if (matched) setSelectedTemplateId(matched.id);
     }
-  }, [initialDesignsSubMode, initialTab, open]);
+  }, [open, initialTab, initialDesignsSubMode, currentRobotYaml, activeDesignRef]);
 
   const favoriteSet = useMemo(() => new Set(favoriteTemplateIds), [favoriteTemplateIds]);
-
-  const getProfileKey = (profile: ComponentCatalogProfile) =>
-    profile.visibility === "workspace"
-      ? `ws::${profile.partNumber ?? profile.name}::${profile.model}`
-      : profile.model;
-
-  const visibleComponentPool = useMemo(
-    () => [
-      ...workspaceProfiles,
-      ...HIYELX_COMPONENT_PROFILES.filter(
-        (profile) => showInternalStubs || !profile.internalStub,
-      ),
-    ],
-    [showInternalStubs, workspaceProfiles],
-  );
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
     return HIYELX_ROBOT_TEMPLATES.filter((tpl) => {
       if (templateFilter === "favorites" && !favoriteSet.has(tpl.id)) return false;
-      if (
-        templateFilter !== "all" &&
-        templateFilter !== "favorites" &&
-        tpl.visibility !== templateFilter
-      ) {
-        return false;
-      }
+      if (templateFilter === "community" && tpl.visibility !== "community") return false;
       if (!q) return true;
       return (
         tpl.name.toLowerCase().includes(q) ||
-        tpl.id.toLowerCase().includes(q) ||
-        (tpl.designRef?.toLowerCase().includes(q) ?? false) ||
-        tpl.publisher.toLowerCase().includes(q) ||
         tpl.summary.toLowerCase().includes(q) ||
+        (tpl.designRef ?? "").toLowerCase().includes(q) ||
         tpl.components.some((c) => c.model.toLowerCase().includes(q))
       );
     });
@@ -311,183 +236,40 @@ export function ComponentCatalogModal({
   const activeTemplateEnvName = useMemo(
     () =>
       findEnvironmentTemplate(activeTemplate.recommendedEnvTemplateId)?.name ??
-      "Matching Working Environment",
+      "Default Workcell",
     [activeTemplate.recommendedEnvTemplateId],
   );
 
-  const filteredProfiles = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return visibleComponentPool.filter((profile) => {
-      if (sourceFilter !== "all" && profile.visibility !== sourceFilter) return false;
-      if (categoryFilter !== "all" && profile.category !== categoryFilter) return false;
-      if (!q) return true;
-      return (
-        profile.name.toLowerCase().includes(q) ||
-        profile.model.toLowerCase().includes(q) ||
-        (profile.partNumber?.toLowerCase().includes(q) ?? false) ||
-        profile.publisher.toLowerCase().includes(q) ||
-        profile.summary.toLowerCase().includes(q) ||
-        profile.capabilities.some((cap) => cap.toLowerCase().includes(q))
-      );
-    });
-  }, [categoryFilter, search, sourceFilter, visibleComponentPool]);
-
-  const activeProfile = useMemo(
+  const parsedUrdf = useMemo(
     () =>
-      filteredProfiles.find((p) => getProfileKey(p) === selectedProfileKey) ??
-      filteredProfiles[0] ??
-      visibleComponentPool[0] ??
-      HIYELX_COMPONENT_PROFILES[0]!,
-    [filteredProfiles, selectedProfileKey, visibleComponentPool],
+      parseUrdfDocument(urdfDraft, {
+        friendlyName: urdfName,
+        workspaceSlug: workspace?.slug ?? "workspace",
+        filename: urdfFilename,
+        physicsEngine: workspace?.defaultPhysicsEngine ?? "kinematic",
+      }),
+    [urdfDraft, urdfFilename, urdfName, workspace?.defaultPhysicsEngine, workspace?.slug],
   );
 
-  const compatibleMounts = useMemo(
-    () => getCompatibleMountsForCategory(activeDesign, activeProfile.category),
-    [activeDesign, activeProfile.category],
-  );
-  const jointSlots = useMemo(
-    () => getJointBindingSlots(activeDesign, currentRobotConfig),
-    [activeDesign, currentRobotConfig],
-  );
+  const yamlValidation = useMemo(() => {
+    if (!yamlDraft.trim()) return null;
+    return validateRobotConfigYaml(yamlDraft);
+  }, [yamlDraft]);
 
-  useEffect(() => {
-    if (!open) return;
-    setCustomId(suggestUniqueId(activeProfile.model, existingComponentIds));
-    setSettingsJson(JSON.stringify(activeProfile.defaultSettings, null, 2));
-    setDependsOn([]);
-
-    // Smart default URDF binding: sensors/cameras/grippers bind to compatible mount ports;
-    // joint actuators bind to first unbound joint slot (or auxiliary if all joints are bound).
-    if (!activeDesign) {
-      setBindingValue("");
-      return;
-    }
-    const isGripper = activeProfile.model === "sim.gripper" || activeProfile.model.includes("gripper");
-    if (isGripper || activeProfile.category !== "actuator") {
-      const preferredMount = isGripper
-        ? (compatibleMounts.find((m) => m.name.includes("tool")) ?? compatibleMounts[0])
-        : compatibleMounts[0];
-      setBindingValue(preferredMount ? `mount:${preferredMount.name}` : "");
-    } else {
-      const freeJoint = jointSlots.find((j) => j.boundComponentId === null);
-      setBindingValue(freeJoint ? `joint:${freeJoint.jointName}` : "");
-    }
-  }, [activeDesign, activeProfile, compatibleMounts, existingComponentIds, jointSlots, open]);
-
-  useEffect(() => {
-    if (open) {
-      setFolderId(defaultFolderId ?? "");
-    }
-  }, [defaultFolderId, open]);
-
-  const parsedSettingsResult = useMemo(() => {
-    try {
-      const parsed: unknown = JSON.parse(settingsJson);
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return { ok: false as const, error: "JSON config must be an object ({ ... })." };
+  const yamlErrorLines = useMemo(() => {
+    const set = new Set<number>();
+    if (yamlValidation && !yamlValidation.ok) {
+      for (const diag of yamlValidation.diagnostics) {
+        if (typeof diag.line === "number" && diag.line > 0) set.add(diag.line);
       }
-      return { ok: true as const, value: parsed as Record<string, unknown> };
-    } catch (err) {
-      return {
-        ok: false as const,
-        error: err instanceof Error ? err.message : "Invalid JSON syntax.",
-      };
     }
-  }, [settingsJson]);
+    return set;
+  }, [yamlValidation]);
 
-  const trimmedId = customId.trim();
-  const idCollision = existingComponentIds.includes(trimmedId);
-  const canInstall = trimmedId.length > 0 && !idCollision && parsedSettingsResult.ok;
-
-  useEffect(() => {
-    if (!open) return;
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, open]);
-
-  if (!open) return null;
-
-  function toggleDependency(depId: string) {
-    setDependsOn((prev) =>
-      prev.includes(depId) ? prev.filter((id) => id !== depId) : [...prev, depId],
-    );
-  }
-
-  function handleConfirmInstall(event: React.FormEvent) {
-    event.preventDefault();
-    if (!canInstall || !parsedSettingsResult.ok) return;
-    let bindTo: { readonly joint?: string; readonly mount?: string } | undefined;
-    if (bindingValue.startsWith("mount:")) {
-      bindTo = { mount: bindingValue.slice("mount:".length) };
-    } else if (bindingValue.startsWith("joint:")) {
-      bindTo = { joint: bindingValue.slice("joint:".length) };
-    }
-    const resolvedParent =
-      frameParent !== "world" && existingComponentIds.includes(frameParent)
-        ? frameParent
-        : "world";
-    onAddComponent({
-      spec: {
-        model: activeProfile.model,
-        label: activeProfile.name,
-        category: activeProfile.category,
-        defaultSettings: activeProfile.defaultSettings,
-        capabilities: activeProfile.capabilities,
-      },
-      customId: trimmedId,
-      dependsOn,
-      folderId: folderId || null,
-      initialSettings: parsedSettingsResult.value,
-      frame: createDefaultComponentFrame(resolvedParent),
-      ...(bindTo ? { bindTo } : {}),
-    });
-    onClose();
-  }
-
-  function handleSaveToWorkspaceRegistry() {
-    if (!parsedSettingsResult.ok) return;
-    const cleanName = presetNameDraft.trim() || `${activeProfile.name} (${workspace?.name ?? "Workspace"})`;
-    const partCode = `WS-${Date.now().toString(36).slice(-4).toUpperCase()}`;
-    const saved: ComponentCatalogProfile = {
-      ...activeProfile,
-      name: cleanName,
-      partNumber: partCode,
-      visibility: "workspace",
-      publisher: workspace?.slug ?? "workspace",
-      verified: false,
-      publishedAt: new Date().toISOString().slice(0, 10),
-      defaultSettings: parsedSettingsResult.value,
-      summary: `Workspace-scoped preset for ${workspace?.name ?? "this workspace"} based on ${activeProfile.model}.`,
-    };
-    const next = [saved, ...workspaceProfiles];
-    setWorkspaceProfiles(next);
-    saveWorkspaceComponents(workspace?.id, next);
-    setSelectedProfileKey(getProfileKey(saved));
-    setSourceFilter("workspace");
-    setSavePresetOpen(false);
-    setPresetNameDraft("");
-    onStatusMessage?.(`Saved "${cleanName}" to ${workspace?.name ?? "Workspace"} Registry.`);
-  }
-
-  function handleDeleteWorkspaceProfile(profile: ComponentCatalogProfile) {
-    const keyToDelete = getProfileKey(profile);
-    const next = workspaceProfiles.filter((p) => getProfileKey(p) !== keyToDelete);
-    setWorkspaceProfiles(next);
-    saveWorkspaceComponents(workspace?.id, next);
-    if (selectedProfileKey === keyToDelete) {
-      setSelectedProfileKey(HIYELX_COMPONENT_PROFILES[0]?.model ?? "sim.arm");
-    }
-    onStatusMessage?.(`Removed "${profile.name}" from Workspace Registry.`);
-  }
-
-  const tierCounts = {
-    all: visibleComponentPool.length,
-    workspace: visibleComponentPool.filter((p) => p.visibility === "workspace").length,
-    community: visibleComponentPool.filter((p) => p.visibility === "community").length,
-  };
+  const yamlPreview = useMemo(() => {
+    if (!yamlDraft.trim()) return null;
+    return buildRobotPreviewFromYaml(yamlDraft, customDesigns);
+  }, [yamlDraft, customDesigns]);
 
   const templateCounts = {
     all: HIYELX_ROBOT_TEMPLATES.length,
@@ -495,1083 +277,831 @@ export function ComponentCatalogModal({
     community: HIYELX_ROBOT_TEMPLATES.filter((t) => t.visibility === "community").length,
   };
 
-  const activeTier = visibilityBadge(
-    activeProfile.visibility,
-    activeProfile.publisher,
-    activeProfile.verified,
-  );
   const activeTplTier = visibilityBadge(
     activeTemplate.visibility,
     activeTemplate.publisher,
     activeTemplate.verified,
   );
 
+  function handleBindUrdf() {
+    if (!parsedUrdf.ok) return;
+    onRegisterDesign?.(parsedUrdf.design);
+    if (onApplyBoundRobotYaml) {
+      onApplyBoundRobotYaml(parsedUrdf.generatedRobotYaml, parsedUrdf.design.ref, parsedUrdf.design);
+    } else if (onApplyRobotYaml) {
+      onApplyRobotYaml(parsedUrdf.generatedRobotYaml);
+    }
+    onStatusMessage?.(
+      `Bound custom URDF "${parsedUrdf.design.name}" (${parsedUrdf.actuatedCount}-DOF) and generated robot.yaml.`,
+    );
+    onClose();
+  }
+
   return (
-    <div
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
+    <StudioModalShell
+      open={open}
+      ariaLabel="HIYELX Registry Modal"
+      title="HIYELX Registry"
+      subtitle="Choose a curated HIYELX robot platform or bring your own URDF / robot.yaml with live 3D preview."
+      icon={<Package className="h-4 w-4" aria-hidden="true" />}
+      closeLabel="Close HIYELX Registry"
+      maxWidthClass="max-w-[1220px]"
+      heightClass="h-[min(90vh,830px)]"
+      onClose={onClose}
+      tabBar={
+        <StudioTabBar<PreSeedTab>
+          ariaLabel="Registry browse mode"
+          activeId={activeTab}
+          onChange={setActiveTab}
+          tabs={[
+            {
+              id: "designs",
+              label: "Robot Designs",
+              count: HIYELX_ROBOT_TEMPLATES.length,
+              icon: <Link2 className="h-3.5 w-3.5" aria-hidden="true" />,
+            },
+            {
+              id: "custom",
+              label: "Custom Robot",
+              icon: <Wrench className="h-3.5 w-3.5" aria-hidden="true" />,
+            },
+          ]}
+        />
+      }
+      headerUtility={
+        activeTab === "designs" ? (
+          <div className="relative w-56">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              aria-label="Search HIYELX registry"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search Discobolus, Kouros…"
+              className="w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] py-1 pr-3 pl-8 text-xs text-[#111317] outline-none transition-colors duration-150 focus:border-[#2563eb] focus:bg-white"
+            />
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <StudioTabBar<CustomSubMode>
+              ariaLabel="Custom robot authoring format"
+              size="xs"
+              activeId={customMode}
+              onChange={setCustomMode}
+              tabs={[
+                {
+                  id: "urdf",
+                  label: "URDF (Body & 3D)",
+                  icon: <Box className="h-3 w-3" aria-hidden="true" />,
+                },
+                {
+                  id: "yaml",
+                  label: "robot.yaml (Config)",
+                  icon: <FileCode2 className="h-3 w-3" aria-hidden="true" />,
+                },
+              ]}
+            />
+            <a
+              href={STUDIO_DOCS_URL}
+              target="_blank"
+              rel="noreferrer"
+              className={studioButtonClass("ghost", "xs")}
+            >
+              Docs
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          </div>
+        )
+      }
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="HIYELX Registry Modal"
-        className="flex h-[min(88vh,790px)] w-full max-w-[1100px] flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
-      >
-        {/* Top Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 px-5 py-4">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              aria-label="Close HIYELX Registry"
-              title="Close (Esc)"
-              onClick={onClose}
-              className="group flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-rose-400/70 bg-rose-500 text-rose-950/75 shadow-2xs transition hover:bg-rose-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-rose-400/50"
-            >
-              <X className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
-            </button>
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950 text-white shadow-2xs">
-              <Package className="h-4.5 w-4.5 text-blue-400" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-950">HIYELX Registry</h2>
-              <p className="text-[11px] text-slate-500">
-                Resources = <strong>Components</strong> (arms, grippers, sensors) +{" "}
-                <strong>Services</strong> (motion, vision) implemented by <strong>Modules</strong> ·
-                Connected via the Frame Tree
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Unified 2-Tab Switcher: HAL Components | Robot Designs & URDF */}
+      {/* =====================================================================
+          TAB 1: ROBOT DESIGNS (5 Curated HIYELX Platforms)
+          ===================================================================== */}
+      {activeTab === "designs" && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-5 py-2">
             <div
-              role="tablist"
-              aria-label="Registry browse mode"
-              className="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-0.5"
+              role="group"
+              aria-label="Filter robot designs"
+              className="flex flex-wrap items-center gap-1.5"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "components"}
-                onClick={() => setActiveTab("components")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
-                  activeTab === "components"
-                    ? "bg-white text-slate-950 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-900"
-                }`}
-              >
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                HAL Components ({visibleComponentPool.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "designs"}
-                onClick={() => setActiveTab("designs")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
-                  activeTab === "designs"
-                    ? "bg-white text-slate-950 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-900"
-                }`}
-              >
-                <Link2 className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                Robot Designs ({HIYELX_ROBOT_TEMPLATES.length})
-              </button>
-            </div>
-
-            {designsSubMode === "platforms" || activeTab === "components" ? (
-              <div className="relative w-56">
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  aria-label="Search HIYELX registry"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search Discobolus, Kouros, Laocoon, servo..."
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-1.5 pr-3 pl-8 text-xs text-slate-900 outline-none transition focus:border-blue-500 focus:bg-white"
-                />
-              </div>
-            ) : null}
-
-            <button
-              type="button"
-              aria-label="Close component catalog modal"
-              onClick={onClose}
-              className="rounded-xl p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-800"
-            >
-              <X className="h-4.5 w-4.5" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-
-        {/* =====================================================================
-            TAB A: HAL COMPONENTS REGISTRY
-            ===================================================================== */}
-        {activeTab === "components" && (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-6 py-2.5">
-              <div
-                role="group"
-                aria-label="Filter components by source"
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                {(
-                  [
-                    { id: "all" as const, label: `All (${tierCounts.all})`, icon: Layers },
-                    {
-                      id: "workspace" as const,
-                      label: `Workspace (${tierCounts.workspace})`,
-                      icon: Lock,
-                    },
-                    {
-                      id: "community" as const,
-                      label: `Community (${tierCounts.community})`,
-                      icon: Globe2,
-                    },
-                  ] as const
-                ).map((pill) => {
-                  const Icon = pill.icon;
-                  const active = sourceFilter === pill.id;
-                  return (
-                    <button
-                      key={pill.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setSourceFilter(pill.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
-                        active
-                          ? "border-slate-950 bg-slate-950 text-white shadow-2xs"
-                          : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950"
-                      }`}
-                    >
-                      <Icon className="h-3 w-3" aria-hidden="true" />
-                      {pill.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] font-medium text-slate-500">
-                  <input
-                    type="checkbox"
-                    checked={showInternalStubs}
-                    onChange={(event) => setShowInternalStubs(event.target.checked)}
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
-                  />
-                  Show CI stubs
-                </label>
-                <div
-                  role="group"
-                  aria-label="Filter components by category"
-                  className="flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white p-0.5"
-                >
-                  {(["all", "actuator", "spatial", "feedback", "vision"] as const).map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      aria-pressed={categoryFilter === cat}
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`rounded-lg px-2.5 py-1 text-[10.5px] font-medium capitalize transition ${
-                        categoryFilter === cat
-                          ? "bg-blue-600 text-white"
-                          : "text-slate-500 hover:text-slate-900"
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200/80 md:grid-cols-12 md:divide-x md:divide-y-0">
-              {/* Left Scrollable HAL Component Cards */}
-              <div className="flex min-h-0 flex-col overflow-y-auto bg-[#f8fafd] p-4 md:col-span-5">
-                {filteredProfiles.length === 0 ? (
-                  <div className="my-auto rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
-                    <p className="text-xs font-semibold text-slate-800">
-                      {sourceFilter === "workspace"
-                        ? `No Workspace records in ${workspace?.name ?? "this workspace"} yet`
-                        : "No matching components"}
-                    </p>
-                    <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                      {sourceFilter === "workspace"
-                        ? "Pick any Community HAL component, tune its JSON config, and click “Save to Workspace” to store a reusable preset for your team."
-                        : "Adjust your category filter or search query."}
-                    </p>
-                    {sourceFilter === "workspace" && (
-                      <button
-                        type="button"
-                        onClick={() => setSourceFilter("community")}
-                        className="mt-3 rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800"
-                      >
-                        Browse Community HAL
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {filteredProfiles.map((profile) => {
-                      const profileKey = getProfileKey(profile);
-                      const selected = profileKey === getProfileKey(activeProfile);
-                      const badge = visibilityBadge(
-                        profile.visibility,
-                        profile.publisher,
-                        profile.verified,
-                      );
-                      return (
-                        <div
-                          key={profileKey}
-                          className={`flex w-full items-start gap-2 rounded-2xl border p-3 text-left transition ${
-                            selected
-                              ? "border-blue-500 bg-white ring-2 ring-blue-500/15"
-                              : "border-slate-200/80 bg-white/90 hover:border-slate-300 hover:bg-white"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => setSelectedProfileKey(profileKey)}
-                            className="flex min-w-0 flex-1 items-start gap-3 text-left"
-                          >
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-100 bg-slate-50">
-                              <HardwareVisual
-                                model={profile.model}
-                                category={profile.category}
-                                size="sm"
-                              />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-xs font-semibold text-slate-950">
-                                  {profile.name}
-                                </span>
-                                {profile.partNumber && (
-                                  <span className="shrink-0 font-mono text-[9px] text-slate-400">
-                                    {profile.partNumber}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mt-0.5 truncate font-mono text-[10.5px] text-blue-600">
-                                {profile.model}
-                              </p>
-                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold ${badge.className}`}
-                                >
-                                  {badge.label}
-                                </span>
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] text-slate-600 capitalize">
-                                  {profile.category}
-                                </span>
-                              </div>
-                            </div>
-                          </button>
-                          {profile.visibility === "workspace" && (
-                            <button
-                              type="button"
-                              aria-label={`Delete workspace preset ${profile.name}`}
-                              title="Delete from Workspace Registry"
-                              onClick={() => handleDeleteWorkspaceProfile(profile)}
-                              className="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Right Datasheet & Controlled Add Form */}
-              <form
-                onSubmit={handleConfirmInstall}
-                className="flex min-h-0 flex-col justify-between overflow-y-auto bg-white p-5 md:col-span-7"
-              >
-                <div className="space-y-4">
-                  <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
-                    <div className="flex items-start gap-3.5">
-                      <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50">
-                        <HardwareVisual
-                          model={activeProfile.model}
-                          category={activeProfile.category}
-                          size="md"
-                        />
-                      </div>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold tracking-tight text-slate-950">
-                            {activeProfile.name}
-                          </h3>
-                          <span
-                            className={`rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-semibold ${activeTier.className}`}
-                          >
-                            {activeTier.label}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 font-mono text-xs text-blue-600">
-                          {activeProfile.model}
-                          {activeProfile.partNumber ? ` · ${activeProfile.partNumber}` : ""}
-                        </p>
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                          {activeProfile.summary}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Datasheet Key Specs */}
-                  {activeProfile.specs && Object.keys(activeProfile.specs).length > 0 && (
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      {Object.entries(activeProfile.specs).map(([label, val]) => (
-                        <div
-                          key={label}
-                          className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2"
-                        >
-                          <p className="text-[9.5px] font-medium text-slate-400 uppercase">
-                            {label}
-                          </p>
-                          <p className="mt-0.5 truncate font-mono text-[11px] font-semibold text-slate-900">
-                            {val}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Package Contents & Capabilities */}
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3">
-                      <p className="text-[10.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                        HAL Capabilities
-                      </p>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {activeProfile.capabilities.map((cap) => (
-                          <span
-                            key={cap}
-                            className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] text-slate-700"
-                          >
-                            {cap}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3">
-                      <p className="text-[10.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                        Included Runtime Contract
-                      </p>
-                      <ul className="mt-2 space-y-1">
-                        {activeProfile.contents.map((item) => (
-                          <li
-                            key={item}
-                            className="flex items-center gap-1.5 text-[11px] text-slate-700"
-                          >
-                            <CheckCircle2
-                              className="h-3.5 w-3.5 shrink-0 text-emerald-600"
-                              aria-hidden="true"
-                            />
-                            {item}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-
-                  {/* Quick Examples */}
-                  {activeProfile.documentation &&
-                    activeProfile.documentation.examples.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-blue-200/70 bg-blue-50/35 px-3 py-2 text-[11px]">
-                        <span className="text-[10px] font-semibold text-blue-800">
-                          Preset Profiles:
-                        </span>
-                        {activeProfile.documentation.examples.map((ex) => (
-                          <button
-                            key={ex.title}
-                            type="button"
-                            onClick={() =>
-                              setSettingsJson(JSON.stringify(ex.jsonConfig, null, 2))
-                            }
-                            className="rounded-lg border border-blue-200 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-blue-700 transition hover:bg-blue-600 hover:text-white"
-                          >
-                            {ex.title}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                  {/* Controlled Component Configuration Form */}
-                  <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/40 p-4">
-                    <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
-                      <Cpu className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                      Configure Component Instance
-                    </p>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div>
-                        <label
-                          htmlFor="catalog-component-id"
-                          className="block text-[11px] font-semibold text-slate-700"
-                        >
-                          Component ID
-                        </label>
-                        <input
-                          id="catalog-component-id"
-                          aria-label="New component ID"
-                          type="text"
-                          required
-                          value={customId}
-                          onChange={(event) => setCustomId(event.target.value)}
-                          className={`mt-1 w-full rounded-xl border bg-white px-3 py-1.5 font-mono text-xs text-slate-900 outline-none focus:border-blue-500 ${
-                            idCollision ? "border-rose-400" : "border-slate-200"
-                          }`}
-                        />
-                        {idCollision && (
-                          <p className="mt-1 text-[10.5px] font-medium text-rose-600">
-                            Component ID &quot;{trimmedId}&quot; already exists in this machine.
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="catalog-component-folder"
-                          className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
-                        >
-                          <Folder className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                          Builder Folder (optional)
-                        </label>
-                        <select
-                          id="catalog-component-folder"
-                          aria-label="New component folder"
-                          value={folderId}
-                          onChange={(event) => setFolderId(event.target.value)}
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-blue-500"
-                        >
-                          <option value="">Root (No folder)</option>
-                          {folders.map((folder) => (
-                            <option key={folder.id} value={folder.id}>
-                              {folder.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="catalog-frame-parent"
-                        className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
-                      >
-                        <Link2 className="h-3 w-3 text-indigo-600" aria-hidden="true" />
-                        Initial Frame Parent (default: world origin 0, 0, 0)
-                      </label>
-                      <select
-                        id="catalog-frame-parent"
-                        aria-label="Initial frame parent"
-                        value={frameParent}
-                        onChange={(event) => setFrameParent(event.target.value)}
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-[11px] text-slate-900 outline-none focus:border-indigo-500"
-                      >
-                        <option value="world">world (0, 0, 0 mm — attach in Frame editor later)</option>
-                        {existingComponentIds.map((compId) => (
-                          <option key={compId} value={compId}>
-                            {compId} (mount relative to {compId})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {activeDesign && (
-                      <div>
-                        <label
-                          htmlFor="catalog-component-binding"
-                          className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
-                        >
-                          <Link2 className="h-3 w-3 text-blue-600" aria-hidden="true" />
-                          URDF Mount Port / Joint Binding (
-                          <span className="font-mono text-[10px] text-blue-700">
-                            {activeDesign.name}
-                          </span>
-                          )
-                        </label>
-                        <select
-                          id="catalog-component-binding"
-                          aria-label="Component mount or joint binding"
-                          value={bindingValue}
-                          onChange={(event) => setBindingValue(event.target.value)}
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-[11px] text-slate-900 outline-none focus:border-blue-500"
-                        >
-                          <option value="">Auxiliary / Unbound Extension</option>
-                          {compatibleMounts.length > 0 && (
-                            <optgroup label="Compatible Mount Ports">
-                              {compatibleMounts.map((m) => (
-                                <option key={`mount:${m.name}`} value={`mount:${m.name}`}>
-                                  mount: {m.name} (on {m.parent_link})
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                          {activeProfile.category === "actuator" && jointSlots.length > 0 && (
-                            <optgroup label="URDF Joint Slots">
-                              {jointSlots.map((slot) => (
-                                <option key={`joint:${slot.jointName}`} value={`joint:${slot.jointName}`}>
-                                  joint: {slot.jointName}
-                                  {slot.boundComponentId ? ` (bound: ${slot.boundComponentId})` : " (free)"}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )}
-                        </select>
-                      </div>
-                    )}
-
-                    {existingComponentIds.length > 0 && (
-                      <div>
-                        <p className="text-[11px] font-semibold text-slate-700">
-                          Dependencies (depends_on)
-                        </p>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {existingComponentIds.map((depId) => {
-                            const checked = dependsOn.includes(depId);
-                            return (
-                              <button
-                                key={depId}
-                                type="button"
-                                aria-pressed={checked}
-                                onClick={() => toggleDependency(depId)}
-                                className={`rounded-lg border px-2 py-0.5 font-mono text-[10.5px] transition ${
-                                  checked
-                                    ? "border-blue-500 bg-blue-50 font-semibold text-blue-700"
-                                    : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-                                }`}
-                              >
-                                {checked ? "✓ " : "+ "}
-                                {depId}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <label
-                          htmlFor="catalog-initial-json"
-                          className="text-[11px] font-semibold text-slate-700"
-                        >
-                          Component JSON Configuration
-                        </label>
-                        {parsedSettingsResult.ok ? (
-                          <span className="font-mono text-[10px] font-semibold text-emerald-700">
-                            Valid JSON
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-rose-600">
-                            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                            {parsedSettingsResult.error}
-                          </span>
-                        )}
-                      </div>
-                      <textarea
-                        id="catalog-initial-json"
-                        aria-label="Initial component JSON configuration"
-                        rows={4}
-                        value={settingsJson}
-                        onChange={(event) => setSettingsJson(event.target.value)}
-                        spellCheck={false}
-                        className="mt-1.5 w-full rounded-xl border border-slate-800 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-emerald-300 outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
-                  <div className="flex items-center gap-2">
-                    {savePresetOpen ? (
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          aria-label="Workspace preset name"
-                          value={presetNameDraft}
-                          onChange={(e) => setPresetNameDraft(e.target.value)}
-                          placeholder={`${activeProfile.name} Preset`}
-                          className="w-48 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-indigo-500 focus:bg-white"
-                        />
-                        <button
-                          type="button"
-                          disabled={!parsedSettingsResult.ok}
-                          onClick={handleSaveToWorkspaceRegistry}
-                          className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-40"
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSavePresetOpen(false)}
-                          className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-50"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!parsedSettingsResult.ok}
-                        onClick={() => {
-                          setPresetNameDraft(`${activeProfile.name} (${workspace?.name ?? "Workspace"})`);
-                          setSavePresetOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-40"
-                      >
-                        <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                        Save to Workspace
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={!canInstall}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700 disabled:bg-slate-200 disabled:text-slate-400"
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      Add Component to Machine
-                    </button>
-                  </div>
-                </div>
-              </form>
-            </div>
-          </>
-        )}
-
-        {/* =====================================================================
-            TAB B: UNIFIED ROBOT DESIGNS (PLATFORMS + URDF IMPORT & CALIBRATION)
-            ===================================================================== */}
-        {activeTab === "designs" && (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-6 py-2.5">
-              {/* Sub-mode switch: Curated HIYELX Platforms vs URDF Import / Bind & Calibrate */}
-              <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-0.5">
-                <button
-                  type="button"
-                  aria-pressed={designsSubMode === "platforms"}
-                  onClick={() => setDesignsSubMode("platforms")}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                    designsSubMode === "platforms"
-                      ? "bg-slate-950 text-white"
-                      : "text-slate-600 hover:text-slate-950"
-                  }`}
-                >
-                  <Sparkles className="h-3 w-3" aria-hidden="true" />
-                  HIYELX Platforms ({HIYELX_ROBOT_TEMPLATES.length})
-                </button>
-                {workspace && onApplyBoundRobotYaml && (
+              {(
+                [
+                  { id: "all" as const, label: `All (${templateCounts.all})`, icon: Layers },
+                  {
+                    id: "favorites" as const,
+                    label: `Favorites (${templateCounts.favorites})`,
+                    icon: Star,
+                  },
+                  {
+                    id: "community" as const,
+                    label: `Community (${templateCounts.community})`,
+                    icon: Globe2,
+                  },
+                ] as const
+              ).map((pill) => {
+                const Icon = pill.icon;
+                const active = templateFilter === pill.id;
+                return (
                   <button
+                    key={pill.id}
                     type="button"
-                    aria-pressed={designsSubMode === "urdf_bind"}
-                    onClick={() => setDesignsSubMode("urdf_bind")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                      designsSubMode === "urdf_bind"
-                        ? "bg-slate-950 text-white"
-                        : "text-slate-600 hover:text-slate-950"
-                    }`}
+                    aria-pressed={active}
+                    onClick={() => setTemplateFilter(pill.id)}
+                    className={studioButtonClass(active ? "primary" : "secondary", "xs")}
                   >
-                    <Upload className="h-3 w-3" aria-hidden="true" />
-                    Import URDF / Bind &amp; Calibrate
+                    <Icon className="h-3 w-3" aria-hidden="true" />
+                    {pill.label}
                   </button>
-                )}
-              </div>
+                );
+              })}
+            </div>
+            <span className="font-mono text-[10px] text-slate-500">
+              Each platform includes its validated HAL topology
+            </span>
+          </div>
 
-              {designsSubMode === "platforms" ? (
-                <div
-                  role="group"
-                  aria-label="Filter templates by source"
-                  className="flex flex-wrap items-center gap-1.5"
-                >
-                  {(
-                    [
-                      { id: "all" as const, label: `All (${templateCounts.all})`, icon: Layers },
-                      {
-                        id: "favorites" as const,
-                        label: `★ Favorites (${templateCounts.favorites})`,
-                        icon: Star,
-                      },
-                      {
-                        id: "community" as const,
-                        label: `Community (${templateCounts.community})`,
-                        icon: Globe2,
-                      },
-                    ] as const
-                  ).map((pill) => {
-                    const Icon = pill.icon;
-                    const active = templateFilter === pill.id;
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[#e2e5e9] md:grid-cols-12 md:divide-x md:divide-y-0">
+            {/* Left Platform List */}
+            <div className="flex min-h-0 flex-col overflow-y-auto bg-[#f4f5f6] p-4 md:col-span-4">
+              {filteredTemplates.length === 0 ? (
+                <div className="my-auto rounded-xl border border-dashed border-[#cfd5dd] bg-white p-6 text-center">
+                  <p className="text-xs font-semibold text-[#111317]">No matching designs</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Clear your search or star a platform.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {filteredTemplates.map((tpl) => {
+                    const selected = tpl.id === activeTemplate.id;
+                    const badge = visibilityBadge(tpl.visibility, tpl.publisher, tpl.verified);
+                    const isFav = favoriteSet.has(tpl.id);
+                    const isCurrentlyBound = Boolean(
+                      activeDesignRef && tpl.designRef && activeDesignRef === tpl.designRef,
+                    );
                     return (
-                      <button
-                        key={pill.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setTemplateFilter(pill.id)}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition ${
-                          active
-                            ? "border-blue-600 bg-blue-600 text-white"
-                            : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-950"
+                      <div
+                        key={tpl.id}
+                        className={`flex items-start gap-2 rounded-xl border p-2.5 transition-colors duration-150 ${
+                          selected
+                            ? "border-[#2563eb] bg-white ring-1 ring-[#2563eb]"
+                            : "border-[#e2e5e9] bg-white hover:border-slate-400"
                         }`}
                       >
-                        <Icon className="h-3 w-3" aria-hidden="true" />
-                        {pill.label}
-                      </button>
+                        <button
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setSelectedTemplateId(tpl.id)}
+                          className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                        >
+                          <RobotPlatformThumb templateId={tpl.id} className="h-10 w-10" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="truncate text-xs font-semibold text-[#111317]">
+                                {tpl.name}
+                              </span>
+                              <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
+                                {tpl.dofCount > 0 ? `${tpl.dofCount}-DOF` : "Empty"}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate font-mono text-[9.5px] text-slate-500">
+                              {tpl.designRef ?? tpl.id}
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                              <span
+                                className={`rounded-md border px-1.5 py-px font-mono text-[8.5px] font-medium ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                              {isCurrentlyBound && (
+                                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-px font-mono text-[8.5px] font-semibold text-emerald-700">
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                        {onToggleFavoriteTemplate && (
+                          <button
+                            type="button"
+                            aria-label={`Toggle favorite template ${tpl.id}`}
+                            aria-pressed={isFav}
+                            onClick={() => onToggleFavoriteTemplate(tpl.id)}
+                            className={`shrink-0 rounded-lg border p-1.5 transition-colors duration-150 ${
+                              isFav
+                                ? "border-amber-300 bg-amber-50 text-amber-500"
+                                : "border-transparent text-slate-400 hover:bg-[#f4f5f6] hover:text-amber-500"
+                            }`}
+                          >
+                            <Star
+                              className={`h-3.5 w-3.5 ${isFav ? "fill-amber-400" : ""}`}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
-              ) : (
-                <span className="font-mono text-[10px] text-slate-500">
-                  Import .urdf / .zip · Hardware Joint Binding · Guided Calibration Wizard
-                </span>
               )}
             </div>
 
-            {designsSubMode === "urdf_bind" && workspace && onApplyBoundRobotYaml ? (
-              <div className="min-h-0 flex-1 overflow-y-auto p-6">
-                <DesignLibraryPanel
-                  embedded
-                  workspace={workspace}
-                  apiClient={apiClient}
-                  activeDesignRef={activeDesignRef}
-                  currentRobotConfig={currentRobotConfig}
-                  customDesigns={customDesigns}
-                  {...(onRegisterDesign ? { onRegisterDesign } : {})}
-                  onApplyBoundRobotYaml={(nextYaml, designRef, design) => {
-                    onApplyBoundRobotYaml(nextYaml, designRef, design);
-                    onClose();
-                  }}
-                  onClose={onClose}
-                  {...(onStatusMessage ? { onStatusMessage } : {})}
+            {/* Right Platform Detail */}
+            <div className="flex min-h-0 flex-col bg-white md:col-span-8">
+              <div className="shrink-0 space-y-2 border-b border-[#e2e5e9] bg-[#fafafa] px-5 py-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-semibold tracking-tight text-[#111317]">
+                        {activeTemplate.name}
+                      </h3>
+                      <span
+                        className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium ${activeTplTier.className}`}
+                      >
+                        {activeTplTier.label}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[10.5px] text-slate-500">
+                      {activeTemplate.designRef ?? activeTemplate.id} ·{" "}
+                      {activeTemplate.components.length} HAL nodes · Undo supported
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {onToggleFavoriteTemplate && (
+                      <button
+                        type="button"
+                        aria-label={`Star active template ${activeTemplate.id}`}
+                        aria-pressed={favoriteSet.has(activeTemplate.id)}
+                        onClick={() => onToggleFavoriteTemplate(activeTemplate.id)}
+                        className={studioButtonClass("secondary", "sm")}
+                      >
+                        <Star
+                          className={`h-3.5 w-3.5 ${favoriteSet.has(activeTemplate.id) ? "fill-amber-400 text-amber-500" : "text-slate-400"}`}
+                          aria-hidden="true"
+                        />
+                        {favoriteSet.has(activeTemplate.id) ? "Favorited" : "Favorite"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onApplyRobotTemplate?.(activeTemplate, {
+                          applyRecommendedEnvironment: applyMatchingEnv,
+                        });
+                        onClose();
+                      }}
+                      className={studioButtonClass("primary", "sm", "font-semibold")}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      Apply Robot Design
+                    </button>
+                  </div>
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={applyMatchingEnv}
+                    onChange={(event) => setApplyMatchingEnv(event.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
+                  />
+                  <span>
+                    Also apply matching Working Environment:{" "}
+                    <strong className="font-medium text-[#111317]">{activeTemplateEnvName}</strong>
+                  </span>
+                </label>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+                <RobotPlatformMotionPreview
+                  template={activeTemplate}
+                  recommendedEnvName={activeTemplateEnvName}
+                  showSpecs
+                />
+
+                <p className="text-xs leading-relaxed text-slate-600">{activeTemplate.summary}</p>
+
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className={studioCardClass(false, "bg-[#fafafa] px-3 py-2")}>
+                    <p className="flex items-center gap-1 text-[9.5px] font-medium text-slate-400 uppercase">
+                      <UserCheck className="h-3 w-3" aria-hidden="true" />
+                      Publisher
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] font-semibold text-[#111317]">
+                      @{activeTemplate.publisher}
+                    </p>
+                  </div>
+                  <div className={studioCardClass(false, "bg-[#fafafa] px-3 py-2")}>
+                    <p className="flex items-center gap-1 text-[9.5px] font-medium text-slate-400 uppercase">
+                      <Calendar className="h-3 w-3" aria-hidden="true" />
+                      Published
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#111317]">
+                      {activeTemplate.publishedAt}
+                    </p>
+                  </div>
+                  <div className={studioCardClass(false, "bg-[#fafafa] px-3 py-2")}>
+                    <p className="flex items-center gap-1 text-[9.5px] font-medium text-slate-400 uppercase">
+                      <Tag className="h-3 w-3" aria-hidden="true" />
+                      Version
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#111317]">
+                      v{activeTemplate.version}
+                    </p>
+                  </div>
+                  <div className={studioCardClass(false, "bg-[#fafafa] px-3 py-2")}>
+                    <p className="flex items-center gap-1 text-[9.5px] font-medium text-slate-400 uppercase">
+                      <Scale className="h-3 w-3" aria-hidden="true" />
+                      License
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#111317]">
+                      {activeTemplate.license}
+                    </p>
+                  </div>
+                </div>
+
+                <div className={studioCardClass(false, "bg-[#fafafa] p-3.5 text-xs")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#111317]">
+                      <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                      Simulation Twin: {activeTemplate.simDisplayName}
+                    </span>
+                    <span className="rounded-md border border-[#e2e5e9] bg-white px-2 py-0.5 font-mono text-[9.5px] text-slate-600">
+                      HAL Isolated
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
+                    {activeTemplate.readme}
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <p className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                    Included HAL Topology ({activeTemplate.components.length})
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {activeTemplate.components.map((comp) => (
+                      <div
+                        key={comp.suggestedId}
+                        className="flex items-center gap-2.5 rounded-xl border border-[#eceef1] bg-[#fafafa] px-2.5 py-2"
+                      >
+                        <HardwareVisual model={comp.model} category={comp.category} size="sm" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-mono text-[10.5px] font-semibold text-[#111317]">
+                            {comp.suggestedId}
+                          </p>
+                          <p className="truncate font-mono text-[9.5px] text-slate-500">
+                            {comp.model}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          TAB 2: CUSTOM ROBOT (URDF Live 3D Studio + robot.yaml Config)
+          ===================================================================== */}
+      {activeTab === "custom" && customMode === "urdf" && (
+        <div className="flex min-h-0 flex-1 flex-col bg-[#f4f5f6]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#e2e5e9] bg-white px-5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#1d4ed8]">
+                URDF = 3D Body &amp; Joints
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Edit or upload XML below — HIYELX renders your robot live and generates{" "}
+                <span className="font-mono text-[#111317]">robot.yaml</span>.
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={urdfFileInputRef}
+                type="file"
+                accept=".urdf,.xml"
+                aria-label="Upload URDF XML file"
+                className="hidden"
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  try {
+                    const text = await file.text();
+                    setUrdfDraft(text);
+                    setUrdfFilename(file.name);
+                    setUrdfName(file.name.replace(/\.(urdf|xml)$/i, "").replace(/[_-]+/g, " "));
+                    setUrdfUploadError(null);
+                  } catch (err) {
+                    setUrdfUploadError(err instanceof Error ? err.message : "Failed to read URDF.");
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => urdfFileInputRef.current?.click()}
+                className={studioButtonClass("secondary", "xs")}
+              >
+                <Upload className="h-3 w-3" aria-hidden="true" />
+                Upload .urdf
+              </button>
+              <button
+                type="button"
+                disabled={!parsedUrdf.ok}
+                onClick={handleBindUrdf}
+                className={studioButtonClass("primary", "sm", "font-semibold")}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Bind URDF &amp; Generate robot.yaml
+              </button>
+            </div>
+          </div>
+
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[#e2e5e9] overflow-y-auto lg:grid-cols-12 lg:divide-x lg:divide-y-0 lg:overflow-hidden">
+            {/* Left: Starter Picker + Name + Live XML Editor */}
+            <div className="flex min-h-0 flex-col bg-white lg:col-span-7">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-4 py-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono text-[9.5px] font-semibold text-slate-400 uppercase">
+                    Starters:
+                  </span>
+                  {STARTER_URDF_TEMPLATES.map((starter) => (
+                    <button
+                      key={starter.id}
+                      type="button"
+                      onClick={() => {
+                        setUrdfDraft(starter.xml);
+                        setUrdfName(starter.name);
+                        setUrdfFilename(`${starter.id}.urdf`);
+                        setUrdfUploadError(null);
+                      }}
+                      className={studioButtonClass(
+                        urdfFilename === `${starter.id}.urdf` ? "primary" : "secondary",
+                        "xs",
+                      )}
+                    >
+                      {starter.name}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  aria-label="Custom robot design name"
+                  value={urdfName}
+                  onChange={(event) => setUrdfName(event.target.value)}
+                  placeholder="Design display name"
+                  className="w-44 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1 text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
                 />
               </div>
-            ) : (
-              <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200/80 md:grid-cols-12 md:divide-x md:divide-y-0">
-                {/* Left Platform List */}
-                <div className="flex min-h-0 flex-col overflow-y-auto bg-[#f8fafd] p-4 md:col-span-5">
-                  {filteredTemplates.length === 0 ? (
-                    <div className="my-auto rounded-2xl border border-dashed border-slate-300 bg-white p-6 text-center">
-                      <p className="text-xs font-semibold text-slate-800">No matching designs</p>
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        Star a platform or adjust your filter.
-                      </p>
-                    </div>
+
+              {urdfUploadError && (
+                <div
+                  role="alert"
+                  className="flex shrink-0 items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-[11px] text-rose-700"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {urdfUploadError}
+                </div>
+              )}
+
+              <div className="min-h-[300px] flex-1 overflow-hidden">
+                <YamlCodeEditor
+                  ariaLabel="Custom robot URDF editor"
+                  language="xml"
+                  theme="light"
+                  value={urdfDraft}
+                  onChange={setUrdfDraft}
+                  placeholder="<robot name=&quot;my_robot&quot;>...</robot>"
+                />
+              </div>
+
+              {/* Validation Footer */}
+              <div className="shrink-0 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-2 font-mono text-[10.5px]">
+                {parsedUrdf.ok ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-emerald-700">
+                    <span className="inline-flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Valid URDF · {parsedUrdf.robotName} · {parsedUrdf.links.length} links ·{" "}
+                      {parsedUrdf.actuatedCount} actuated · {parsedUrdf.mountCount} mount(s)
+                    </span>
+                    <span className="text-slate-400">root: {parsedUrdf.rootLink}</span>
+                  </div>
+                ) : (
+                  <span role="alert" className="inline-flex items-center gap-1.5 text-rose-700">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    {parsedUrdf.error}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Live Light-Mode 3D URDF Preview + Optional .zip Mesh Package */}
+            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto bg-[#f4f5f6] p-4 lg:col-span-5">
+              <div className={studioCardClass(false, "overflow-hidden")}>
+                <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                  <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+                    Live 3D URDF Preview
+                  </span>
+                  <span className="font-mono text-[9.5px] text-slate-400">
+                    Drag to orbit · Light Studio
+                  </span>
+                </div>
+                {parsedUrdf.ok ? (
+                  <UrdfLightStage parsed={parsedUrdf} className="h-72 w-full" />
+                ) : (
+                  <div className="flex h-72 flex-col items-center justify-center gap-2 bg-[#f4f6f9] p-6 text-center">
+                    <AlertTriangle className="h-5 w-5 text-rose-500" aria-hidden="true" />
+                    <p className="text-xs font-medium text-[#111317]">Fix URDF XML to render 3D</p>
+                    <p className="max-w-xs text-[11px] text-slate-500">{parsedUrdf.error}</p>
+                  </div>
+                )}
+              </div>
+
+              {parsedUrdf.ok && (
+                <div className={studioCardClass(false, "space-y-2 p-3")}>
+                  <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Detected Kinematic Joints
+                  </p>
+                  {parsedUrdf.joints.filter((j) => j.type !== "fixed").length === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      No actuated joints yet. Add a <span className="font-mono">revolute</span>,{" "}
+                      <span className="font-mono">continuous</span>, or{" "}
+                      <span className="font-mono">prismatic</span> joint.
+                    </p>
                   ) : (
-                    <div className="space-y-2">
-                      {filteredTemplates.map((tpl) => {
-                        const selected = tpl.id === activeTemplate.id;
-                        const badge = visibilityBadge(tpl.visibility, tpl.publisher, tpl.verified);
-                        const isFav = favoriteSet.has(tpl.id);
-                        const isCurrentlyBound =
-                          Boolean(activeDesignRef && tpl.designRef && activeDesignRef === tpl.designRef);
-                        return (
-                          <div
-                            key={tpl.id}
-                            className={`flex items-start gap-2.5 rounded-2xl border p-3 transition ${
-                              selected
-                                ? "border-blue-500 bg-white ring-2 ring-blue-500/15"
-                                : "border-slate-200/80 bg-white/90 hover:border-slate-300 hover:bg-white"
-                            }`}
+                    <div className="flex flex-wrap gap-1.5">
+                      {parsedUrdf.joints
+                        .filter((j) => j.type !== "fixed")
+                        .map((j) => (
+                          <span
+                            key={j.name}
+                            className="rounded-md border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[10px] text-[#111317]"
                           >
-                            <button
-                              type="button"
-                              aria-pressed={selected}
-                              onClick={() => setSelectedTemplateId(tpl.id)}
-                              className="min-w-0 flex-1 text-left"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-xs font-semibold text-slate-950">
-                                  {tpl.name}
-                                </span>
-                                <span className="shrink-0 font-mono text-[9.5px] font-semibold text-slate-500">
-                                  {tpl.dofCount > 0 ? `${tpl.dofCount}-DOF` : "Empty"}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 truncate font-mono text-[10px] text-blue-600">
-                                {tpl.designRef ?? tpl.id}
-                              </p>
-                              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold ${badge.className}`}
-                                >
-                                  {badge.label}
-                                </span>
-                                {isCurrentlyBound && (
-                                  <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-                                    Active
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-                            {onToggleFavoriteTemplate && (
-                              <button
-                                type="button"
-                                aria-label={`Toggle favorite template ${tpl.id}`}
-                                aria-pressed={isFav}
-                                onClick={() => onToggleFavoriteTemplate(tpl.id)}
-                                className={`shrink-0 rounded-xl border p-1.5 transition ${
-                                  isFav
-                                    ? "border-amber-300 bg-amber-50 text-amber-500"
-                                    : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
-                                }`}
-                              >
-                                <Star
-                                  className={`h-3.5 w-3.5 ${isFav ? "fill-amber-400" : ""}`}
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
+                            {j.name} <span className="text-slate-400">({j.type})</span>
+                          </span>
+                        ))}
+                    </div>
+                  )}
+                  {parsedUrdf.warnings.map((w, idx) => (
+                    <p
+                      key={idx}
+                      className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10.5px] text-amber-800"
+                    >
+                      {w}
+                    </p>
+                  ))}
+                  <p className="text-[10.5px] leading-relaxed text-slate-500">
+                    Clicking <strong className="text-[#111317]">Bind URDF &amp; Generate robot.yaml</strong>{" "}
+                    registers <span className="font-mono">{parsedUrdf.design.ref}</span> in your workspace
+                    and wires one HAL actuator per joint.
+                  </p>
+                </div>
+              )}
+
+              {workspace && onApplyBoundRobotYaml && (
+                <div className={studioCardClass(false, "overflow-hidden")}>
+                  <button
+                    type="button"
+                    aria-expanded={zipPackageOpen}
+                    onClick={() => setZipPackageOpen((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[11.5px] font-medium text-[#111317] transition-colors duration-150 hover:bg-[#fafafa]"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Upload className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                      Upload .zip package with STL / GLB meshes
+                    </span>
+                    {zipPackageOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    )}
+                  </button>
+                  {zipPackageOpen && (
+                    <div className="border-t border-[#e2e5e9] p-3">
+                      <DesignLibraryPanel
+                        embedded
+                        workspace={workspace}
+                        apiClient={apiClient}
+                        activeDesignRef={activeDesignRef}
+                        currentRobotConfig={currentRobotConfig}
+                        customDesigns={customDesigns}
+                        {...(onRegisterDesign ? { onRegisterDesign } : {})}
+                        onApplyBoundRobotYaml={(nextYaml, designRef, design) => {
+                          onApplyBoundRobotYaml(nextYaml, designRef, design);
+                          onClose();
+                        }}
+                        onClose={onClose}
+                        {...(onStatusMessage ? { onStatusMessage } : {})}
+                      />
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
-                {/* Right Platform Detail & 1-Click Apply */}
-                <div className="flex min-h-0 flex-col justify-between overflow-y-auto bg-white p-5 md:col-span-7">
-                  <div className="space-y-4">
-                    <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-base font-semibold tracking-tight text-slate-950">
-                            {activeTemplate.name}
-                          </h3>
-                          <span
-                            className={`rounded-full border px-2.5 py-0.5 font-mono text-[9.5px] font-semibold ${activeTplTier.className}`}
-                          >
-                            {activeTplTier.label}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 font-mono text-xs text-blue-600">
-                          {activeTemplate.designRef ?? activeTemplate.id}
-                        </p>
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                          {activeTemplate.summary}
-                        </p>
-                      </div>
-                      {onToggleFavoriteTemplate && (
-                        <button
-                          type="button"
-                          aria-label={`Star active template ${activeTemplate.id}`}
-                          aria-pressed={favoriteSet.has(activeTemplate.id)}
-                          onClick={() => onToggleFavoriteTemplate(activeTemplate.id)}
-                          className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                            favoriteSet.has(activeTemplate.id)
-                              ? "border-amber-300 bg-amber-50 text-amber-700"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-amber-300"
-                          }`}
-                        >
-                          <Star
-                            className={`h-3.5 w-3.5 ${favoriteSet.has(activeTemplate.id) ? "fill-amber-400 text-amber-500" : ""}`}
-                            aria-hidden="true"
-                          />
-                          {favoriteSet.has(activeTemplate.id) ? "Favorited" : "Favorite"}
-                        </button>
-                      )}
-                    </div>
+      {activeTab === "custom" && customMode === "yaml" && (
+        <div className="flex min-h-0 flex-1 flex-col bg-[#f4f5f6]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#e2e5e9] bg-white px-5 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
+                robot.yaml = Runtime Config
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Defines <span className="font-mono text-[#111317]">design_ref</span>, HAL actuators, sensors, and joint limits (Schema v2).
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={yamlFileInputRef}
+                type="file"
+                accept=".yaml,.yml,text/yaml,application/x-yaml"
+                aria-label="Upload robot YAML file"
+                className="hidden"
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (!file) return;
+                  try {
+                    const text = await file.text();
+                    setYamlDraft(text);
+                    setYamlUploadError(null);
+                    onStatusMessage?.(`Loaded "${file.name}" into YAML editor.`);
+                  } catch (err) {
+                    setYamlUploadError(err instanceof Error ? err.message : "Failed to read file.");
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => yamlFileInputRef.current?.click()}
+                className={studioButtonClass("secondary", "xs")}
+              >
+                <Upload className="h-3 w-3" aria-hidden="true" />
+                Upload .yaml
+              </button>
+              <select
+                aria-label="Load starter robot YAML"
+                defaultValue=""
+                onChange={(event) => {
+                  const tpl = HIYELX_ROBOT_TEMPLATES.find((t) => t.id === event.target.value);
+                  event.target.value = "";
+                  if (!tpl) return;
+                  const snap = buildProjectSnapshotFromRobotTemplate({
+                    projectId: currentRobotConfig?.robot.id ?? tpl.id.replace(/^tpl-hiyelx-/, ""),
+                    projectName: currentRobotConfig?.robot.name ?? tpl.name,
+                    templateSlug: tpl.id.replace(/^tpl-hiyelx-/, ""),
+                    template: tpl,
+                    updatedAt: new Date().toISOString(),
+                  });
+                  setYamlDraft(snap.robotYaml);
+                  setYamlUploadError(null);
+                }}
+                className="rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 outline-none focus:border-[#2563eb]"
+              >
+                <option value="">Load starter template…</option>
+                {HIYELX_ROBOT_TEMPLATES.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name} ({tpl.dofCount}-DOF)
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!yamlValidation?.ok || !onApplyRobotYaml}
+                onClick={() => {
+                  if (!yamlValidation?.ok || !onApplyRobotYaml) return;
+                  onApplyRobotYaml(yamlDraft);
+                  onClose();
+                }}
+                className={studioButtonClass("primary", "sm", "font-semibold")}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Apply robot.yaml
+              </button>
+            </div>
+          </div>
 
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                      <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
-                        <p className="flex items-center gap-1 text-[10px] font-medium text-slate-400 uppercase">
-                          <UserCheck className="h-3 w-3" aria-hidden="true" />
-                          Publisher
-                        </p>
-                        <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-900">
-                          @{activeTemplate.publisher}
-                        </p>
-                      </div>
-                      <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
-                        <p className="flex items-center gap-1 text-[10px] font-medium text-slate-400 uppercase">
-                          <Calendar className="h-3 w-3" aria-hidden="true" />
-                          Published
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] font-semibold text-slate-900">
-                          {activeTemplate.publishedAt}
-                        </p>
-                      </div>
-                      <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
-                        <p className="flex items-center gap-1 text-[10px] font-medium text-slate-400 uppercase">
-                          <Tag className="h-3 w-3" aria-hidden="true" />
-                          Version
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] font-semibold text-slate-900">
-                          v{activeTemplate.version}
-                        </p>
-                      </div>
-                      <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2">
-                        <p className="flex items-center gap-1 text-[10px] font-medium text-slate-400 uppercase">
-                          <Scale className="h-3 w-3" aria-hidden="true" />
-                          License
-                        </p>
-                        <p className="mt-0.5 font-mono text-[11px] font-semibold text-slate-900">
-                          {activeTemplate.license}
-                        </p>
-                      </div>
-                    </div>
-
-                    {activeTemplate.mechanicalSpecs && (
-                      <div className="space-y-2 rounded-xl border border-[#e2e5e9] bg-[#f8f9fa] p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-                            Hardware Datasheet · {activeTemplate.mechanicalSpecs.platformClass}
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-500">
-                            {activeTemplate.mechanicalSpecs.flangeOrDeck}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
-                            <p className="font-mono text-[9px] text-slate-400 uppercase">
-                              {activeTemplate.mechanicalSpecs.reachMm ? "Reach" : "Max Speed"}
-                            </p>
-                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
-                              {activeTemplate.mechanicalSpecs.reachMm
-                                ? `${activeTemplate.mechanicalSpecs.reachMm} mm`
-                                : `${(activeTemplate.mechanicalSpecs.maxSpeedMps ?? 0).toFixed(1)} m/s`}
-                            </p>
-                          </div>
-                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
-                            <p className="font-mono text-[9px] text-slate-400 uppercase">Payload</p>
-                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
-                              {activeTemplate.mechanicalSpecs.payloadKg.toFixed(1)} kg
-                            </p>
-                          </div>
-                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
-                            <p className="font-mono text-[9px] text-slate-400 uppercase">
-                              {activeTemplate.mechanicalSpecs.repeatabilityMm
-                                ? "Repeatability"
-                                : "Base Speed"}
-                            </p>
-                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
-                              {activeTemplate.mechanicalSpecs.repeatabilityMm
-                                ? `±${activeTemplate.mechanicalSpecs.repeatabilityMm} mm`
-                                : `${(activeTemplate.mechanicalSpecs.maxSpeedMps ?? 0).toFixed(1)} m/s`}
-                            </p>
-                          </div>
-                          <div className="rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5">
-                            <p className="font-mono text-[9px] text-slate-400 uppercase">Mass</p>
-                            <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#111317]">
-                              {activeTemplate.mechanicalSpecs.massKg.toFixed(1)} kg
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="rounded-2xl border border-[#e2e5e9] bg-[#f8f9fa] p-3.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#111317]">
-                          <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                          Simulation Twin: {activeTemplate.simDisplayName}
-                        </span>
-                        <span className="rounded-md border border-[#e2e5e9] bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                          HAL Isolated
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-                        {activeTemplate.readme}
-                      </p>
-                    </div>
-
-                    <div className="space-y-2">
-                      <p className="font-mono text-[10.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                        Included HAL Topology ({activeTemplate.components.length} components)
-                      </p>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        {activeTemplate.components.map((comp) => (
-                          <div
-                            key={comp.suggestedId}
-                            className="flex items-center gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2"
-                          >
-                            <HardwareVisual
-                              model={comp.model}
-                              category={comp.category}
-                              size="sm"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <p className="truncate font-mono text-[11px] font-semibold text-slate-900">
-                                {comp.suggestedId}
-                              </p>
-                              <p className="truncate font-mono text-[10px] text-blue-600">
-                                {comp.model}
-                              </p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Footer Apply Bar + Auto-Match Working Environment Option */}
-                  <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3.5">
-                    <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200/70 bg-emerald-50/50 px-3 py-2 text-[11px] text-emerald-950">
-                      <input
-                        type="checkbox"
-                        checked={applyMatchingEnv}
-                        onChange={(event) => setApplyMatchingEnv(event.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-emerald-400 text-emerald-600"
-                      />
-                      <span>
-                        Also apply matching Working Environment:{" "}
-                        <strong className="font-semibold">{activeTemplateEnvName}</strong>
-                      </span>
-                    </label>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10.5px] text-slate-500">
-                        Installs {activeTemplate.components.length} components · Undo supported
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={onClose}
-                          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onApplyRobotTemplate?.(activeTemplate, {
-                              applyRecommendedEnvironment: applyMatchingEnv,
-                            });
-                            onClose();
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700"
-                        >
-                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                          Apply Robot Design
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[#e2e5e9] overflow-y-auto lg:grid-cols-12 lg:divide-x lg:divide-y-0 lg:overflow-hidden">
+            {/* Left: Syntax-Highlighted robot.yaml Editor */}
+            <div className="flex min-h-0 flex-col bg-white lg:col-span-7">
+              {yamlUploadError && (
+                <div
+                  role="alert"
+                  className="flex shrink-0 items-center gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2 text-[11px] text-rose-700"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  {yamlUploadError}
                 </div>
+              )}
+
+              <div className="min-h-[300px] flex-1 overflow-hidden">
+                <YamlCodeEditor
+                  ariaLabel="Registry robot YAML editor"
+                  language="yaml"
+                  theme="light"
+                  value={yamlDraft}
+                  onChange={setYamlDraft}
+                  errorLines={yamlErrorLines}
+                  placeholder={"schema_version: '2'\nbackend: sim\n..."}
+                />
               </div>
-            )}
-          </>
-        )}
-      </div>
-    </div>
+
+              <div className="shrink-0 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-2 font-mono text-[10.5px]">
+                {yamlValidation === null ? (
+                  <span className="text-slate-400">Paste or upload robot.yaml to validate</span>
+                ) : yamlValidation.ok ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Valid · {yamlValidation.config.components.length} component
+                    {yamlValidation.config.components.length === 1 ? "" : "s"}
+                    {yamlValidation.config.robot.design_ref
+                      ? ` · ${yamlValidation.config.robot.design_ref}`
+                      : ""}
+                  </span>
+                ) : (
+                  <div role="alert" className="max-h-20 space-y-0.5 overflow-y-auto text-rose-700">
+                    {yamlValidation.diagnostics.slice(0, 4).map((diag, idx) => (
+                      <p key={`${diag.path}-${idx}`}>
+                        {diag.line !== null ? `L${diag.line} ` : ""}
+                        <strong>{diag.path}:</strong> {diag.message}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Live Light-Mode 3D Preview of Resolved robot.yaml */}
+            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto bg-[#f4f5f6] p-4 lg:col-span-5">
+              <div className={studioCardClass(false, "overflow-hidden")}>
+                <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                  <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+                    Live 3D Preview
+                  </span>
+                  <span className="font-mono text-[9.5px] text-slate-400">
+                    {yamlPreview?.ok ? `${yamlPreview.dofCount}-DOF` : "Waiting for valid chain"}
+                  </span>
+                </div>
+                {yamlPreview?.ok ? (
+                  <div className="h-72 w-full">
+                    <WebGLRobotStage
+                      ariaLabel={`${yamlPreview.designName} YAML live 3D preview`}
+                      theme="light"
+                      compact
+                      chain={yamlPreview.chain}
+                      maxReachM={yamlPreview.maxReachM}
+                      activeJoints={yamlPreview.baseJoints}
+                      companionLimbs={yamlPreview.companionLimbs}
+                      frameTree={yamlPreview.frameTree}
+                      gripperApertureM={0.04}
+                      cameraPreset="iso"
+                      showDome={false}
+                      showTrail={false}
+                      showObstacles={false}
+                      showWorldAxes={false}
+                      autoRotate
+                      autoRotateSpeed={0.9}
+                    />
+                  </div>
+                ) : (
+                  <div className="flex h-72 flex-col items-center justify-center gap-2 bg-[#f4f6f9] p-6 text-center">
+                    <Box className="h-5 w-5 text-slate-400" aria-hidden="true" />
+                    <p className="text-xs font-medium text-[#111317]">
+                      {yamlPreview?.error
+                        ? "Fix YAML errors to preview"
+                        : "No 3D robot geometry resolved yet"}
+                    </p>
+                    <p className="max-w-xs text-[11px] text-slate-500">
+                      {yamlPreview?.error ??
+                        "Reference a HIYELX design_ref, load a starter, or switch to URDF (Body & 3D) to author custom geometry."}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className={studioCardClass(false, "p-3 text-[11px] leading-relaxed text-slate-600")}>
+                <p className="font-semibold text-[#111317]">URDF vs robot.yaml</p>
+                <p className="mt-1">
+                  Use <strong className="text-[#111317]">URDF</strong> to describe physical 3D
+                  links, joints, and CAD meshes. Use{" "}
+                  <strong className="text-[#111317]">robot.yaml</strong> to bind actuators, sensors,
+                  and runtime settings to that body.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </StudioModalShell>
   );
 }

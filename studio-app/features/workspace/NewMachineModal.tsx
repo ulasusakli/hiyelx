@@ -5,19 +5,24 @@ import {
   Building2,
   Cpu,
   Laptop,
+  Lock,
   Server,
   Upload,
   Users,
-  X,
 } from "lucide-react";
 import type { StarterTemplate } from "@hiyelx/project-engine";
+import { studioButtonClass, studioCardClass, StudioModalShell } from "@hiyelx/ui";
 import {
   HIYELX_ROBOT_TEMPLATES,
-  slugifyName,
   type LocationNode,
   type MachineComputeTarget,
   type Workspace,
 } from "@hiyelx/workspace-engine";
+import {
+  RobotPlatformMotionPreview,
+  RobotPlatformThumb,
+} from "../configuration/RobotPlatformMotionPreview.tsx";
+import { findEnvironmentTemplate } from "../simulation/sceneTypes.ts";
 
 export interface CreateMachineInput {
   readonly workspaceId: string;
@@ -110,13 +115,17 @@ export function NewMachineModal({
     wsLocations.find((l) => l.id === defaultLocationId)?.id ??
     wsLocations[0]?.id ??
     "";
-  const derivedSlug = slugifyName(machineName || "cell-01-robot");
-  const derivedEndpoint = computeTarget === "local-runtime" ? "127.0.0.1" : `${derivedSlug}.local`;
+  const derivedEndpoint = "127.0.0.1";
   const inheritedEngineLabel =
     activeWs?.defaultPhysicsEngine === "mujoco"
       ? "HIYELX Forge · 500 Hz"
       : "HIYELX Pulse · 50 Hz";
   const flagshipPlatforms = HIYELX_ROBOT_TEMPLATES.filter((t) => t.designRef !== null);
+  const selectedTemplate =
+    flagshipPlatforms.find((t) => t.id === robotTemplateId) ?? null;
+  const selectedEnvName = selectedTemplate
+    ? (findEnvironmentTemplate(selectedTemplate.recommendedEnvTemplateId)?.name ?? null)
+    : null;
 
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -146,39 +155,20 @@ export function NewMachineModal({
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create New Machine"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-4 backdrop-blur-[2px]"
+    <StudioModalShell
+      open={open}
+      ariaLabel="Create New Machine"
+      title="New Machine"
+      subtitle="Select a robot platform, assign your local compute host, and connect."
+      icon={<Server className="h-4 w-4" aria-hidden="true" />}
+      closeLabel="Close new machine modal"
+      maxWidthClass="max-w-5xl"
+      heightClass="max-h-[92vh]"
+      onClose={onClose}
     >
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[#d6dae0] bg-white shadow-2xl">
-        {/* Top Hardware Header */}
-        <div className="flex items-center justify-between border-b border-[#e2e5e9] bg-[#fafafa] px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#111317] text-white">
-              <Server className="h-4.5 w-4.5" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-[#111317]">New Machine</h2>
-              <p className="font-mono text-[10.5px] text-slate-500">
-                SELECT ROBOT PLATFORM · ASSIGN COMPUTE HOST · READY TO CONNECT
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            aria-label="Close new machine modal"
-            onClick={onClose}
-            className="rounded-md p-1.5 text-slate-400 transition hover:bg-[#eef0f3] hover:text-[#111317]"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        {/* Single-Flow Form */}
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[#e2e5e9] overflow-y-auto lg:grid-cols-12 lg:divide-x lg:divide-y-0 lg:overflow-hidden">
+          <div className="space-y-4 px-6 py-5 lg:col-span-7 lg:overflow-y-auto">
             {/* Row 1: Machine Name + Team (+ Workspace if > 1) */}
             <div className={`grid grid-cols-1 gap-3 ${workspaces.length > 1 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
               <div className={workspaces.length > 1 ? "sm:col-span-1" : "sm:col-span-1"}>
@@ -289,27 +279,30 @@ export function NewMachineModal({
                       role="radio"
                       aria-checked={selected}
                       onClick={() => setRobotTemplateId(tpl.id)}
-                      className={`flex flex-col rounded-lg border px-3 py-2.5 text-left transition ${
+                      className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
                         selected
                           ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
                           : "border-[#e2e5e9] bg-white hover:border-slate-400"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#111317]">
-                          {tpl.name}
-                          <BadgeCheck
-                            className="h-3.5 w-3.5 shrink-0 text-emerald-600"
-                            aria-hidden="true"
-                          />
-                        </span>
-                        <span className="font-mono text-[9.5px] font-semibold text-slate-500">
-                          {tpl.dofCount}-DOF
-                        </span>
+                      <RobotPlatformThumb templateId={tpl.id} className="h-10 w-10" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate text-xs font-semibold text-[#111317]">
+                            <span className="truncate">{tpl.name}</span>
+                            <BadgeCheck
+                              className="h-3.5 w-3.5 shrink-0 text-emerald-600"
+                              aria-hidden="true"
+                            />
+                          </span>
+                          <span className="shrink-0 font-mono text-[9.5px] font-semibold text-slate-500">
+                            {tpl.dofCount}-DOF
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate font-mono text-[9.5px] text-slate-500">
+                          {shortPlatformSpec(tpl.id)}
+                        </p>
                       </div>
-                      <p className="mt-0.5 font-mono text-[10px] text-slate-500">
-                        {shortPlatformSpec(tpl.id)}
-                      </p>
                     </button>
                   );
                 })}
@@ -319,21 +312,24 @@ export function NewMachineModal({
                   role="radio"
                   aria-checked={robotTemplateId === null}
                   onClick={() => setRobotTemplateId(null)}
-                  className={`flex flex-col rounded-lg border border-dashed px-3 py-2.5 text-left transition ${
+                  className={`flex items-center gap-2.5 rounded-xl border border-dashed px-3 py-2 text-left transition ${
                     robotTemplateId === null
                       ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
                       : "border-[#d6dae0] bg-white hover:border-slate-400"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#111317]">
-                      Blank Machine (Custom)
-                    </span>
-                    <span className="font-mono text-[9.5px] text-slate-400">0-DOF</span>
+                  <RobotPlatformThumb templateId={null} className="h-10 w-10" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate text-xs font-semibold text-[#111317]">
+                        Blank Machine (Custom)
+                      </span>
+                      <span className="shrink-0 font-mono text-[9.5px] text-slate-400">0-DOF</span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[9.5px] text-slate-500">
+                      Start empty for robot.yaml or URDF
+                    </p>
                   </div>
-                  <p className="mt-0.5 font-mono text-[10px] text-slate-500">
-                    Start empty for custom URDF or manual HAL setup
-                  </p>
                 </button>
               </div>
             </div>
@@ -355,7 +351,8 @@ export function NewMachineModal({
                 className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
               >
                 {COMPUTE_TARGETS.map((target) => {
-                  const selected = computeTarget === target.id;
+                  const locked = target.id === "edge-hardware";
+                  const selected = !locked && computeTarget === target.id;
                   const Icon = target.icon;
                   return (
                     <button
@@ -363,28 +360,48 @@ export function NewMachineModal({
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      onClick={() => setComputeTarget(target.id)}
+                      aria-disabled={locked}
+                      disabled={locked}
+                      title={
+                        locked
+                          ? "Edge Hardware is locked during Pre-Seed. Run locally on 127.0.0.1."
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (!locked) setComputeTarget(target.id);
+                      }}
                       className={`rounded-lg border p-3 text-left transition ${
-                        selected
-                          ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
-                          : "border-[#e2e5e9] bg-white hover:border-slate-400"
+                        locked
+                          ? "cursor-not-allowed border-dashed border-[#d6dae0] bg-[#f8f9fa] opacity-65"
+                          : selected
+                            ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
+                            : "border-[#e2e5e9] bg-white hover:border-slate-400"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111317]">
                           <Icon className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
                           {target.label}
+                          {locked && (
+                            <Lock className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                          )}
                         </span>
                         <span
                           className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ${
-                            selected ? "bg-[#111317] text-white" : "bg-[#f4f5f6] text-slate-500"
+                            locked
+                              ? "bg-slate-200/80 text-slate-500"
+                              : selected
+                                ? "bg-[#111317] text-white"
+                                : "bg-[#f4f5f6] text-slate-500"
                           }`}
                         >
-                          {target.endpointHint}
+                          {locked ? "LOCKED · PRE-SEED" : target.endpointHint}
                         </span>
                       </div>
                       <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                        {target.detail}
+                        {locked
+                          ? "Available post Pre-Seed. During Pre-Seed all machines run locally on 127.0.0.1."
+                          : target.detail}
                       </p>
                     </button>
                   );
@@ -393,8 +410,54 @@ export function NewMachineModal({
             </div>
           </div>
 
+          {/* Right Column: Light-Mode 3D Studio Preview */}
+          <div className="flex flex-col justify-between gap-3 bg-[#f4f5f6] p-5 lg:col-span-5 lg:overflow-y-auto">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                  3D Studio Preview
+                </span>
+                <span className="rounded-md border border-[#d6dae0] bg-white px-2 py-0.5 font-mono text-[9.5px] font-medium text-slate-600">
+                  Real-Time PBR
+                </span>
+              </div>
+              <RobotPlatformMotionPreview
+                template={selectedTemplate}
+                recommendedEnvName={selectedEnvName}
+                showSpecs
+              />
+              {selectedTemplate ? (
+                <div className={studioCardClass(false, "p-3")}>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    {selectedTemplate.summary}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-[9.5px] text-slate-600">
+                    <span className="rounded-md border border-[#eceef1] bg-[#fafafa] px-1.5 py-0.5">
+                      {selectedTemplate.components.length} bundled HAL nodes
+                    </span>
+                    {selectedTemplate.designRef && (
+                      <span className="truncate rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-blue-700">
+                        {selectedTemplate.designRef}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[#cfd5dd] bg-white p-3 text-[11px] leading-relaxed text-slate-600">
+                  Starts with an empty <span className="font-mono text-[#111317]">robot.yaml</span>.
+                  Add a HIYELX design or paste/upload a custom URDF anytime via{" "}
+                  <strong className="text-[#111317]">Configure → Add Registry</strong>.
+                </div>
+              )}
+            </div>
+            <p className="font-mono text-[9.5px] text-slate-400">
+              Local-first runtime · Zero cloud dependency · Switch platform anytime
+            </p>
+          </div>
+          </div>
+
           {/* Footer: Secondary YAML Import + Primary Create Machine */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e5e9] bg-[#fafafa] px-6 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e5e9] bg-[#fafafa] px-5 py-3">
             <div>
               {onImportYaml && (
                 <>
@@ -408,7 +471,7 @@ export function NewMachineModal({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-[#111317] hover:text-[#111317]"
+                    className={studioButtonClass("secondary", "sm")}
                   >
                     <Upload className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
                     Import robot.yaml
@@ -421,21 +484,20 @@ export function NewMachineModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-[#d6dae0] bg-white px-3.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-[#f4f5f6]"
+                className={studioButtonClass("secondary", "sm")}
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={!machineName.trim() || !effectiveLocationId}
-                className="rounded-lg bg-[#111317] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:bg-slate-300"
+                className={studioButtonClass("primary", "sm", "font-semibold")}
               >
                 Create Machine
               </button>
             </div>
           </div>
         </form>
-      </div>
-    </div>
+    </StudioModalShell>
   );
 }

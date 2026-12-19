@@ -1,57 +1,57 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowRight,
   Check,
   Copy,
   Cpu,
   Download,
   Link2,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Moon,
   PanelRightClose,
   PanelRightOpen,
   Pause,
   Play,
   Settings2,
+  ShieldAlert,
+  Sun,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
 import type {
   LibraryDesignDetail,
   LiveMachineState,
   StudioApiClient,
 } from "@hiyelx/api-client";
-import type { RobotConfig } from "@hiyelx/config-engine";
+import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
+import { studioButtonClass } from "@hiyelx/ui";
+import { resolveFlagshipRobotLabel } from "../configuration/WorkingEnvironmentPanel.tsx";
+import {
+  resolveEffectiveHostState,
+  type HostConnectionHealth,
+} from "../shell/hostHealth.ts";
 import {
   DEFAULT_CONTROL_TUNING,
   analyzePose,
   applyTargetFrameToChain,
   buildAmrNavigationSteps,
-  buildIntermediateViaStep,
   buildKinematicChainFromRobotConfig,
   buildPolicyEpisodeExport,
   computeCrossBranchClearance,
   computeObstacleClearanceMm,
-  computeToolRelativeTarget,
   extractKinematicGroupsFromRobotConfig,
   generateMotionPythonCode,
   generateSmartRoutine,
   getChainMaxReachM,
-  getCortexSamplePrompts,
   getDefaultJointPositions,
   getDefaultTargetFrameId,
   getNamedPosePresets,
-  getRecommendedRoutinesForArchetype,
   listControllableTargetFrames,
   planTaskSequence,
-  planWithHiyelxCortex,
   resolveChainArchetype,
   resolveMachineFrameTree,
   solveFk,
-  solveGimbalAimAngles,
   solveIk,
   tryGetPresetKinematicChain,
   type ControllableTargetFrame,
-  type CortexMissingEntitySuggestion,
-  type CortexPlanResult,
   type JointPositions,
   type KinematicChainSpec,
   type KinematicGroupChain,
@@ -63,7 +63,6 @@ import {
   type PlanningSpace,
   type Pose2D,
 } from "@hiyelx/kinematics-engine";
-import { StatusBadge } from "@hiyelx/ui";
 import { resolveRobotDesignForConfig } from "../configuration/designCatalogStore.ts";
 import {
   WebGLRobotStage,
@@ -82,21 +81,16 @@ import {
   getSceneZones,
   syncPrimaryDropZone,
   toWorkspaceObstacles,
-  type DynamicWorkpiece,
   type SharedMotionHandoff,
   type SharedSimulationScene,
-  type SimObstacleSpec,
-  type SimZoneSpec,
 } from "../simulation/sceneTypes.ts";
+import type { PythonMotionAudit } from "./MotionContextInspector.tsx";
+import type { MotionSelection } from "./MotionProgramSidebar.tsx";
 import {
-  MotionContextInspector,
-  type MotionInspectorTab,
-  type PythonMotionAudit,
-} from "./MotionContextInspector.tsx";
-import {
-  MotionProgramSidebar,
-  type MotionSelection,
-} from "./MotionProgramSidebar.tsx";
+  OperateRightDrawer,
+  type OperateDrawerTab,
+  type OperateLiveCommandEvent,
+} from "./OperateRightDrawer.tsx";
 
 function createInitialStep(chain: KinematicChainSpec, joints: JointPositions): MotionTaskStep {
   const archetype = resolveChainArchetype(chain);
@@ -123,12 +117,16 @@ export interface KinematicsLabViewProps {
   readonly customDesigns?: readonly LibraryDesignDetail[];
   readonly apiClient?: StudioApiClient | null;
   readonly liveExternalState?: LiveMachineState | null;
+  readonly connectedOrigin?: string | null;
+  readonly hostHealth?: HostConnectionHealth | null;
+  readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly configRevision?: number;
   readonly sharedScene?: SharedSimulationScene;
   readonly onChangeSharedScene?: (next: SharedSimulationScene) => void;
   readonly onOpenBuilderEnvironment?: () => void;
   readonly onOpenBuilderDesigns?: () => void;
   readonly onOpenBuilderComponents?: () => void;
+  readonly onOpenConnect?: () => void;
   readonly onEditComponentFrame?: (componentId: string) => void;
   readonly onSendToSimulation?: (handoff: SharedMotionHandoff) => void;
 }
@@ -238,12 +236,15 @@ function KinematicsLabWorkspace({
   robotYaml = "",
   apiClient = null,
   liveExternalState = null,
+  connectedOrigin = null,
+  hostHealth = null,
+  workspacePhysicsEngine = "kinematic",
   configRevision = 0,
   sharedScene: externalScene,
   onChangeSharedScene,
   onOpenBuilderEnvironment,
+  onOpenConnect,
   onEditComponentFrame,
-  onSendToSimulation,
   robotGroups,
   resolvedBaseChain,
 }: KinematicsLabViewProps & {
@@ -345,19 +346,24 @@ function KinematicsLabWorkspace({
     }
   };
 
-  // 3-Pane CAD Layout State
-  const [programSidebarOpen, setProgramSidebarOpen] = useState<boolean>(true);
+  // Clean 2-Pane Operate Layout State (Full-Bleed Light 3D Stage + 3-Tab Right Drawer)
+  const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
+  const isOnline = hostState === "online";
+  const activeRobotLabel = resolveFlagshipRobotLabel(robotConfig?.robot.design_ref);
+  const [stageTheme, setStageTheme] = useState<"light" | "dark">("light");
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
-  const [inspectorTab, setInspectorTab] = useState<MotionInspectorTab>("step");
+  const [inspectorTab, setInspectorTab] = useState<OperateDrawerTab>("live");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [copiedSdk, setCopiedSdk] = useState<boolean>(false);
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>("iso");
   const [showFrames, setShowFrames] = useState<boolean>(true);
-  const [showDome, setShowDome] = useState<boolean>(true);
-  const [showGhost, setShowGhost] = useState<boolean>(true);
-  const [trajectoryColorMode, setTrajectoryColorMode] = useState<TrajectoryColorMode>("risk");
+  const [showDome, setShowDome] = useState<boolean>(false);
+  const [showGhost, setShowGhost] = useState<boolean>(false);
+  const [trajectoryColorMode] = useState<TrajectoryColorMode>("risk");
   const [orientationLocked, setOrientationLocked] = useState<boolean>(false);
   const [pythonAudit, setPythonAudit] = useState<PythonMotionAudit | null>(null);
+  const [localSafeStopped, setLocalSafeStopped] = useState<boolean>(false);
+  const [liveEvents, setLiveEvents] = useState<readonly OperateLiveCommandEvent[]>([]);
 
   const namedPoses = useMemo(() => getNamedPosePresets(chain), [chain]);
 
@@ -400,7 +406,7 @@ function KinematicsLabWorkspace({
   ]);
   const [selection, setSelection] = useState<MotionSelection>({ kind: "step", id: "step-1" });
   const [activeRoutineId, setActiveRoutineId] = useState<string | null>(null);
-  const [activeObjectId, setActiveObjectId] = useState<string>(
+  const [activeObjectId] = useState<string>(
     () => scene.workpieces[0]?.id ?? "blue-cube",
   );
 
@@ -414,12 +420,6 @@ function KinematicsLabWorkspace({
   const [planned, setPlanned] = useState<PlannedTrajectory | null>(null);
   const [report, setReport] = useState<MotionAnalysisReport | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
-
-  // HIYELX Cortex VLA State (also feeds LeRobot v2.1 taskInstruction!)
-  const [cortexPrompt, setCortexPrompt] = useState<string>(
-    () => getCortexSamplePrompts(archetype)[0]?.prompt ?? "",
-  );
-  const [cortexResult, setCortexResult] = useState<CortexPlanResult | null>(null);
 
   // 50 Hz Trajectory Preview Scrubber
   const [scrubIndex, setScrubIndex] = useState<number>(0);
@@ -453,9 +453,7 @@ function KinematicsLabWorkspace({
       setActiveGroupId(null);
       resetChainPoseState(nextChain);
     }
-    const nextArch = resolveChainArchetype(nextChain);
-    setCortexPrompt(getCortexSamplePrompts(nextArch)[0]?.prompt ?? "");
-    setCortexResult(null);
+    setLocalSafeStopped(false);
     lastAppliedExternalCmdRevRef.current = 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeYamlFingerprint, configRevision]);
@@ -484,11 +482,31 @@ function KinematicsLabWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controllableFramesKey]);
 
-  // Live Python SDK Loopback Sync: runs AFTER chain reset so entering Motion preserves live SDK pose.
+  // Live Python SDK Loopback Sync: runs AFTER chain reset so entering Operate preserves live SDK pose.
   useEffect(() => {
     if (!liveExternalState) return;
     if (liveExternalState.command_revision <= lastAppliedExternalCmdRevRef.current) return;
     lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
+    setLocalSafeStopped(liveExternalState.safe_stopped);
+
+    if (liveExternalState.command_revision > 0 && liveExternalState.last_command) {
+      const time = new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      setLiveEvents((prev) => [
+        {
+          id: `${liveExternalState.command_revision}-${Date.now()}`,
+          revision: liveExternalState.revision,
+          command: liveExternalState.last_command ?? "command",
+          source: liveExternalState.last_source,
+          time,
+          safeStopped: liveExternalState.safe_stopped,
+        },
+        ...prev.slice(0, 11),
+      ]);
+    }
 
     const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
     if (diff.changed) {
@@ -638,10 +656,7 @@ function KinematicsLabWorkspace({
   const selectedStepId =
     selection.kind === "step" ? selection.id : (steps[0]?.id ?? "step-1");
   const selectedStep = steps.find((s) => s.id === selectedStepId) ?? steps[0] ?? null;
-  const selectedObstacle =
-    selection.kind === "obstacle"
-      ? (scene.obstacles.find((o) => o.id === selection.id) ?? null)
-      : null;
+  const effectiveSafeStopped = Boolean(localSafeStopped || liveExternalState?.safe_stopped);
 
   function resetChainPoseState(
     nextChain: KinematicChainSpec,
@@ -742,11 +757,6 @@ function KinematicsLabWorkspace({
     solvePoseTarget(nextTarget, targetRpy, orientationLocked);
   }
 
-  function handleSolveTargetRpy(nextRpy: { roll: number; pitch: number; yaw: number }) {
-    setOrientationLocked(true);
-    solvePoseTarget(targetPos, nextRpy, true);
-  }
-
   function handleNudgeGizmo(axis: "x" | "y" | "z", delta: number) {
     handleSolveGizmo({
       ...targetPos,
@@ -754,50 +764,39 @@ function KinematicsLabWorkspace({
     });
   }
 
-  function handleNudgeToolFrame(axis: "x" | "y" | "z", deltaM: number) {
-    const deltaVec: readonly [number, number, number] =
-      axis === "x" ? [deltaM, 0, 0] : axis === "y" ? [0, deltaM, 0] : [0, 0, deltaM];
-    const shifted = computeToolRelativeTarget(planningChain, activeJoints, deltaVec);
-    solvePoseTarget(
-      {
-        x: Number(shifted.x.toFixed(3)),
-        y: Number(shifted.y.toFixed(3)),
-        z: Number(shifted.z.toFixed(3)),
-      },
-      {
-        roll: Number(shifted.roll.toFixed(4)),
-        pitch: Number(shifted.pitch.toFixed(4)),
-        yaw: Number(shifted.yaw.toFixed(4)),
-      },
-      orientationLocked,
-    );
+  function handleSendHome() {
+    setLocalSafeStopped(false);
+    resetChainPoseState(chain);
+    if (isOnline && apiClient) {
+      const armComp = robotConfig?.components.find(
+        (c) => c.model === "sim.arm" || c.model.startsWith("arm.") || c.model === "sim.servo",
+      );
+      void apiClient
+        .sendMachineCommand({
+          action: "zero",
+          ...(armComp ? { component: armComp.id } : {}),
+        })
+        .catch(() => {});
+    }
   }
 
-  function handleInsertToolApproachStep(offsetMm: number) {
-    const refStep = selectedStep ?? steps[0];
-    if (!refStep) return;
-    const approachPose = computeToolRelativeTarget(planningChain, refStep.joints, [0, 0, -(offsetMm / 1000)]);
-    const ik = solveIk(planningChain, approachPose, refStep.joints, { avoidCollision: true });
-    const approachJoints = ik.converged ? ik.joints : refStep.joints;
-    const newStep: MotionTaskStep = {
-      id: `step-approach-${Date.now().toString(36)}`,
-      name: `${refStep.name} Approach (+${offsetMm}mm)`,
-      joints: { ...approachJoints },
-      action: "approach",
-      gripperApertureM: refStep.gripperApertureM,
-      dwellS: 0,
-      blendRadiusM: 0.015,
-      speedScale: 0.65,
-      space: "cartesian",
-      targetObjectId: refStep.targetObjectId ?? null,
-    };
-    const idx = steps.findIndex((s) => s.id === refStep.id);
-    const insertAt = idx >= 0 ? idx : steps.length;
-    setSteps((prev) => [...prev.slice(0, insertAt), newStep, ...prev.slice(insertAt)]);
-    setSelection({ kind: "step", id: newStep.id });
-    setJoints({ ...approachJoints });
-    setPlanned(null);
-    setReport(null);
+  function handleSafeStop() {
+    setPlaying(false);
+    setLocalSafeStopped(true);
+    if (isOnline && apiClient) {
+      void apiClient
+        .sendMachineCommand({ action: "safe_stop", reason: "Operate E-Stop" })
+        .catch(() => {});
+    }
+  }
+
+  function handleClearSafeStop() {
+    setLocalSafeStopped(false);
+    if (isOnline && apiClient) {
+      void apiClient
+        .sendMachineCommand({ action: "clear_safe_stop" })
+        .catch(() => {});
+    }
   }
 
   function handleApplyNamedPose(preset: NamedPosePreset) {
@@ -864,40 +863,8 @@ function KinematicsLabWorkspace({
     };
     setSteps((prev) => [...prev, newStep]);
     setSelection({ kind: "step", id: newStep.id });
-    setInspectorTab("step");
+    setInspectorTab("control");
     setPlanError(null);
-  }
-
-  function handleUpdateStep(stepId: string, patch: Partial<MotionTaskStep>) {
-    setSteps((prev) => prev.map((s) => (s.id === stepId ? { ...s, ...patch } : s)));
-    setPlanned(null);
-    setReport(null);
-  }
-
-  function handleInsertViaAfter(index: number) {
-    const current = steps[index];
-    const next = steps[index + 1];
-    if (!current || !next) return;
-    const via = buildIntermediateViaStep(chain, current, next, 0.06);
-    setSteps((prev) => [...prev.slice(0, index + 1), via, ...prev.slice(index + 1)]);
-    setSelection({ kind: "step", id: via.id });
-    setInspectorTab("step");
-    setPlanned(null);
-    setReport(null);
-  }
-
-  function handleMoveStepOrder(index: number, direction: -1 | 1) {
-    const target = index + direction;
-    if (target < 0 || target >= steps.length) return;
-    setSteps((prev) => {
-      const copy = [...prev];
-      const item = copy[index]!;
-      copy[index] = copy[target]!;
-      copy[target] = item;
-      return copy;
-    });
-    setPlanned(null);
-    setReport(null);
   }
 
   function handleDeleteStep(stepId: string) {
@@ -927,7 +894,7 @@ function KinematicsLabWorkspace({
     setPlanned(null);
     setReport(null);
     setSelection({ kind: "step", id: step.id });
-    setInspectorTab("step");
+    setInspectorTab("control");
     setJoints({ ...step.joints });
     if (step.basePose2D) setBasePose2D(step.basePose2D);
     setGripperApertureM(step.gripperApertureM);
@@ -942,33 +909,6 @@ function KinematicsLabWorkspace({
       pitch: Number(fk.pitch.toFixed(4)),
       yaw: Number(fk.yaw.toFixed(4)),
     });
-  }
-
-  function handleSelectObstacle(obstacleId: string) {
-    setSelection({ kind: "obstacle", id: obstacleId });
-    setInspectorTab("step");
-    setInspectorOpen(true);
-  }
-
-  function handleUpdateObstacle(obstacleId: string, patch: Partial<SimObstacleSpec>) {
-    updateScene((prev) => ({
-      ...prev,
-      obstacles: prev.obstacles.map((o) => (o.id === obstacleId ? { ...o, ...patch } : o)),
-    }));
-    setPlanned(null);
-    setReport(null);
-  }
-
-  function handleRemoveObstacle(obstacleId: string) {
-    updateScene((prev) => ({
-      ...prev,
-      obstacles: prev.obstacles.filter((o) => o.id !== obstacleId),
-    }));
-    if (selection.kind === "obstacle" && selection.id === obstacleId && steps[0]) {
-      setSelection({ kind: "step", id: steps[0].id });
-    }
-    setPlanned(null);
-    setReport(null);
   }
 
   function runPlanForSteps(
@@ -1117,157 +1057,12 @@ function KinematicsLabWorkspace({
     runPlanForSteps(generated, { autoPlay: true });
   }
 
-  function handleAimGimbalAtPoint(label: string, xyz: readonly [number, number, number]) {
-    const aimQ = solveGimbalAimAngles(chain, xyz);
-    setPlaying(false);
-    setPlanned(null);
-    setJoints({ ...aimQ });
-    const nextStep: MotionTaskStep = {
-      id: `gimbal-aim-${Date.now().toString(36)}`,
-      name: `Track ${label}`,
-      joints: aimQ,
-      action: "dwell",
-      gripperApertureM: 0,
-      dwellS: 0.45,
-      blendRadiusM: 0,
-      speedScale: 0.78,
-      space: "joint",
-      targetObjectId: null,
-    };
-    setSteps((prev) => [...prev, nextStep]);
-    setSelection({ kind: "step", id: nextStep.id });
-  }
-
-  function compileCortexWithScene(promptText: string, targetScene: SharedSimulationScene) {
-    const res = planWithHiyelxCortex({
-      prompt: promptText,
-      chain,
-      robotGroups,
-      activeGroupId,
-      workpieces: buildRoutineWorkpieces(targetScene),
-      zones: getSceneZones(targetScene),
-      obstacles: toWorkspaceObstacles(targetScene),
-      dropZone: targetScene.dropZone,
-    });
-    setCortexResult(res);
-    if (res.steps.length >= 2) {
-      setSteps(res.steps);
-      setSelection({ kind: "step", id: res.steps[1]?.id ?? res.steps[0]!.id });
-      runPlanForSteps(res.steps, { autoPlay: true });
-    }
-  }
-
-  function handleCompileCortex(promptOverride?: string) {
-    const text = (promptOverride ?? cortexPrompt).trim();
-    compileCortexWithScene(text, scene);
-  }
-
-  function handleAddMissingCortexEntity(entity: CortexMissingEntitySuggestion) {
-    let nextScene: SharedSimulationScene = scene;
-    if (entity.kind === "workpiece") {
-      const idx = scene.workpieces.length + 1;
-      const newWp: DynamicWorkpiece = {
-        id: `${entity.colorName}-${entity.shape}-${Date.now().toString(36).slice(-3)}`,
-        name: entity.label,
-        shape:
-          entity.shape === "cylinder" || entity.shape === "sphere" || entity.shape === "box"
-            ? entity.shape
-            : "cube",
-        position: [0.24, Number((-0.12 + (idx % 3) * 0.12).toFixed(2)), 0.025],
-        velocity: [0, 0, 0],
-        acceleration: [0, 0, 0],
-        sizeM: 0.044,
-        massKg: 0.2,
-        color: entity.colorHex,
-        colorName: entity.colorName,
-        conveyorId: null,
-        beltOffsetM: 0,
-      };
-      nextScene = syncPrimaryDropZone({
-        ...scene,
-        workpieces: [...scene.workpieces, newWp],
-      });
-    } else {
-      const zones = getSceneZones(scene);
-      const idx = zones.length + 1;
-      const newZone: SimZoneSpec = {
-        id: `zone-${entity.colorName}-${Date.now().toString(36).slice(-3)}`,
-        name: entity.label,
-        kind: entity.zoneKind ?? "place",
-        shape: entity.shape === "circle" ? "circle" : "rect",
-        position:
-          archetype === "amr_diff"
-            ? [0.65, Number((-0.4 + (idx % 3) * 0.4).toFixed(2)), 0.01]
-            : [-0.22, Number((-0.14 + (idx % 3) * 0.14).toFixed(2)), 0.02],
-        sizeXyz: archetype === "amr_diff" ? [0.32, 0.32, 0.012] : [0.16, 0.16, 0.016],
-        yawDeg: 0,
-        color: entity.colorHex,
-        colorName: entity.colorName,
-      };
-      nextScene = syncPrimaryDropZone({
-        ...scene,
-        zones: [...zones, newZone],
-      });
-    }
-    if (onChangeSharedScene) {
-      onChangeSharedScene(nextScene);
-    } else {
-      setFallbackScene(nextScene);
-    }
-    // Re-compile Cortex immediately against the updated scene!
-    compileCortexWithScene(cortexPrompt, nextScene);
-  }
-
-  function handleSendToSimulation() {
-    if (!onSendToSimulation) return;
-    let traj = planned;
-    let rep = report;
-    let finalSteps = steps;
-    if (!traj || !rep) {
-      if (steps.length < 2) {
-        const primary = getRecommendedRoutinesForArchetype(archetype)[0]!;
-        const generated = generateSmartRoutine(primary.id, {
-          chain,
-          robotGroups,
-          activeGroupId,
-          workpieces: buildRoutineWorkpieces(scene),
-          zones: sceneZones,
-          obstacles: plannerObstacles,
-          dropZone: scene.dropZone,
-          preferredObjectId: activeObjectId,
-        });
-        finalSteps = generated.steps;
-        setSteps(finalSteps);
-        const res = runPlanForSteps(finalSteps);
-        traj = res?.trajectory ?? null;
-        rep = res?.report ?? null;
-      } else {
-        const res = runPlanForSteps(steps);
-        traj = res?.trajectory ?? null;
-        rep = res?.report ?? null;
-      }
-    }
-    if (!traj || !rep) return;
-    onSendToSimulation({
-      chainId: chain.id,
-      ...(traj.plannerMeta
-        ? { planId: traj.plannerMeta.planId, signature: traj.plannerMeta.signature }
-        : {}),
-      taskInstruction: cortexPrompt.trim() || `${chain.label} motion program`,
-      trajectory: traj,
-      report: rep,
-      steps: finalSteps,
-      controlTuning: DEFAULT_CONTROL_TUNING,
-      updatedAt: new Date().toISOString(),
-    });
-  }
-
   function handleExportEpisodeJson() {
     if (!planned || !report) return;
     if (typeof window === "undefined" || typeof URL.createObjectURL !== "function") return;
     const payload = buildPolicyEpisodeExport(chain, planned, report, {
       robotId: robotConfig?.robot.id ?? chain.id,
-      taskInstruction: cortexPrompt.trim() || `${chain.label} motion task`,
+      taskInstruction: `${chain.label} motion task`,
       controller: DEFAULT_CONTROL_TUNING.architecture,
     });
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
@@ -1308,63 +1103,22 @@ function KinematicsLabWorkspace({
   return (
     <section
       aria-label="Kinematics and Motion Laboratory"
-      className="flex min-h-0 flex-1 overflow-hidden bg-[#eef3f9] text-xs text-slate-900"
+      className="flex min-h-0 flex-1 overflow-hidden bg-[#f4f5f6] text-xs text-[#111317]"
     >
-      {/* LEFT PANE: MOTION PROGRAM TREE & ENVIRONMENT-ADAPTIVE ROUTINES */}
-      {programSidebarOpen && (
-        <MotionProgramSidebar
-          archetype={archetype}
-          steps={steps}
-          selection={selection}
-          scene={scene}
-          activeObjectId={activeObjectId}
-          activeRoutineId={activeRoutineId}
-          namedPoses={namedPoses}
-          onApplyNamedPose={handleApplyNamedPose}
-          onSelectStep={handleSelectStep}
-          onSelectObstacle={handleSelectObstacle}
-          onRecordStep={handleRecordWaypoint}
-          onInsertViaAfter={handleInsertViaAfter}
-          onMoveStepOrder={handleMoveStepOrder}
-          onDeleteStep={handleDeleteStep}
-          onResetProgram={handleResetProgram}
-          onRunSmartRoutine={handleRunSmartRoutine}
-          onChangeActiveObjectId={setActiveObjectId}
-          onOpenSceneTab={() => {
-            setInspectorOpen(true);
-            setInspectorTab("scene");
-          }}
-          {...(onOpenBuilderEnvironment ? { onOpenBuilderEnvironment } : {})}
-        />
-      )}
-
-      {/* CENTER PANE: 3D VIEWPORT + ACTIVE MACHINE BADGE + BOTTOM PLAYBACK & SETTINGS BAR */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-[#0b0f17]">
-        {/* Top Viewport Bar — Unified Frosted Chrome */}
+      {/* FULL-BLEED 3D OPERATE STAGE (LIGHT DEFAULT + 1-CLICK DARK TOGGLE) */}
+      <div
+        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${
+          stageTheme === "light" ? "bg-[#f4f6f9]" : "bg-[#0b0f17]"
+        }`}
+      >
+        {/* Single Minimal Top Floating Bar */}
         <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/92 px-2 py-1 shadow-xs backdrop-blur-xl">
-            <button
-              type="button"
-              aria-label={programSidebarOpen ? "Collapse program sidebar" : "Expand program sidebar"}
-              onClick={() => setProgramSidebarOpen((v) => !v)}
-              className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-            >
-              {programSidebarOpen ? (
-                <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
-
-            {/* Read-Only Active Machine Pill (configured in Builder) */}
-            <div
-              aria-label="Active robot machine"
-              className="flex items-center gap-1.5 rounded-lg bg-slate-50/90 px-2 py-1"
-            >
-              <span className="max-w-[175px] truncate text-[11px] font-semibold text-slate-900">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#d6dae0] bg-white/95 px-2.5 py-1.5 shadow-xs backdrop-blur-md">
+            <div aria-label="Active robot machine" className="flex items-center gap-1.5">
+              <span className="max-w-[180px] truncate text-xs font-semibold text-[#111317]">
                 {activeMachineLabel}
               </span>
-              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-600 ring-1 ring-slate-200/80">
+              <span className="rounded-md border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-slate-600">
                 {archetype === "amr_diff"
                   ? "AMR 2D"
                   : archetype === "mobile_manipulator"
@@ -1377,11 +1131,39 @@ function KinematicsLabWorkspace({
               </span>
             </div>
 
+            <div className="h-3.5 w-px bg-[#e2e5e9]" />
+
+            <button
+              type="button"
+              aria-label="Operate host connection status"
+              onClick={() => {
+                if (!isOnline && onOpenConnect) onOpenConnect();
+                else {
+                  setInspectorOpen(true);
+                  setInspectorTab("live");
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-semibold transition-colors duration-150 ${
+                isOnline
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                  : "border-[#e2e5e9] bg-[#fafafa] text-slate-500 hover:border-[#111317] hover:text-[#111317]"
+              }`}
+            >
+              {isOnline ? (
+                <Wifi className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <WifiOff className="h-3 w-3 text-slate-400" aria-hidden="true" />
+              )}
+              {isOnline
+                ? `LIVE${hostHealth?.latencyMs != null ? ` · ${hostHealth.latencyMs} ms` : ""}`
+                : "OFFLINE"}
+            </button>
+
             {isMultiLimb && (
               <div
                 role="group"
                 aria-label="Kinematic group selector"
-                className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+                className="flex items-center gap-0.5 rounded-lg border border-[#e2e5e9] bg-[#f4f5f6] p-0.5"
               >
                 {robotGroups.map((grp) => {
                   const selected = activeLimbGroup?.groupId === grp.groupId;
@@ -1391,10 +1173,10 @@ function KinematicsLabWorkspace({
                       type="button"
                       aria-pressed={selected}
                       onClick={() => handleSelectLimbGroup(grp)}
-                      className={`rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                      className={`rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors duration-150 ${
                         selected
-                          ? "bg-white text-slate-900 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
+                          ? "bg-white font-semibold text-[#111317] shadow-2xs"
+                          : "text-slate-600 hover:text-[#111317]"
                       }`}
                     >
                       {grp.label}
@@ -1408,20 +1190,20 @@ function KinematicsLabWorkspace({
               <span
                 role={crossBranchClearance.colliding ? "alert" : "status"}
                 aria-label="Cross-arm clearance"
-                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                className={`rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-semibold ${
                   crossBranchClearance.colliding
                     ? "border-rose-200 bg-rose-50 text-rose-700"
-                    : "border-emerald-200/80 bg-emerald-50/80 text-emerald-700"
+                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
                 }`}
               >
                 {crossBranchClearance.colliding
-                  ? `Cross-Arm Collision (${crossBranchClearance.minClearanceMm.toFixed(0)} mm)`
+                  ? `Collision (${crossBranchClearance.minClearanceMm.toFixed(0)} mm)`
                   : `Arms Clear · ${crossBranchClearance.minClearanceMm.toFixed(0)} mm`}
               </span>
             )}
 
             {archetype !== "amr_diff" && controllableFrames.length > 0 && (
-              <label className="inline-flex items-center gap-1 rounded-lg border border-indigo-200/80 bg-indigo-50/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800">
+              <label className="inline-flex items-center gap-1 rounded-md border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[10px] text-slate-600">
                 <span>Frame:</span>
                 <select
                   aria-label="Target motion frame"
@@ -1444,7 +1226,7 @@ function KinematicsLabWorkspace({
                     setPlanned(null);
                     setReport(null);
                   }}
-                  className="bg-transparent font-mono text-[10px] font-semibold text-indigo-900 outline-none"
+                  className="bg-transparent font-semibold text-[#111317] outline-none"
                 >
                   {controllableFrames.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -1454,42 +1236,16 @@ function KinematicsLabWorkspace({
                 </select>
               </label>
             )}
-
-            <StatusBadge
-              tone={
-                report
-                  ? report.passed
-                    ? "success"
-                    : "error"
-                  : lastIkMeta.reachable &&
-                      !liveDiag.clearance.colliding &&
-                      !crossBranchClearance?.colliding
-                    ? "success"
-                    : "error"
-              }
-            >
-              {report
-                ? report.passed
-                  ? `PRE-FLIGHT ${report.status.toUpperCase()}`
-                  : "PRE-FLIGHT FAIL"
-                : crossBranchClearance?.colliding
-                  ? "Arm Collision"
-                  : archetype === "amr_diff"
-                    ? "2D A* READY"
-                    : lastIkMeta.reachable
-                      ? `IK · ${lastIkMeta.solveTimeMs.toFixed(1)} ms`
-                      : "Unreachable"}
-            </StatusBadge>
           </div>
 
           {/* Right Viewport Controls */}
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white/92 p-1 shadow-xs backdrop-blur-xl">
+          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[#d6dae0] bg-white/95 p-1 shadow-xs backdrop-blur-md">
             <button
               type="button"
               aria-pressed={showFrames}
               onClick={() => setShowFrames((v) => !v)}
-              className={`rounded-lg px-2 py-1 font-mono text-[10px] font-semibold transition ${
-                showFrames ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-100"
+              className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
+                showFrames ? "bg-[#111317] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
               }`}
             >
               TF
@@ -1500,8 +1256,8 @@ function KinematicsLabWorkspace({
                   type="button"
                   aria-pressed={showDome}
                   onClick={() => setShowDome((v) => !v)}
-                  className={`rounded-lg px-2 py-1 font-mono text-[10px] font-semibold transition ${
-                    showDome ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"
+                  className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
+                    showDome ? "bg-[#111317] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
                   }`}
                 >
                   Reach
@@ -1510,8 +1266,8 @@ function KinematicsLabWorkspace({
                   type="button"
                   aria-pressed={showGhost}
                   onClick={() => setShowGhost((v) => !v)}
-                  className={`rounded-lg px-2 py-1 font-mono text-[10px] font-semibold transition ${
-                    showGhost ? "bg-sky-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                  className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
+                    showGhost ? "bg-[#2563eb] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
                   }`}
                 >
                   Ghost
@@ -1519,20 +1275,7 @@ function KinematicsLabWorkspace({
               </>
             )}
 
-            <div className="mx-0.5 h-4 w-px bg-slate-200" />
-
-            <select
-              aria-label="Trajectory color mode"
-              value={trajectoryColorMode}
-              onChange={(e) => setTrajectoryColorMode(e.target.value as TrajectoryColorMode)}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1 font-mono text-[10px] font-medium text-slate-700 outline-none hover:border-slate-300"
-            >
-              <option value="risk">Path: Risk</option>
-              <option value="speed">Path: Speed</option>
-              <option value="action">Path: Action</option>
-            </select>
-
-            <div className="mx-0.5 h-4 w-px bg-slate-200" />
+            <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
 
             {(
               [
@@ -1547,23 +1290,37 @@ function KinematicsLabWorkspace({
                 type="button"
                 aria-pressed={cameraPreset === cam.id}
                 onClick={() => setCameraPreset(cam.id)}
-                className={`rounded-lg px-2 py-1 text-[10.5px] font-medium transition ${
+                className={`rounded-lg px-2 py-1 text-[10.5px] font-medium transition-colors duration-150 ${
                   cameraPreset === cam.id
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    ? "bg-[#111317] text-white"
+                    : "text-slate-600 hover:bg-[#f4f5f6] hover:text-[#111317]"
                 }`}
               >
                 {cam.label}
               </button>
             ))}
 
-            <div className="mx-0.5 h-4 w-px bg-slate-200" />
+            <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
+
+            <button
+              type="button"
+              aria-label="Toggle 3D stage theme"
+              title={stageTheme === "light" ? "Switch to dark stage" : "Switch to light stage"}
+              onClick={() => setStageTheme((t) => (t === "light" ? "dark" : "light"))}
+              className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition-colors duration-150 hover:bg-[#f4f5f6] hover:text-[#111317]"
+            >
+              {stageTheme === "light" ? (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
 
             <button
               type="button"
               aria-label={inspectorOpen ? "Collapse motion panel" : "Expand motion panel"}
               onClick={() => setInspectorOpen((v) => !v)}
-              className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+              className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition-colors duration-150 hover:bg-[#f4f5f6] hover:text-[#111317]"
             >
               {inspectorOpen ? (
                 <PanelRightClose className="h-4 w-4" aria-hidden="true" />
@@ -1574,7 +1331,7 @@ function KinematicsLabWorkspace({
           </div>
         </div>
 
-        {/* Floating Top-Left World Frame & Object Tree Overlay (World -> Arm -> Gripper / Objects) */}
+        {/* Floating Top-Left World Frame & Object Tree Overlay */}
         {(frameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
           <div className="pointer-events-none absolute top-16 left-3.5 z-10">
             <WorldFrameTreeOverlay
@@ -1599,6 +1356,7 @@ function KinematicsLabWorkspace({
         {/* Full-Bleed Real WebGL Three.js 3D Robotics Stage */}
         <WebGLRobotStage
           ariaLabel="3D Robot Kinematic Preview"
+          theme={stageTheme}
           chain={chain}
           maxReachM={archetype === "amr_diff" ? 1.15 : maxReachM}
           activeJoints={activeJoints}
@@ -1608,6 +1366,7 @@ function KinematicsLabWorkspace({
           showGhost={showGhost}
           gripperApertureM={activeApertureM}
           cameraPreset={cameraPreset}
+          safeStopped={effectiveSafeStopped}
           colliding={liveDiag.clearance.colliding || Boolean(crossBranchClearance?.colliding)}
           showDome={showDome}
           showFrames={showFrames}
@@ -1631,21 +1390,19 @@ function KinematicsLabWorkspace({
           collisionPoint={collisionPoint}
         />
 
-        {/* Bottom Action & Playback Bar + Compact ⚙ Planner Settings & Export Popover */}
+        {/* Single Clean Bottom Action & Playback Bar */}
         <div className="pointer-events-none absolute right-3.5 bottom-3.5 left-3.5 z-10 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="rounded-xl border border-slate-200/80 bg-white/88 px-2.5 py-1 font-mono text-[10px] text-slate-600 shadow-2xs backdrop-blur-xl">
+            <div className="rounded-lg border border-[#d6dae0] bg-white/92 px-2.5 py-1 font-mono text-[10px] text-slate-600 shadow-2xs backdrop-blur-md">
               {archetype === "amr_diff" ? (
                 <>
                   Pose ({activeBasePose2D.x.toFixed(2)}, {activeBasePose2D.y.toFixed(2)}) m · θ=
-                  {Math.round((activeBasePose2D.theta * 180) / Math.PI)}° · {sceneZones.length}{" "}
-                  zones
+                  {Math.round((activeBasePose2D.theta * 180) / Math.PI)}°
                 </>
               ) : (
                 <>
                   TCP [{activeTargetFrame.id}] ({liveDiag.pose.x.toFixed(2)},{" "}
-                  {liveDiag.pose.y.toFixed(2)}, {liveDiag.pose.z.toFixed(2)}) m · μ=
-                  {liveDiag.manipulability.toFixed(2)} · clear{" "}
+                  {liveDiag.pose.y.toFixed(2)}, {liveDiag.pose.z.toFixed(2)}) m · clear{" "}
                   {Math.min(liveDiag.clearance.minClearanceMm, liveObstacleClearanceMm).toFixed(0)}{" "}
                   mm
                 </>
@@ -1658,7 +1415,7 @@ function KinematicsLabWorkspace({
                 <div
                   role="status"
                   aria-label="Live Python SDK status"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/95 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-700 shadow-2xs backdrop-blur-xl"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/95 px-2.5 py-1 font-mono text-[10px] font-semibold text-emerald-700 shadow-2xs"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                   Python SDK Live
@@ -1669,19 +1426,19 @@ function KinematicsLabWorkspace({
             {planError && (
               <div
                 role="alert"
-                className="pointer-events-auto rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-1 text-[10.5px] font-medium text-rose-700 shadow-xs backdrop-blur-md"
+                className="pointer-events-auto rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-[10.5px] font-medium text-rose-700"
               >
                 {planError}
               </div>
             )}
           </div>
 
-          <div className="pointer-events-auto relative flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/90 bg-white/95 px-3 py-2 shadow-[0_12px_36px_rgba(15,23,42,0.08)] backdrop-blur-xl">
+          <div className="pointer-events-auto relative flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d6dae0] bg-white/95 px-3 py-2 shadow-sm backdrop-blur-md">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => runPlanForSteps(steps, { autoPlay: true })}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
+                className={studioButtonClass("primary", "sm", "font-semibold")}
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 Plan 50 Hz Trajectory
@@ -1692,22 +1449,18 @@ function KinematicsLabWorkspace({
                 aria-label="Planner settings and export"
                 aria-expanded={settingsOpen}
                 onClick={() => setSettingsOpen((v) => !v)}
-                className={`grid h-8 w-8 place-items-center rounded-xl border transition ${
-                  settingsOpen
-                    ? "border-blue-500 bg-blue-50 text-blue-700"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                }`}
-                title="Planner Settings, Python SDK & Episode Export"
+                className={studioButtonClass("secondary", "sm", "px-2")}
+                title="Planner Settings & Python Export"
               >
-                <Settings2 className="h-4 w-4" aria-hidden="true" />
+                <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
 
-            {/* Compact Planner Settings & SDK/Episode Export Popover */}
+            {/* Compact Planner Settings & Export Popover */}
             {settingsOpen && (
               <div
                 aria-label="Planner Settings and Export Popover"
-                className="absolute bottom-full left-0 z-30 mb-2 w-80 space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xl"
+                className="absolute bottom-full left-0 z-30 mb-2 w-80 space-y-3 rounded-xl border border-[#d6dae0] bg-white p-3.5 shadow-xl"
               >
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
@@ -1727,7 +1480,7 @@ function KinematicsLabWorkspace({
                       aria-label="Motion velocity profile"
                       value={profile}
                       onChange={(e) => setProfile(e.target.value as MotionProfile)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-900"
+                      className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2 py-1 text-[#111317]"
                     >
                       <option value="toppra">TOPP-RA</option>
                       <option value="s_curve">S-Curve</option>
@@ -1740,7 +1493,7 @@ function KinematicsLabWorkspace({
                       aria-label="Default planning space"
                       value={space}
                       onChange={(e) => setSpace(e.target.value as PlanningSpace)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-900"
+                      className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2 py-1 text-[#111317]"
                     >
                       <option value="joint">Joint (MoveJ)</option>
                       <option value="cartesian">Linear (MoveL)</option>
@@ -1751,9 +1504,7 @@ function KinematicsLabWorkspace({
                 <label className="block space-y-1 font-mono text-[10px]">
                   <div className="flex justify-between text-slate-600">
                     <span>Global Speed Cap</span>
-                    <span className="font-semibold text-slate-900">
-                      {Math.round(maxSpeed * 100)}%
-                    </span>
+                    <span className="font-semibold text-[#111317]">{Math.round(maxSpeed * 100)}%</span>
                   </div>
                   <input
                     aria-label="Global speed cap"
@@ -1763,7 +1514,7 @@ function KinematicsLabWorkspace({
                     step={0.05}
                     value={maxSpeed}
                     onChange={(e) => setMaxSpeed(Number(e.target.value))}
-                    className="w-full accent-blue-600"
+                    className="w-full accent-[#2563eb]"
                   />
                 </label>
 
@@ -1773,7 +1524,7 @@ function KinematicsLabWorkspace({
                       type="checkbox"
                       checked={autoRrtAvoidance}
                       onChange={(e) => setAutoRrtAvoidance(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
                     />
                     BiRRT* Detour
                   </label>
@@ -1782,7 +1533,7 @@ function KinematicsLabWorkspace({
                       type="checkbox"
                       checked={attachedPayloadCheck}
                       onChange={(e) => setAttachedPayloadCheck(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
                     />
                     Payload Guard
                   </label>
@@ -1792,12 +1543,12 @@ function KinematicsLabWorkspace({
                       type="number"
                       value={plannerSeed}
                       onChange={(e) => setPlannerSeed(Number(e.target.value) || 42)}
-                      className="w-12 rounded border border-slate-200 bg-slate-50 px-1 py-0.5 text-slate-900"
+                      className="w-12 rounded border border-[#d6dae0] bg-[#fafafa] px-1 py-0.5 text-[#111317]"
                     />
                   </label>
                 </div>
 
-                <div className="flex items-center gap-1.5 border-t border-slate-100 pt-2.5">
+                <div className="flex items-center gap-1.5 border-t border-[#eceef1] pt-2.5">
                   <button
                     type="button"
                     onClick={() => {
@@ -1805,7 +1556,7 @@ function KinematicsLabWorkspace({
                       setCopiedSdk(true);
                       setTimeout(() => setCopiedSdk(false), 1500);
                     }}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100"
+                    className={studioButtonClass("secondary", "xs", "flex-1")}
                   >
                     {copiedSdk ? (
                       <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
@@ -1818,7 +1569,7 @@ function KinematicsLabWorkspace({
                     type="button"
                     disabled={!planned || !report}
                     onClick={handleExportEpisodeJson}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[10.5px] font-semibold text-white hover:bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400"
+                    className={studioButtonClass("primary", "xs", "flex-1")}
                   >
                     <Download className="h-3 w-3" aria-hidden="true" />
                     Episode JSON
@@ -1828,11 +1579,11 @@ function KinematicsLabWorkspace({
             )}
 
             {planned ? (
-              <div className="flex min-w-[190px] flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/90 px-2.5 py-1">
+              <div className="flex min-w-[180px] flex-1 items-center gap-2 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1">
                 <button
                   type="button"
                   onClick={() => setPlaying((p) => !p)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2 py-1 font-mono text-[10px] font-semibold text-white hover:bg-slate-800"
+                  className={studioButtonClass("primary", "xs")}
                 >
                   {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                   {playing ? "Pause" : "Preview"}
@@ -1847,7 +1598,7 @@ function KinematicsLabWorkspace({
                     setPlaying(false);
                     setScrubIndex(Number(event.target.value));
                   }}
-                  className="flex-1 accent-blue-600"
+                  className="flex-1 accent-[#2563eb]"
                 />
                 <span className="font-mono text-[10px] text-slate-600 tabular-nums">
                   {(activePoint?.timeS ?? 0).toFixed(2)}s / {planned.durationS.toFixed(2)}s
@@ -1855,74 +1606,78 @@ function KinematicsLabWorkspace({
               </div>
             ) : (
               <span className="hidden flex-1 truncate px-2 text-[11px] text-slate-400 sm:inline">
-                Use <strong className="font-semibold text-slate-600">HIYELX Cortex</strong> or pick
-                a smart routine, then click{" "}
-                <strong className="font-semibold text-slate-600">Plan 50 Hz Trajectory</strong>.
+                {isOnline
+                  ? "Connected to StudioHost — run your Python script in IDE or jog manually in Control."
+                  : "Test poses in Control or attach StudioHost in Connect to stream live IDE scripts."}
               </span>
             )}
 
-            {onSendToSimulation && (
-              <button
-                type="button"
-                onClick={handleSendToSimulation}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-600"
-              >
-                Send to 3D Simulation
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleSafeStop}
+              className={studioButtonClass("danger", "sm", "font-semibold")}
+            >
+              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+              Safe Stop
+            </button>
           </div>
         </div>
       </div>
 
-      {/* RIGHT PANE: CLEAN 3-TAB INSPECTOR (STEP · CORTEX · SCENE) */}
+      {/* RIGHT DRAWER: 3 CLEAN TABS (LIVE · CONTROL · SCENE) */}
       {inspectorOpen && (
-        <MotionContextInspector
+        <OperateRightDrawer
           activeTab={inspectorTab}
           onChangeTab={setInspectorTab}
           archetype={archetype}
           chain={chain}
           maxReachM={maxReachM}
-          selection={selection}
-          selectedStep={selectedStep}
-          selectedObstacle={selectedObstacle}
+          isOnline={isOnline}
+          connectedOrigin={connectedOrigin}
+          hostHealth={hostHealth}
+          workspacePhysicsEngine={workspacePhysicsEngine}
+          liveExternalState={liveExternalState}
+          liveEvents={liveEvents}
+          liveWorldObjects={liveWorldObjects}
+          safeStopped={effectiveSafeStopped}
           activeJoints={activeJoints}
           activeApertureM={activeApertureM}
           maxGripM={maxGripM}
+          activeBasePose2D={activeBasePose2D}
+          activeTargetFrameId={activeTargetFrame.id}
           targetPos={targetPos}
           targetRpy={targetRpy}
           orientationLocked={orientationLocked}
           lastIkMeta={lastIkMeta}
-          activeBasePose2D={activeBasePose2D}
-          activeObjectId={activeObjectId}
+          steps={steps}
+          selectedStepId={selectedStepId}
+          namedPoses={namedPoses}
+          activeRoutineId={activeRoutineId}
           scene={scene}
-          cortexPrompt={cortexPrompt}
-          cortexResult={cortexResult}
-          onChangeScene={(next) => updateScene(() => next)}
-          onUpdateStep={handleUpdateStep}
-          onUpdateObstacle={handleUpdateObstacle}
-          onRemoveObstacle={handleRemoveObstacle}
-          onBackToStep={() => {
-            if (steps[0]) {
-              setSelection({ kind: "step", id: steps[0].id });
-            }
-          }}
+          activeRobotLabel={activeRobotLabel}
+          generatedPython={generatedPython}
+          {...(onOpenConnect ? { onOpenConnect } : {})}
+          {...(onOpenBuilderEnvironment ? { onOpenBuilderEnvironment } : {})}
+          onSendHome={handleSendHome}
+          onSafeStop={handleSafeStop}
+          onClearSafeStop={handleClearSafeStop}
+          onJogJoint={handleJogJoint}
+          onChangeGripperAperture={setGripperApertureM}
           onSolveTargetPos={handleSolveGizmo}
-          onSolveTargetRpy={handleSolveTargetRpy}
+          onNudgeTarget={handleNudgeGizmo}
           onToggleOrientationLock={(locked) => {
             setOrientationLocked(locked);
             solvePoseTarget(targetPos, targetRpy, locked);
           }}
-          onNudgeTarget={handleNudgeGizmo}
-          onNudgeToolFrame={handleNudgeToolFrame}
-          onInsertToolApproachStep={handleInsertToolApproachStep}
-          onJogJoint={handleJogJoint}
-          onChangeGripperAperture={setGripperApertureM}
           onPlanAmrGoal2D={handlePlanAmrGoal2D}
-          onAimGimbalAtPoint={handleAimGimbalAtPoint}
-          onChangeCortexPrompt={setCortexPrompt}
-          onCompileCortex={handleCompileCortex}
-          onAddMissingCortexEntity={handleAddMissingCortexEntity}
+          onApplyNamedPose={handleApplyNamedPose}
+          onRunSmartRoutine={handleRunSmartRoutine}
+          onSelectStep={handleSelectStep}
+          onRecordStep={handleRecordWaypoint}
+          onDeleteStep={handleDeleteStep}
+          onResetProgram={handleResetProgram}
+          onPlanTrajectory={() => runPlanForSteps(steps, { autoPlay: true })}
+          onChangeScene={(next) => updateScene(() => next)}
         />
       )}
     </section>
