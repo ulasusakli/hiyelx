@@ -202,9 +202,10 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     const stream = screen.getByLabelText("Live IDE command stream");
     expect(stream).toHaveTextContent("1 event");
     expect(stream).toHaveTextContent("grasp-cube");
+    expect(stream).toHaveTextContent("×2");
   });
 
-  it("starts with only built-in Zero, enforces Free (3 custom) vs Pro (unlimited) pose quotas, supports add/edit/update/delete, and merges Python SDK poses", () => {
+  it("keeps Live telemetry clean (all 6 joints + gripper, no Saved Poses), saves Cartesian/Joints jog directly in Control with Free (3) vs Pro (unlimited) quotas, and syncs Python SDK poses", () => {
     window.localStorage.clear();
     const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
     expect(parsed.ok).toBe(true);
@@ -231,53 +232,62 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
       />,
     );
 
+    // Live tab does NOT render Saved Poses; it renders all 6 joints + gripper telemetry cleanly
+    expect(screen.queryByLabelText("Saved robot poses")).not.toBeInTheDocument();
+    expect(screen.getAllByLabelText(/limit bar$/i).length).toBe(6);
+    expect(screen.getByLabelText("Live gripper telemetry")).toBeInTheDocument();
+
+    // Switch to Control tab — Saved Poses lives here with ONLY built-in Zero initially
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     const card = screen.getByLabelText("Saved robot poses");
-    // Only built-in Zero exists initially — no dummy Home/Pick Ready/Place Ready/Stow rows!
     expect(card).toHaveTextContent("Zero");
     expect(card).toHaveTextContent("Default");
     expect(card).toHaveTextContent("0/3 · Free");
-    expect(card).toHaveTextContent("No custom poses saved yet");
+    expect(card).toHaveTextContent("No custom poses yet");
     expect(card).not.toHaveTextContent("Pick Ready");
     expect(card).not.toHaveTextContent("Stow");
 
-    // 1. Add 3 custom poses on Free plan with explicit names & edited joint angles
+    // 1. Save 3 custom poses directly from Manual Jog (Joints mode) on Free plan
+    fireEvent.click(screen.getByRole("button", { name: "Joints" }));
+    const firstDegInput = screen.getByLabelText("joint_1 degrees");
     for (const [idx, label] of ["Pick Ready", "Place Ready", "Inspect"].entries()) {
-      fireEvent.click(within(card).getByRole("button", { name: "Add new saved pose" }));
-      fireEvent.change(within(card).getByLabelText("New pose name"), { target: { value: label } });
-      const firstAngleInput = within(card).getAllByLabelText(/^Pose angle /)[0]!;
-      fireEvent.change(firstAngleInput, {
-        target: { value: String((idx + 1) * 15) },
+      fireEvent.change(firstDegInput, { target: { value: String((idx + 1) * 15) } });
+      fireEvent.change(screen.getByLabelText("Pose name from manual jog"), {
+        target: { value: label },
       });
-      fireEvent.click(within(card).getByRole("button", { name: "Confirm save new pose" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save current jog as pose" }));
     }
     expect(card).toHaveTextContent("3/3 · Free");
     expect(card).toHaveTextContent("Pick Ready");
     expect(card).toHaveTextContent("Place Ready");
     expect(card).toHaveTextContent("Inspect");
+    expect(card).toHaveTextContent("15°");
     expect(
       sentCommands.some(
         (cmd) => cmd.action === "set_named_pose" && cmd.name === "Pick Ready",
       ),
     ).toBe(true);
 
-    // 2. Clicking 4th "+ Save Pose" on Free plan shows Pro upgrade notice (does not add a 4th pose)
-    fireEvent.click(within(card).getByRole("button", { name: "Add new saved pose" }));
+    // 2. Trying to save a 4th pose on Free plan shows Pro upgrade notice (does not add a 4th pose)
+    fireEvent.change(screen.getByLabelText("Pose name from manual jog"), {
+      target: { value: "Overflow" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save current jog as pose" }));
     expect(within(card).getByLabelText("Saved poses plan limit notice")).toHaveTextContent(
       "Free plan limit reached (3/3 custom poses)",
     );
 
-    // 3. Edit an existing custom pose (rename + update angle) and verify UI + StudioHost sync
-    fireEvent.click(within(card).getByRole("button", { name: "Edit pose Pick Ready" }));
-    fireEvent.change(within(card).getByLabelText("Edit pose name"), {
+    // 3. Overwrite Pick Ready with new jog values (42°) + Rename inline to Conveyor Pick
+    fireEvent.change(firstDegInput, { target: { value: "42" } });
+    fireEvent.click(within(card).getByRole("button", { name: "Update pose Pick Ready with current position" }));
+    expect(card).toHaveTextContent("42°");
+
+    fireEvent.click(within(card).getByRole("button", { name: "Rename pose Pick Ready" }));
+    fireEvent.change(within(card).getByLabelText("Rename pose input"), {
       target: { value: "Conveyor Pick" },
     });
-    const editAngleInput = within(card).getAllByLabelText(/^Pose angle /)[0]!;
-    fireEvent.change(editAngleInput, {
-      target: { value: "42" },
-    });
-    fireEvent.click(within(card).getByRole("button", { name: "Confirm update pose" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Confirm rename pose" }));
     expect(card).toHaveTextContent("Conveyor Pick");
-    expect(card).toHaveTextContent("42°");
     expect(
       sentCommands.some(
         (cmd) => cmd.action === "set_named_pose" && cmd.name === "Conveyor Pick",
@@ -299,7 +309,7 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     expect(card).toHaveTextContent('Deleted "Inspect"');
     expect(sentCommands.some((cmd) => cmd.action === "delete_named_pose")).toBe(true);
 
-    // 6. Pro plan unlocks unlimited custom poses (4+ allowed without hitting any cap)
+    // 6. Pro plan unlocks unlimited custom poses (4+ allowed without hitting any cap) + merges Python SDK poses
     rerender(
       <KinematicsLabView
         initialTemplate="blank"
@@ -334,12 +344,11 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     expect(proCard).toHaveTextContent("Python Drop");
     expect(proCard).toHaveTextContent("SDK");
 
-    // Add a 4th custom pose cleanly on Pro plan
-    fireEvent.click(within(proCard).getByRole("button", { name: "Add new saved pose" }));
-    fireEvent.change(within(proCard).getByLabelText("New pose name"), {
+    // Add a 4th custom pose directly from Manual Jog on Pro plan
+    fireEvent.change(screen.getByLabelText("Pose name from manual jog"), {
       target: { value: "Calibration Safe" },
     });
-    fireEvent.click(within(proCard).getByRole("button", { name: "Confirm save new pose" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save current jog as pose" }));
     expect(proCard).toHaveTextContent("Calibration Safe");
     expect(proCard).toHaveTextContent("4 · Pro Unlimited");
   });
@@ -431,5 +440,77 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
         (cmd) => cmd.action === "move_joints" && cmd.source === "studio" && cmd.label?.startsWith("control.jog:"),
       ),
     ).toBe(true);
+  });
+
+  it("supports structured IDE Command Stream filtering, search, row expansion, JSONL copy, and HIYELX Praxis Python generation", () => {
+    window.localStorage.clear();
+    const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const copiedTexts: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async (text: string) => {
+          copiedTexts.push(text);
+        }),
+      },
+    });
+
+    const onOpenBuilderEnvironment = vi.fn();
+
+    const { rerender } = render(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        liveExternalState={makeLiveState(1, "approach-pick")}
+        onOpenBuilderEnvironment={onOpenBuilderEnvironment}
+      />,
+    );
+
+    rerender(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        liveExternalState={{
+          ...makeLiveState(2, "safe_stop:collision"),
+          safe_stopped: true,
+        }}
+        onOpenBuilderEnvironment={onOpenBuilderEnvironment}
+      />,
+    );
+
+    const stream = screen.getByLabelText("Live IDE command stream");
+    expect(stream).toHaveTextContent("2 events");
+    expect(stream).toHaveTextContent("ERR");
+    expect(stream).toHaveTextContent("approach-pick");
+    expect(stream).toHaveTextContent("safe_stop:collision");
+
+    // Filter down to Errors only
+    fireEvent.click(within(stream).getByRole("button", { name: /Err \(1\)/i }));
+    expect(stream).toHaveTextContent("1/2");
+    expect(stream).toHaveTextContent("safe_stop:collision");
+    expect(stream).not.toHaveTextContent("approach-pick");
+
+    // Reset filter to All, expand row to inspect structured telemetry snapshot, and copy JSONL
+    fireEvent.click(within(stream).getByRole("button", { name: "All" }));
+    fireEvent.click(within(stream).getByRole("button", { name: /safe_stop:collision/i }));
+    expect(stream).toHaveTextContent("cmd_rev 2");
+    fireEvent.click(within(stream).getByRole("button", { name: "Copy command stream as JSONL" }));
+    expect(copiedTexts.some((t) => t.includes('"command":"safe_stop:collision"'))).toBe(true);
+
+    // Switch to Praxis (HIYELX SI) tab, jump to Configure Environment, and copy generated HiyelxProgram
+    fireEvent.click(screen.getByRole("tab", { name: "Praxis" }));
+    const praxis = screen.getByLabelText("HIYELX Praxis Spatial Intelligence Planner");
+    fireEvent.click(within(praxis).getByRole("button", { name: /Configure/i }));
+    expect(onOpenBuilderEnvironment).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(praxis).getByRole("button", { name: "Copy Praxis Python code" }));
+    expect(copiedTexts.some((t) => t.includes("class Palletizer101Program(HiyelxProgram)"))).toBe(true);
   });
 });

@@ -673,9 +673,10 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: /Multi-Zone Sort/i }));
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
-    // Jump from Operate's Scene tab directly into Configure -> Working Environment Studio
-    fireEvent.click(screen.getByRole("tab", { name: "Scene" }));
-    fireEvent.click(screen.getByRole("button", { name: /Open Full Working Environment in Configure/i }));
+    // Jump from Operate's Praxis (HIYELX SI) tab directly into Configure -> Working Environment Studio
+    fireEvent.click(screen.getByRole("tab", { name: "Praxis" }));
+    const praxisPanel = screen.getByLabelText("HIYELX Praxis Spatial Intelligence Planner");
+    fireEvent.click(within(praxisPanel).getByRole("button", { name: /Configure/i }));
     expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
   });
 

@@ -280,7 +280,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     );
   });
 
-  it("operates streamlined 2-pane Operate stage: bound directly to active machine, Live/Control/Scene tabs, Light/Dark stage toggle, 50 Hz trajectory, and compact Planner Settings & Export popover", () => {
+  it("operates streamlined 2-pane Operate stage: bound directly to active machine, Live/Control/Praxis tabs, Light/Dark stage toggle, 50 Hz trajectory, and compact Planner Settings & Export popover", () => {
     enterDiscobolusMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
@@ -292,15 +292,18 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.queryByLabelText("Select kinematic model")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Active robot machine")).toHaveTextContent(/HIYELX Discobolus A6/i);
 
-    // Streamlined 3-tab right drawer: Live, Control, Scene (Cortex & Send to 3D Simulation removed from pre-seed Operate)
+    // Streamlined 3-tab right drawer: Live, Control, Praxis (HIYELX SI) — Scene lives solely in Configure
     expect(screen.getByRole("tab", { name: "Live" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Control" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Scene" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Praxis" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Scene" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Cortex/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Send to 3D Simulation/ })).not.toBeInTheDocument();
 
-    // Default Live tab shows honest Offline card & IDE Command Stream
+    // Default Live tab shows honest Offline card, full joint+gripper telemetry, structured IDE Command Stream, and NO Saved Poses clutter
     expect(screen.getByLabelText("Live IDE command stream")).toBeInTheDocument();
+    expect(screen.getByLabelText("Live robot telemetry")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Saved robot poses")).not.toBeInTheDocument();
     expect(screen.getByText("StudioHost Offline")).toBeInTheDocument();
 
     // Switch to Control tab -> Joints jog -> Record Waypoint -> Cartesian nudge -> Plan 50 Hz Trajectory
@@ -393,7 +396,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
   });
 
-  it("executes archetype-aware Smart Routines in Control, edits Scene inline, and bridges offline Operate back to Connect", () => {
+  it("executes archetype-aware Smart Routines in Control, compiles HIYELX Praxis (SI) tasks into Python code, and bridges offline Operate back to Connect", () => {
     enterDiscobolusMachine();
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
 
@@ -405,9 +408,17 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(within(routinesMenu).getByRole("button", { name: /Smart Pick & Place/i }));
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
-    // 2. Inline Scene tab exposes the unified Working Environment Studio panel
-    fireEvent.click(screen.getByRole("tab", { name: "Scene" }));
-    expect(screen.getByLabelText("Working Environment Studio")).toBeInTheDocument();
+    // 2. Praxis tab (HIYELX SI) compiles natural-language tasks into 50 Hz plan + HiyelxProgram Python code
+    fireEvent.click(screen.getByRole("tab", { name: "Praxis" }));
+    expect(screen.getByLabelText("HIYELX Praxis Spatial Intelligence Planner")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("HIYELX Praxis task instruction"), {
+      target: { value: "Mavi küpü al yeşil alana bırak" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Plan Motion & Generate Python/i }));
+    expect(screen.getByLabelText("HIYELX Praxis plan result")).toHaveTextContent("50 Hz Plan Compiled");
+    expect(screen.getByLabelText("HIYELX Praxis generated Python code")).toHaveTextContent(
+      "class HiyelxDiscobolusA6Program(HiyelxProgram)",
+    );
 
     // 3. Live tab Go to Connect CTA jumps directly to the Connect onboarding workspace
     fireEvent.click(screen.getByRole("tab", { name: "Live" }));
@@ -470,10 +481,10 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(ghostBtn);
     expect(ghostBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Control tab: Saved Poses (Zero default + Add Pose) + Lock RPY + Record Waypoint
+    // Control tab: Saved Poses (Zero default + inline jog Save Pose) + Lock RPY + Record Waypoint
     fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Move to saved pose: Zero" }));
-    expect(screen.getByRole("button", { name: "Add new saved pose" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save current jog as pose" })).toBeInTheDocument();
     const lockRpy = screen.getByLabelText("Lock RPY") as HTMLInputElement;
     expect(lockRpy.checked).toBe(false);
     fireEvent.click(lockRpy);

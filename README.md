@@ -122,7 +122,7 @@ HIYELX Studio organizes robot workflows into four focused sections:
 |---|---|
 | **1. Configure** | `Topology · Builder · Code` — Manage local host status, assemble HAL components & coordinate frames, pick a workcell template, and edit `robot.yaml` / `environment.yaml` with live URDF preview. |
 | **2. Connect** | 3-step onboarding: attach `StudioHost`, copy IDE setup & `api-key.json`, verify with `Ping` / quick test actions, and run starter Python templates. |
-| **3. Operate** | Full-bleed Light/Dark 3D stage with a 3-tab drawer (`Live · Control · Scene`), real-time **IDE Command Stream**, 50 Hz trajectory preview, manual jog, and always-accessible `Safe Stop`. |
+| **3. Operate** | Full-bleed Light/Dark 3D stage with a 3-tab drawer (`Live · Control · Praxis`), structured **IDE Command Stream**, manual Cartesian/Joint jog with inline Saved Poses, **HIYELX Praxis (SI)** spatial motion-to-Python planner, 50 Hz trajectory preview, and always-accessible `Safe Stop`. |
 | **4. Observe** | Inspect live SSE telemetry (`Monitor`), replay persisted `history.sqlite3` runs (`Replay`), and diagnose faults (`Diagnostics`). |
 
 ---

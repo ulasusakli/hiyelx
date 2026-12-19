@@ -25,7 +25,6 @@ import type {
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import { studioButtonClass } from "@hiyelx/ui";
 import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
-import { resolveFlagshipRobotLabel } from "../configuration/WorkingEnvironmentPanel.tsx";
 import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
@@ -47,12 +46,15 @@ import {
   getDefaultTargetFrameId,
   listControllableTargetFrames,
   planTaskSequence,
+  planWithHiyelxCortex,
   resolveChainArchetype,
   resolveMachineFrameTree,
   solveFk,
   solveIk,
   tryGetPresetKinematicChain,
   type ControllableTargetFrame,
+  type CortexMissingEntitySuggestion,
+  type CortexPlanResult,
   type JointPositions,
   type KinematicChainSpec,
   type KinematicGroupChain,
@@ -81,6 +83,10 @@ import {
   type SharedMotionHandoff,
   type SharedSimulationScene,
 } from "../simulation/sceneTypes.ts";
+import {
+  classifyLiveCommand,
+  formatLogTimestampMs,
+} from "./IdeCommandStreamPanel.tsx";
 import type { PythonMotionAudit } from "./MotionContextInspector.tsx";
 import type { MotionSelection } from "./MotionProgramSidebar.tsx";
 import {
@@ -352,19 +358,9 @@ function KinematicsLabWorkspace({
   const scene = externalScene ?? fallbackScene;
   const sceneZones = useMemo(() => getSceneZones(scene), [scene]);
 
-  const updateScene = (updater: (prev: SharedSimulationScene) => SharedSimulationScene) => {
-    const next = syncPrimaryDropZone(updater(scene));
-    if (onChangeSharedScene) {
-      onChangeSharedScene(next);
-    } else {
-      setFallbackScene(next);
-    }
-  };
-
   // Clean 2-Pane Operate Layout State (Full-Bleed Light 3D Stage + 3-Tab Right Drawer)
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
-  const activeRobotLabel = resolveFlagshipRobotLabel(robotConfig?.robot.design_ref);
   const [stageTheme, setStageTheme] = useState<"light" | "dark">("light");
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
   const [inspectorTab, setInspectorTab] = useState<OperateDrawerTab>("live");
@@ -383,6 +379,9 @@ function KinematicsLabWorkspace({
   const [pythonAudit, setPythonAudit] = useState<PythonMotionAudit | null>(null);
   const [localSafeStopped, setLocalSafeStopped] = useState<boolean>(false);
   const [liveEvents, setLiveEvents] = useState<readonly OperateLiveCommandEvent[]>([]);
+  const liveEventSeqRef = useRef<number>(0);
+  const [praxisPrompt, setPraxisPrompt] = useState<string>("");
+  const [praxisResult, setPraxisResult] = useState<CortexPlanResult | null>(null);
 
   const poseStorageKey = useMemo(
     () => (robotConfig?.robot.id || machineName || chain.id).replace(/[^a-z0-9_-]/gi, "_"),
@@ -659,12 +658,32 @@ function KinematicsLabWorkspace({
     setLocalSafeStopped(liveExternalState.safe_stopped);
 
     if (liveExternalState.command_revision > 0 && liveExternalState.last_command) {
-      const time = new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
+      const nowMs = Date.now();
+      const time = formatLogTimestampMs(nowMs);
       const cmdLabel = liveExternalState.last_command ?? "command";
+      const { level, category } = classifyLiveCommand(cmdLabel, liveExternalState.safe_stopped);
+      const jointsSnapshotDeg: Record<string, number> = {};
+      for (const [jn, degVal] of Object.entries(liveExternalState.joint_positions_deg ?? {})) {
+        if (Number.isFinite(degVal)) {
+          jointsSnapshotDeg[jn] = Number(degVal.toFixed(1));
+        }
+      }
+      const gripVals = Object.values(liveExternalState.gripper_apertures_m ?? {});
+      const gripSummary =
+        gripVals.length > 0 && Number.isFinite(gripVals[0])
+          ? `grip ${Math.round(gripVals[0]! * 1000)} mm`
+          : "";
+      let poseSummary = "";
+      if (liveExternalState.base_pose_2d) {
+        const bp = liveExternalState.base_pose_2d;
+        poseSummary = `base (${bp.x.toFixed(2)}, ${bp.y.toFixed(2)}) m`;
+      } else {
+        const incomingDiff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
+        const fkSnap = solveFk(planningChain, incomingDiff.targetJoints);
+        poseSummary = `TCP (${fkSnap.x.toFixed(2)}, ${fkSnap.y.toFixed(2)}, ${fkSnap.z.toFixed(2)}) m`;
+      }
+      const summary = [poseSummary, gripSummary].filter(Boolean).join(" · ");
+
       setLiveEvents((prev) => {
         const head = prev[0];
         // Coalesce consecutive streamed frames sharing the same step/command label
@@ -678,21 +697,37 @@ function KinematicsLabWorkspace({
             {
               ...head,
               revision: liveExternalState.revision,
+              commandRevision: liveExternalState.command_revision,
+              timestampMs: nowMs,
               time,
+              count: head.count + 1,
+              summary,
+              jointsSnapshotDeg,
             },
             ...prev.slice(1),
           ];
         }
+        liveEventSeqRef.current += 1;
+        const deltaMs = head ? Math.max(0, nowMs - head.timestampMs) : null;
         return [
           {
-            id: `${liveExternalState.command_revision}-${Date.now()}`,
+            id: `${liveExternalState.command_revision}-${nowMs}-${liveEventSeqRef.current}`,
+            seq: liveEventSeqRef.current,
             revision: liveExternalState.revision,
+            commandRevision: liveExternalState.command_revision,
             command: cmdLabel,
             source: liveExternalState.last_source,
+            level,
+            category,
+            timestampMs: nowMs,
             time,
+            deltaMs,
+            count: 1,
+            summary,
+            jointsSnapshotDeg,
             safeStopped: liveExternalState.safe_stopped,
           },
-          ...prev.slice(0, 11),
+          ...prev.slice(0, 199),
         ];
       });
     }
@@ -1466,6 +1501,90 @@ function KinematicsLabWorkspace({
     runPlanForSteps(generated.steps, { autoPlay: true });
   }
 
+  function handleCompilePraxis(promptOverride?: string, sceneOverride?: SharedSimulationScene) {
+    const activeScene = sceneOverride ?? scene;
+    const effectivePrompt = (promptOverride ?? praxisPrompt).trim();
+    const res = planWithHiyelxCortex({
+      prompt: effectivePrompt,
+      chain,
+      robotGroups,
+      activeGroupId,
+      workpieces: buildRoutineWorkpieces(activeScene),
+      zones: getSceneZones(activeScene),
+      obstacles: [...toWorkspaceObstacles(activeScene), ...frameTree.plannerObstacles],
+      dropZone: activeScene.dropZone,
+    });
+    setPraxisResult(res);
+    if (res.steps.length > 0) {
+      setSteps(res.steps);
+      setSelection({ kind: "step", id: res.steps[res.steps.length - 1]!.id });
+      if (res.ok) {
+        runPlanForSteps(res.steps, { autoPlay: true });
+      }
+    } else if (!res.ok) {
+      setPlanError(res.warnings[0] ?? res.summary);
+    }
+  }
+
+  function handleAddMissingPraxisEntity(entity: CortexMissingEntitySuggestion) {
+    const nextScene = syncPrimaryDropZone(
+      entity.kind === "workpiece"
+        ? {
+            ...scene,
+            workpieces: [
+              ...scene.workpieces,
+              {
+                id: `${entity.colorName}-${entity.shape}-${Date.now().toString(36).slice(-4)}`,
+                name: entity.label,
+                shape:
+                  entity.shape === "cylinder" || entity.shape === "sphere" || entity.shape === "box"
+                    ? entity.shape
+                    : "cube",
+                position: [
+                  Number((0.24 + scene.workpieces.length * 0.04).toFixed(2)),
+                  Number((-0.08 + scene.workpieces.length * 0.05).toFixed(2)),
+                  0.04,
+                ] as const,
+                velocity: [0, 0, 0] as const,
+                acceleration: [0, 0, 0] as const,
+                sizeM: 0.05,
+                massKg: 0.25,
+                color: entity.colorHex,
+                colorName: entity.colorName,
+                conveyorId: null,
+                beltOffsetM: 0,
+              },
+            ],
+          }
+        : {
+            ...scene,
+            zones: [
+              ...getSceneZones(scene),
+              {
+                id: `zone-${entity.colorName}-${Date.now().toString(36).slice(-4)}`,
+                name: entity.label,
+                kind: entity.zoneKind ?? "place",
+                shape: entity.shape === "circle" ? "circle" : "rect",
+                position: [
+                  Number((-0.24 - getSceneZones(scene).length * 0.03).toFixed(2)),
+                  Number((0.16 + getSceneZones(scene).length * 0.04).toFixed(2)),
+                  0.005,
+                ] as const,
+                sizeXyz: [0.18, 0.18, 0.008] as const,
+                yawDeg: 0,
+                color: entity.colorHex,
+                colorName: entity.colorName,
+              },
+            ],
+          },
+    );
+    if (onChangeSharedScene) onChangeSharedScene(nextScene);
+    else setFallbackScene(nextScene);
+    if (praxisPrompt.trim()) {
+      handleCompilePraxis(praxisPrompt, nextScene);
+    }
+  }
+
   function handlePlanAmrGoal2D(goal: Pose2D) {
     const generated = buildAmrNavigationSteps(
       chain,
@@ -2206,14 +2325,14 @@ function KinematicsLabWorkspace({
         </div>
       </div>
 
-      {/* RIGHT DRAWER: 3 CLEAN TABS (LIVE · CONTROL · SCENE) */}
+      {/* RIGHT DRAWER: 3 CLEAN TABS (LIVE · CONTROL · PRAXIS) */}
       {inspectorOpen && (
         <OperateRightDrawer
           activeTab={inspectorTab}
           onChangeTab={setInspectorTab}
+          machineName={activeMachineLabel}
           archetype={archetype}
           chain={chain}
-          maxReachM={maxReachM}
           isOnline={isOnline}
           connectedOrigin={connectedOrigin}
           hostHealth={hostHealth}
@@ -2232,8 +2351,8 @@ function KinematicsLabWorkspace({
             y: liveDiag.pose.y,
             z: liveDiag.pose.z,
           }}
+          liveClearanceMm={Math.min(liveDiag.clearance.minClearanceMm, liveObstacleClearanceMm)}
           targetPos={targetPos}
-          targetRpy={targetRpy}
           orientationLocked={orientationLocked}
           lastIkMeta={lastIkMeta}
           steps={steps}
@@ -2243,12 +2362,16 @@ function KinematicsLabWorkspace({
           activePoseSlot={activePoseSlot}
           activeRoutineId={activeRoutineId}
           scene={scene}
-          activeRobotLabel={activeRobotLabel}
-          generatedPython={generatedPython}
+          praxisPrompt={praxisPrompt}
+          praxisResult={praxisResult}
+          onChangePraxisPrompt={setPraxisPrompt}
+          onCompilePraxis={(override) => handleCompilePraxis(override)}
+          onAddMissingPraxisEntity={handleAddMissingPraxisEntity}
           {...(onOpenConnect ? { onOpenConnect } : {})}
           {...(onOpenObserve ? { onOpenObserve } : {})}
           {...(onOpenBuilderEnvironment ? { onOpenBuilderEnvironment } : {})}
           {...(onOpenWorkspaceSettings ? { onOpenWorkspaceSettings } : {})}
+          onSendHome={handleSendHome}
           onResetScene={handleResetScene}
           onClearLiveEvents={() => setLiveEvents([])}
           onGoToSavedPose={handleGoToSavedPose}
@@ -2272,7 +2395,6 @@ function KinematicsLabWorkspace({
           onDeleteStep={handleDeleteStep}
           onResetProgram={handleResetProgram}
           onPlanTrajectory={() => runPlanForSteps(steps, { autoPlay: true })}
-          onChangeScene={(next) => updateScene(() => next)}
         />
       )}
     </section>
