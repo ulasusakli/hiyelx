@@ -2,140 +2,142 @@
 
 # HIYELX
 
-**Local-First Robotics Development Environment, Composable Frame Runtime & Physical-AI Safety Stack**
+**Local-First Robotics Development Environment, HAL Runtime & Python SDK**
 
 [![Quality Gate](https://github.com/ulasusakli/hiyelx/actions/workflows/ci.yml/badge.svg)](https://github.com/ulasusakli/hiyelx/actions/workflows/ci.yml)
 ![Version 1.2.5](https://img.shields.io/badge/version-1.2.5-0f172a)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-2563eb)
-![TypeScript Strict](https://img.shields.io/badge/studio-TypeScript%20%2B%20React-1e293b)
-![Simulation: Pulse & Forge](https://img.shields.io/badge/physics-Pulse%2050Hz%20%C2%B7%20Forge%20500Hz-4f46e5)
+![Studio: React + TypeScript](https://img.shields.io/badge/studio-TypeScript%20%2B%20React-1e293b)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-10b981)](LICENSE)
 
 *Change the hardware, not the application.*
 
-[Overview](#overview) · [Quickstart](#quickstart) · [How It Works](#how-it-works) · [Architecture](#architecture) · [Studio](#hiyelx-studio) · [CLI & SDK](#cli--python-sdk) · [Roadmap](#roadmap) · [Documentation](#documentation)
+[Quickstart](#quickstart) · [Run from Your IDE](#run-from-your-ide) · [HIYELX Studio](#hiyelx-studio) · [Flagship Robots](#flagship-robots) · [CLI & Extras](#cli--optional-extras) · [Docs](#documentation)
 
 </div>
 
 ---
 
-## Overview
+## Why HIYELX?
 
-**HIYELX** lets robotics teams configure machines declaratively, compose spatial coordinate frames, plan collision-free 6-DOF and bimanual trajectories, validate dynamics in rigid-body physics, gate learned policies, and deploy to hardware — **100% locally on `127.0.0.1` with zero mandatory cloud dependency.**
+HIYELX lets you configure robots declaratively, plan collision-free 50 Hz trajectories, simulate physics, and control machines from Python — **100% locally on `127.0.0.1` with zero cloud requirement.**
 
-Every HIYELX machine is built around four composable concepts:
-
-- **Component** — A piece of hardware controlled by the machine (an arm, servo, traction motor, gripper, camera, LiDAR, or IMU).
-- **Service** — Higher-level software capabilities running over components (frame-aware motion planning, task planning, navigation, or local SQLite telemetry capture).
-- **Resource** — The unified term for any Component or Service configured on a machine.
-- **Module** — The built-in HAL adapter or external driver package that implements one or more resources without leaking vendor SDK types into application code.
-
-### Key Differentiators
-
-- **Single Spatial Source of Truth (`FrameTree` + `RobotDesign`):** Attach grippers, cameras, and sensors relative to any parent frame (`world → arm-1 → gripper-1`) in millimeters and orientation-vector degrees, or bind directly to versioned URDF + STL/GLB `RobotDesign` packages while keeping per-machine joint calibration isolated in `robot.yaml`.
-- **Dual Simulation Behind HAL:** Iterate with zero external dependencies in **50 Hz `HIYELX Pulse`** kinematics, then switch to **500 Hz `HIYELX Forge`** (`MuJoCo`) for rigid-body contact dynamics, frictional grasping, conveyors, 6-axis wrist force/torque telemetry, and multi-seed Domain Randomization CI (`hiyelx verify`).
-- **Ergonomic `hiyelx.Machine` Python SDK:** Write clean async Python in VS Code, Cursor, or your terminal (`from hiyelx import Machine`) that runs identically against an offline `robot.yaml`, HIYELX Studio's live 3D Scene over loopback, or physical actuators behind HAL.
-- **Physical-AI Safety & LeRobot `v2.1` Pipeline:** Filter external VLA, Diffusion, and ACT action chunks through fail-closed **`PolicyShield`** (`allow` / `clipped` / `safe_stop()`), synthesize multi-step workcell routines with **`HIYELX Cortex`**, and record validated **LeRobot `v2.1`** datasets without heavy ML dependencies in the core wheel.
+- **One Python SDK everywhere:** Write async Python with `from hiyelx import Machine` and run the same code against an offline `robot.yaml`, live HIYELX Studio over `127.0.0.1`, or physical actuators behind the HAL.
+- **Dual simulation behind HAL:** Start immediately with zero extra dependencies in **HIYELX Pulse (50 Hz kinematics)**, or enable **HIYELX Forge (500 Hz MuJoCo rigid-body physics)** when you need contact dynamics and CI verification.
+- **Safety & Physical-AI baseline:** Composable `world → parent → child` coordinate frames, fail-closed `PolicyShield`, reverse-DAG `safe_stop()`, local SQLite telemetry (`history.sqlite3`), and LeRobot `v2.1` dataset export.
 
 ---
 
 ## Quickstart
 
-Go from a clean macOS or Linux machine to a validated 6-DOF manipulator, Python SDK execution, `PolicyShield` safety audit, optional 500 Hz `HIYELX Forge` CI run, and local 3D Studio in minutes. Full walkthrough: [`docs/quickstart.md`](docs/quickstart.md).
+Requires **Python 3.12+**, [`uv`](https://docs.astral.sh/uv/), and **Node.js 20+ / `pnpm`** (for Studio UI).
+
+### 1. Install & Launch HIYELX Studio Locally
 
 ```bash
-# 1. Clone and sync the Python 3.12+ environment via uv
 git clone https://github.com/ulasusakli/hiyelx.git
 cd hiyelx
 uv sync --all-groups
 
-# 2. Scaffold a 6-DOF project, validate configuration, and inspect via hiyelx.Machine
-uv run hiyelx init my-arm --template 6-dof-arm --physics kinematic
-uv run hiyelx validate-config my-arm/hiyelx.yaml
-uv run python examples/machine_sdk_quickstart.py my-arm/hiyelx.yaml resources
-
-# 3. Audit fail-closed PolicyShield & (optional) run 500 Hz HIYELX Forge CI + LeRobot export
-uv run hiyelx policy test my-arm --scenario collision_block --json
-uv pip install -e ".[mujoco]"
-uv run hiyelx verify my-arm --seeds 5 --lerobot-out ./lerobot_ds --json
-uv run hiyelx dataset validate ./lerobot_ds --json
-
-# 4. Build and open HIYELX Studio locally on http://127.0.0.1:<port>/app/
+# Build the Studio web app once, then start local StudioHost on 127.0.0.1:8765
 pnpm --dir studio-app install --frozen-lockfile && pnpm --dir studio-app build
-uv run hiyelx studio --web
+uv run hiyelx studio --web --port 8765 --write-credentials api-key.json
 ```
 
-Optional extras remain strictly isolated so the core runtime wheel stays fast and lightweight:
+Open the printed `http://127.0.0.1:8765/app/#capability=...` Launch URL in your browser (or attach it on the **Connect** tab).
+
+### 2. Run from Your IDE
+
+Create a separate Python app in **VS Code, Cursor, or PyCharm** and install `hiyelx` from GitHub or your local clone *(until the PyPI release)*:
 
 ```bash
-uv pip install -e ".[mujoco]"       # HIYELX Forge 500 Hz rigid-body physics (MuJoCo 3.2+)
-uv pip install -e ".[pybullet]"     # PyBullet physics adapter
-uv pip install -e ".[kinematics]"   # Optional Pinocchio / Pink / SciPy solvers
+uv init my-robot-app && cd my-robot-app
+
+# Option A: Install from GitHub
+uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git"
+
+# Option B: Install directly from your local clone (offline, picks up local edits)
+# uv add --editable /path/to/hiyelx
+```
+
+Copy your `api-key.json` into `my-robot-app/`, create `pick_and_place.py` using the [**HIYELX Python Coding Standard**](docs/development/coding-standard.md), and run it while watching **Operate** in HIYELX Studio:
+
+```python
+from hiyelx import HiyelxProgram, MotionSpeed, Pose3D, RobotCell, Workpiece
+
+PICK = Pose3D(x=0.28, y=-0.10, z=0.16)
+PLACE = Pose3D(x=-0.24, y=0.14, z=0.12)
+CUBE = Workpiece(id="blue-cube", size_m=(0.048, 0.048, 0.048), color="#2563eb")
+
+
+class PickAndPlaceProgram(HiyelxProgram):
+    name = "discobolus-pick-and-place"
+    default_speed = MotionSpeed.NOMINAL
+    target_frame = "tool0"
+
+    async def setup(self, cell: RobotCell) -> None:
+        await cell.spawn(CUBE, at=PICK)
+        await cell.open_gripper()
+
+    async def run(self, cell: RobotCell) -> None:
+        async with cell.step("approach-pick"):
+            await cell.move_to(PICK.above(0.16), speed=MotionSpeed.CRUISE)
+
+        async with cell.step("grasp-cube"):
+            await cell.move_to(PICK, speed=MotionSpeed.PRECISION)
+            await cell.grasp(CUBE)
+            await cell.dwell(0.25)
+
+        async with cell.step("transfer"):
+            await cell.move_to(PICK.above(0.16), speed=MotionSpeed.NOMINAL)
+            await cell.move_to(PLACE.above(0.16), speed=MotionSpeed.CRUISE)
+
+        async with cell.step("release-cube"):
+            await cell.move_to(PLACE, speed=MotionSpeed.PRECISION)
+            await cell.release(CUBE, at=PLACE, color="#10b981")
+            await cell.dwell(0.25)
+            await cell.move_to(PLACE.above(0.16), speed=MotionSpeed.NOMINAL)
+
+    async def teardown(self, cell: RobotCell) -> None:
+        await cell.home(speed=MotionSpeed.NOMINAL)
+
+
+if __name__ == "__main__":
+    PickAndPlaceProgram.execute()
+```
+
+```bash
+uv run python pick_and_place.py             # Smooth real-time execution on StudioHost
+uv run python pick_and_place.py --speed 0.5 # Half-speed commissioning run
+uv run python pick_and_place.py --config robot.yaml  # Headless offline run
 ```
 
 ---
 
-## How It Works
+## HIYELX Studio
 
-### 1. Declare Components & Coordinate Frames (`robot.yaml`)
+HIYELX Studio organizes robot workflows into four focused sections:
 
-Place `arm-1` at the `world` origin and mount `gripper-1` `+196 mm` along `arm-1`'s flange Z-axis with an explicit bounding volume. The 3D Scene, inverse kinematics solver, collision planner, and MuJoCo MJCF compiler all read this exact frame tree:
+| Section | What You Do Here |
+|---|---|
+| **1. Configure** | `Topology · Builder · Code` — Manage local host status, assemble HAL components & coordinate frames, pick a workcell template, and edit `robot.yaml` / `environment.yaml` with live URDF preview. |
+| **2. Connect** | 3-step onboarding: attach `StudioHost`, copy IDE setup & `api-key.json`, verify with `Ping` / quick test actions, and run starter Python templates. |
+| **3. Operate** | Full-bleed Light/Dark 3D stage with a 3-tab drawer (`Live · Control · Scene`), real-time **IDE Command Stream**, 50 Hz trajectory preview, manual jog, and always-accessible `Safe Stop`. |
+| **4. Observe** | Inspect live SSE telemetry (`Monitor`), replay persisted `history.sqlite3` runs (`Replay`), and diagnose faults (`Diagnostics`). |
 
-```yaml
-schema_version: "2"
-backend: sim
-physics_engine: kinematic
-robot:
-  id: palletizer-101
-  name: Palletizer 101
-  version: "1.0.0"
-components:
-  - id: arm-1
-    category: actuator
-    model: sim.arm
-    frame:
-      parent: world
-      translation: { x: 0, y: 0, z: 0 }
-      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
-    settings:
-      arm-model: discobolus-a6
-      simulate-time: true
-      speed: 1.5
-  - id: gripper-1
-    category: actuator
-    model: sim.gripper
-    frame:
-      parent: arm-1
-      translation: { x: 0, y: 0, z: 196 }
-      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
-      geometry: { type: box, x: 70, y: 90, z: 130 }
-    settings:
-      grab_delay_ms: 250
-      max_aperture_m: 0.08
-```
+---
 
-### 2. Drive the Machine from Python (`from hiyelx import Machine`)
+## Flagship Robots
 
-Pass a local YAML path for direct in-process execution, or pass a live Studio loopback URL (`http://127.0.0.1:<port>`) with `api_key_file="api-key.json"` to move Studio's 3D Scene in real time:
+Every workspace includes **5 `@hiyelx Verified` robot platforms** (plus blank machines and `.urdf`/`.zip` import):
 
-```python
-import asyncio
-from hiyelx import Machine
-
-
-async def main() -> None:
-    async with await Machine.connect("robot.yaml") as machine:
-        print("Resources:", await machine.resources())
-        print("Controllable frames:", await machine.motion.frames())
-
-        # Solve frame-aware IK & collision checks for gripper-1 (+196 mm offset included)
-        await machine.motion.move_to(0.42, 0.05, 0.35, frame="gripper-1")
-        await machine.gripper("gripper-1").close()
-        await machine.arm("arm-1").zero()
-
-
-asyncio.run(main())
-```
+| Robot | Reference | Type |
+|---|---|---|
+| **HIYELX Discobolus A6** | `community/hiyelx/discobolus-a6@1.0.0` | 6-DOF industrial collaborative arm |
+| **HIYELX Kouros S5** | `community/hiyelx/kouros-s5@1.0.0` | 5-DOF compact desktop manipulator |
+| **HIYELX Laocoon B8** | `community/hiyelx/laocoon-b8@1.0.0` | `2×4-DOF` bimanual dual-arm platform |
+| **HIYELX Lagari R2** | `community/hiyelx/lagari-r2@1.0.0` | Differential-drive autonomous mobile rover (AMR) |
+| **HIYELX Hera M6** | `community/hiyelx/hera-m6@1.0.0` | Mobile manipulator (`AMR + 6-DOF arm`) |
 
 ---
 
@@ -143,171 +145,66 @@ asyncio.run(main())
 
 ```mermaid
 flowchart TB
-    subgraph Clients["Developer & Operator Clients"]
-        PySDK["Python Application\nfrom hiyelx import Machine"]
-        WebStudio["HIYELX Studio (studio-app/)\nConfigure · Motion · Simulate · Observe"]
-    end
+    IDE["Your Python IDE\nfrom hiyelx import Machine"]
+    Studio["HIYELX Studio (studio-app/)\nConfigure · Connect · Operate · Observe"]
+    Host["Local StudioHost (127.0.0.1)\nCapability Token · Machine Bridge · SSE"]
+    Core["HIYELX Core (src/hiyelx/)\nConfig v2/v3 · FrameTree · 50 Hz Motion · PolicyShield · Runtime"]
+    HAL["Hardware & Physics Abstraction Layer (HAL)\nPulse (50 Hz) · Forge (500 Hz MuJoCo) · Hardware Drivers"]
 
-    Bridge["Loopback StudioHost & Machine Bridge\n127.0.0.1 · 256-Bit Capability Token · SSE · Typed RPC"]
-
-    subgraph Kernel["HIYELX Core Stack (src/hiyelx/)"]
-        Cfg["Config v2/v3 & FrameTree\nrobot.yaml · hiyelx.yaml · RobotDesign"]
-        Plan["Kinematics & 6-Stage Motion\nHIYELXSolver · MultiLimb · BiRRT · CHOMP · TOPP-RA"]
-        AI["Embodied-AI Safety & Data\nPolicyShield · LeRobot v2.1 · HIYELX Cortex"]
-        RT["Deterministic Runtime Kernel\nKahn DAG · Deadlines · Ordered safe_stop() · history.sqlite3"]
-    end
-
-    subgraph HAL["Hardware & Physics Abstraction Layer (HAL)"]
-        Pulse["HIYELX Pulse\n50 Hz Zero-Dep Kinematics"]
-        Forge["HIYELX Forge\n500 Hz MuJoCo Contact Physics"]
-        Drivers["Hardware Drivers & gRPC\nDYNAMIXEL XL430 · External Driver SDK"]
-    end
-
-    PySDK <-->|"Direct YAML or 127.0.0.1"| Bridge
-    WebStudio <-->|"127.0.0.1 Loopback"| Bridge
-    PySDK --> RT
-    Bridge --> Kernel
-    Cfg --> RT
-    Plan --> RT
-    AI --> RT
-    RT --> Pulse
-    RT --> Forge
-    RT --> Drivers
+    IDE <-->|"127.0.0.1 or direct robot.yaml"| Host
+    Studio <-->|"127.0.0.1"| Host
+    Host --> Core
+    IDE --> Core
+    Core --> HAL
 ```
 
-> **Single Execution Authority:** HIYELX Studio configures, plans, simulates, and observes; **HIYELX Runtime** is the sole authority permitted to lock devices, apply joint calibration, arbitrate commands, and execute `safe_stop()`.
-
-### Core Platform Subsystems
-
-Full module boundaries and public API contracts are documented in [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md):
-
-| Subsystem | Package / Path | Summary |
-|---|---|---|
-| **Runtime & Safety Kernel** | `src/hiyelx/runtime/`, `resources/`, `rpc/` | Topological Kahn DAG startup/rollback, operation deadlines, reverse-order `safe_stop()`, private Unix control socket, gRPC, and offline SQLite WAL `history.sqlite3` |
-| **HAL & External Driver SDK** | `src/hiyelx/core/`, `components/`, `presets/`, `drivers/`, `sdk/` | Capability-typed `Motor` & `CalibratedMotor` (`< 1e-4 rad` 3-way parity), 10 composable `@hiyelx` resources, DYNAMIXEL XL430 Protocol 2.0 driver, and `hiyelx scaffold motor-driver` |
-| **Config (`v2`/`v3`) & Frame System** | `src/hiyelx/config/`, `motion/frames.py`, `packages/config-engine` | Strict Pydantic v2 / Zod schemas for single-machine `robot.yaml` and multi-part `hiyelx.yaml` with cycle-checked `world → parent → child` coordinate frames |
-| **`RobotDesign` Registry & Binding** | `src/hiyelx/design/`, `library/` | Versioned URDF + STL/GLB design packages across `community`, `workspace`, and `local` scopes with machine-local `bind_to` and joint `calibration` |
-| **Kinematics & 6-Stage Motion** | `src/hiyelx/kinematics/`, `motion/`, `packages/kinematics-engine` | 6-DOF SE(3) DLS IK, branching `MultiLimbKinematics` with cross-arm self-collision, `BiRRT-Connect → CHOMP → 50 Hz TOPP-RA`, SHA-256 `MotionPlanSnapshot`, and 2D Hybrid A* |
-| **Dual Physics (`Pulse` & `Forge`)** | `src/hiyelx/simulation/` | Built-in 50 Hz `HIYELX Pulse` + optional 500 Hz `HIYELX Forge` (`MuJoCo`), Computed Torque / PID / Impedance laws, 6-axis Wrist F/T, and headless `hiyelx verify` CI |
-| **`hiyelx.Machine` Python SDK** | `src/hiyelx/client.py`, `studio/machine_bridge.py` | Async `Machine`, `ArmClient`, `GripperClient`, and `MotionClient` with dual offline YAML and live `127.0.0.1` Studio 3D Scene synchronization |
-| **Embodied-AI (`PolicyShield` & Cortex)** | `src/hiyelx/policy/`, `kinematics-engine/src/cortex.ts` | Fail-closed `PolicyShield` / `MultiLimbPolicyShield`, zero-dependency **LeRobot `v2.1`** recorder/validator, and **`HIYELX Cortex`** natural-language task planner |
-| **HIYELX Studio Workbench** | `src/hiyelx/studio/`, `studio-app/` | Unified local (`127.0.0.1`) and cloud React/TypeScript RDE organized as `Workspace → Location (Team) → Machine` |
+- **Local-First:** No cloud account, network connection, or external control plane is required.
+- **HAL Isolation:** Vendor SDKs (`mujoco`, `dynamixel-sdk`, external drivers) stay strictly behind HAL adapters.
 
 ---
 
-## Verified Reference Platforms (`@hiyelx`)
+## CLI & Optional Extras
 
-Every workspace includes **5 `@hiyelx Verified` robot platforms** (alongside clean blank-machine composition and 1-click `.urdf` / `.zip` CAD import):
+Most-used commands (full reference in [`docs/development/cli-and-python-sdk.md`](docs/development/cli-and-python-sdk.md)):
 
-| Platform | Canonical Reference | Architecture & Use Case |
-|---|---|---|
-| **HIYELX Discobolus A6** | `community/hiyelx/discobolus-a6@1.0.0` | 6-DOF spherical-wrist industrial manipulator (`780 mm` reach, `tool0` + wrist camera & F/T mounts) |
-| **HIYELX Kouros S5** | `community/hiyelx/kouros-s5@1.0.0` | Compact 5-DOF benchtop manipulator with parallel jaw gripper (`460 mm` reach) |
-| **HIYELX Laocoon B8** | `community/hiyelx/laocoon-b8@1.0.0` | Dual-arm `2×4-DOF` bimanual tabletop platform with cross-limb self-collision protection |
-| **HIYELX Nike R2** | `community/hiyelx/nike-r2@1.0.0` | Differential-drive autonomous mobile rover (BLDC traction, encoders, 2D LiDAR, IMU, front camera) |
-| **HIYELX Apollo G2** | `community/hiyelx/apollo-g2@1.0.0` | 2-axis optical pan-tilt stabilization and vision gimbal |
+```bash
+uv run hiyelx studio --web --port 8765 --write-credentials api-key.json  # Start Studio + write api-key.json
+uv run hiyelx init my-arm --template 6-dof-arm                           # Scaffold a local robot project
+uv run hiyelx validate-config my-arm/hiyelx.yaml                         # Validate robot.yaml (v2) / hiyelx.yaml (v3)
+uv run hiyelx policy test my-arm --scenario collision_block --json       # Audit PolicyShield safety gates
+uv run hiyelx verify my-arm --seeds 5 --lerobot-out ./lerobot_ds --json  # Headless Forge CI + LeRobot v2.1 export
+uv run hiyelx runtime start my-arm/hiyelx.yaml                           # Run deterministic local runtime
+```
 
----
+Optional extras (core install stays lightweight):
 
-## HIYELX Studio
-
-HIYELX Studio structures everyday robotics engineering into four focused stages:
-
-| Stage | Workspace | Core Workflow |
-|---|---|---|
-| **1. Configure** | `Connection · Builder · Code` | Select `HIYELX Pulse` or `HIYELX Forge`, copy `api-key.json` and a ready-to-run `hiyelx.Machine` script, assemble resources & coordinate frames (`Form` or `JSON`), author geometric workcell zones, run the 3-step `GuidedCalibrationWizard`, and review `robot.yaml` / `hiyelx.yaml` / `diff.patch`. |
-| **2. Motion** | Machine-Scoped 3D Scene | Inspect the live `World → Arm → Gripper` frame axes, pick any mounted `Target motion frame` (`TCP [gripper-1]`), jog with the 6-DOF gizmo, generate pick-and-place routines via **`HIYELX Cortex`**, and plan 50 Hz trajectories via Python `HiyelxMotionService`. |
-| **3. Simulate** | `Run · Physics · Faults` | Execute plans in `HIYELX Pulse` or 500 Hz `HIYELX Forge`, run the 5-seed Domain Randomization CI suite, export **LeRobot `v2.1`** episodes, inject hardware/network faults → `safe_stop()`, and audit **`PolicyShield Gate`**. |
-| **4. Observe & Connect** | `Python SDK · Replay · Monitor` | Jump to `Python SDK` connection credentials in 1 click from any tab, watch live external Python commands move the 3D robot, monitor 15–30 Hz SSE telemetry, and replay `history.sqlite3` runs directly into `HIYELX Forge`. |
-
----
-
-## CLI & Python SDK
-
-Complete reference: [`docs/development/cli-and-python-sdk.md`](docs/development/cli-and-python-sdk.md).
-
-| Command | Purpose |
-|---|---|
-| `hiyelx init <name> --template 6-dof-arm` | Scaffold a local simulation-first robot project (`4-dof-arm`, `6-dof-arm`, `diff-drive`, `gimbal`, `blank`) |
-| `hiyelx validate-config <path>` | Fail-closed validation of `robot.yaml` (`v2`) or multi-part `hiyelx.yaml` (`v3`) |
-| `hiyelx studio --web` | Launch local `StudioHost` (`127.0.0.1`, ephemeral capability token) and open HIYELX Studio |
-| `hiyelx design import\|check\|list\|publish\|bind` | Import `.urdf`/`.zip` packages, validate meshes/mounts, browse `local/workspace/community`, and generate bound configs |
-| `hiyelx motion plan\|verify\|execute\|benchmark` | Plan, verify, execute, and benchmark SHA-256 signed 50 Hz motion trajectories |
-| `hiyelx verify <path> --seeds 5 --lerobot-out <dir>` | Headless `HIYELX Forge` Domain Randomization CI gate and synthetic LeRobot `v2.1` dataset export |
-| `hiyelx policy test <path> --scenario <name>` | Probe `PolicyShield` across `nominal`, `limit_clip`, `collision_block`, and fault scenarios |
-| `hiyelx dataset validate <dir>` | Structural and statistical validation of LeRobot `v2.1` dataset directories |
-| `hiyelx runtime start\|status\|preview\|stop\|runs\|events` | Manage foreground local runtime sessions and query durable `history.sqlite3` records |
-| `hiyelx deploy plan\|provision-defaults` | Validate multi-part rollout plans and emit `hiyelx-defaults.json` provisioning manifests |
-| `hiyelx scaffold motor-driver <dir>` | Generate an isolated external HAL motor driver package with software compliance tests |
-
----
-
-## Repository Structure
-
-```text
-hiyelx/
-├── .github/          # CI Quality Gate (Ubuntu/macOS + Forge MuJoCo), CODEOWNERS & PR/Issue templates
-├── docs/             # Quickstart, Architecture, SDK/CLI Reference, Roadmap, Project Plan & ADRs (0001–0008)
-├── examples/         # Reference YAML configs, loopback gRPC client & machine_sdk_quickstart.py
-├── proto/            # Versioned loopback gRPC contracts (proto/hiyelx/v1/motor.proto)
-├── scripts/          # Protobuf codegen & isolated non-editable wheel verifiers
-├── src/hiyelx/       # Python 3.12+ Runtime, HAL, Frame System, Design Registry, Motion, Forge, Policy, SDK & StudioHost
-├── studio-app/       # TypeScript/React HIYELX Studio monorepo (packages/, features/, apps/desktop/, tests/)
-└── tests/            # Python unit, integration, StudioHost & opt-in (-m hardware) acceptance suites
+```bash
+uv pip install -e ".[mujoco]"      # HIYELX Forge 500 Hz MuJoCo physics
+uv pip install -e ".[pybullet]"    # PyBullet physics adapter
+uv pip install -e ".[kinematics]"  # Pinocchio / Pink / SciPy solvers
 ```
 
 ---
 
-## Roadmap
-
-Detailed deliverables and exit criteria: [`PRESEED.md`](PRESEED.md) · [`docs/ROADMAP.md`](docs/ROADMAP.md) · [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md).
-
-| Milestone | Scope | Status |
-|---|---|---|
-| **`v1.0.0`** | Deterministic local Runtime, 6-Stage Motion, **`HIYELX Forge`** (500 Hz MuJoCo), `hiyelx verify` CI, Real-to-Sim, **`PolicyShield` + LeRobot `v2.1`** | **Shipped (Tagged)** |
-| **`v1.1.0`** | Single-source URDF **`RobotDesign`** (`mounts` + STL/GLB meshes), branching Forge & Three.js loader, scoped **`Community / Workspace / Local`** Registry | **Shipped** |
-| **`v1.2.5`** | 3-way calibrated Runtime (`< 1e-4 rad`), `MultiLimbKinematics`, **Component Frame System**, **`hiyelx.Machine` SDK** + live 3D bridge, frame-aware Motion/Forge, **5 `@hiyelx` platforms** & **`HIYELX Cortex`** | **Shipped (Current)** |
-| **`v1.3`** | Signed portable motion route bundles (`routes/*.yaml`), multi-machine workspace simulation stage, `Camera` / `IMU` / `Base` SDK clients | **Next** |
-| **`v1.5`** | Energized physical bench validation (`XL430`, `STS3215`, `CAN`), USB Camera & Serial IMU HAL drivers, SSH/`systemd` `hiyelx deploy` & HIL Real-to-Sim fidelity reports | **Planned (Hardware Gate)** |
-| **`v2.0`** | Optional local `OnnxPolicyAdapter` (`hiyelx[onnx]`), production `auth.hiyelx.com` + Team RBAC, opt-in mTLS Fleet Relay, remote Verified Registry & Rust/C++ RT HAL bridge | **Target** |
-
----
-
-## Quality Gate
-
-Every change must pass the full local verification suite before merge:
+## Development & Verification
 
 ```bash
 uv run ruff check .
 uv run pyright
 TMPDIR=/tmp uv run pytest
-TMPDIR=/tmp uv run python scripts/verify_clean_install.py
-pnpm --dir studio-app typecheck && pnpm --dir studio-app test && pnpm --dir studio-app build && pnpm --dir studio-app build:cloud
+pnpm --dir studio-app typecheck && pnpm --dir studio-app test && pnpm --dir studio-app build
 ```
-
----
 
 ## Documentation
 
-| Guide | Description |
-|---|---|
-| [`docs/README.md`](docs/README.md) | Complete documentation index and recommended reading order |
-| [`docs/quickstart.md`](docs/quickstart.md) | 10-minute end-to-end tutorial (CLI, `hiyelx.Machine`, Forge CI, LeRobot & Studio) |
-| [`docs/development/cli-and-python-sdk.md`](docs/development/cli-and-python-sdk.md) | `from hiyelx import Machine` Python SDK & 14-command `hiyelx` CLI reference |
-| [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md) | Deep technical specification of HIYELX's 9 core modules and public contracts |
-| [`docs/architecture/system-architecture.md`](docs/architecture/system-architecture.md) | Runtime kernel, HAL, Frame System, loopback `StudioHost` & security boundaries |
-| [`docs/architecture/motion-and-simulation.md`](docs/architecture/motion-and-simulation.md) | Frame-aware 6-stage motion, `HIYELX Pulse` vs. `HIYELX Forge`, CI & `PolicyShield` |
-| [`docs/architecture/studio-and-workspace.md`](docs/architecture/studio-and-workspace.md) | 3-tier workspace hierarchy, 4-stage Studio workflow & monorepo package map |
-| [`docs/development/driver-sdk.md`](docs/development/driver-sdk.md) · [`docs/hardware/dynamixel-xl430.md`](docs/hardware/dynamixel-xl430.md) | External HAL driver authoring guide & DYNAMIXEL XL430 reference hardware contract |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) · [`docs/PROJECT_PLAN.md`](docs/PROJECT_PLAN.md) · [`PRESEED.md`](PRESEED.md) | Milestone roadmap, Work Breakdown Structure, exit gates & Pre-Seed operating charter |
-| [`docs/decisions/README.md`](docs/decisions/README.md) | Architecture Decision Records (`ADR 0001`–`0008`) |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · [`CHANGELOG.md`](CHANGELOG.md) | Contribution guidelines, security & safety policy, and release changelog |
+- [Documentation Index](docs/README.md) · [10-Minute Quickstart](docs/quickstart.md)
+- [HIYELX Python Coding Standard](docs/development/coding-standard.md) · [CLI & Python SDK Reference](docs/development/cli-and-python-sdk.md)
+- [System Architecture](docs/architecture/system-architecture.md) · [Core Modules](docs/architecture/preseed-modules.md) · [ADRs](docs/decisions/README.md)
+- [Pre-Seed Charter](PRESEED.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
----
+## Safety Notice
 
-## Safety & Engineering Boundary
-
-HIYELX's Pre-Flight gates, collision checks, operation deadlines, `PolicyShield`, and `safe_stop()` provide a deterministic best-effort software engineering baseline. **HIYELX is not a certified functional-safety controller (e.g., ISO 13849 / IEC 61508)** and Python user space does not provide hard real-time execution guarantees. Always maintain an independent physical emergency stop and power cutoff when operating real actuators.
+HIYELX's collision checks, `PolicyShield`, operation deadlines, and `safe_stop()` are a best-effort software engineering baseline. **HIYELX is not a certified functional-safety controller (e.g., ISO 13849 / IEC 61508).** Always keep an independent physical emergency stop and power cutoff when operating real hardware.
 
 ## License
 

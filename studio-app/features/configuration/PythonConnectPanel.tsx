@@ -312,21 +312,30 @@ export function PythonConnectPanel({
     const placeX = robotLabel === "Kouros S5" ? -0.18 : isBimanual ? 0.26 : -0.24;
     const placeY = isBimanual ? -0.18 : 0.14;
     const placeZ = isBimanual ? 0.28 : 0.12;
-    const liftZ = Number((Math.max(pickZ, placeZ) + 0.16).toFixed(2));
+    const approachDz = 0.16;
 
-    const helloCode = `"""First handshake & resource discovery for ${machine.name}."""
-import asyncio
-from hiyelx import Machine
+    const helloCode = `"""HIYELX Standard Handshake & Inspection for ${machine.name}."""
 
-async def main() -> None:
-    async with await Machine.connect(api_key_file="api-key.json") as machine:
-        state = await machine.state()
-        print(f"Connected: {state.machine_name} (rev={state.revision})")
-        print("Resources:", await machine.resources())
-        print("Target frames:", await machine.motion.frames())
+from hiyelx import HiyelxProgram, MotionSpeed, RobotCell
+
+
+class HelloRobotProgram(HiyelxProgram):
+    name = "${machine.slug}-hello"
+    default_speed = MotionSpeed.PRECISION
+    arm_id = "${armId}"
+    gripper_id = "${gripperId}"
+    target_frame = "${targetFrameId}"
+
+    async def run(self, cell: RobotCell) -> None:
+        async with cell.step("inspect-machine"):
+            state = await cell.state()
+            print(f"Connected: {state.machine_name} (rev={state.revision})")
+            print("Resources:", [r.id for r in state.resources])
+            print("Target frame:", cell.target_frame)
+
 
 if __name__ == "__main__":
-    asyncio.run(main())`;
+    HelloRobotProgram.execute()`;
 
     let primaryTemplate: StarterTemplateSpec;
     if (isPureAmr) {
@@ -334,120 +343,155 @@ if __name__ == "__main__":
         id: "primary_motion",
         label: "Navigation Patrol",
         filename: "navigate_patrol.py",
-        goal: "Drive a 3-waypoint autonomous loop and watch the rover move live in Operate.",
+        goal: "Smoothly glide across a 3-station autonomous loop using Pose2D & MotionSpeed.",
         runCommand: "uv run python navigate_patrol.py",
         expectedOutput:
-          "Navigating -> station-a -> station-b -> origin\nPatrol finished at: pose(x=0.00, y=0.00, theta=0.00)",
-        code: `"""First autonomous waypoint loop for ${machine.name}."""
-import asyncio
-from hiyelx import Machine
+          "▶ station-a → ✓ station-a (2.85s)\n▶ station-b → ✓ station-b (3.10s)\nProgram completed cleanly.",
+        code: `"""Smooth 2D autonomous patrol for ${machine.name} (HIYELX Coding Standard)."""
 
-WAYPOINTS = [
-    ("station-a", 0.85, 0.50, 0.0),
-    ("station-b", 0.80, -0.55, -1.57),
-    ("origin", 0.0, 0.0, 0.0),
-]
+from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, RobotCell
 
-async def run_patrol() -> None:
-    async with await Machine.connect(api_key_file="api-key.json") as machine:
-        base = machine.base("mobile-base")
-        try:
-            for name, x, y, theta in WAYPOINTS:
-                print(f"Navigating -> {name} ({x:.2f} m, {y:.2f} m)")
-                await base.move_to(x, y, theta=theta, label=name)
-            await base.stop()
-            print("Patrol finished at:", await base.pose())
-        except Exception as exc:
-            await machine.safe_stop(reason=f"patrol error: {exc}")
-            raise
+ROUTE: tuple[tuple[str, Pose2D], ...] = (
+    ("station-a", Pose2D(x=0.85, y=0.50, heading_deg=0.0)),
+    ("station-b", Pose2D(x=0.80, y=-0.55, heading_deg=-90.0)),
+    ("home-dock", Pose2D(x=0.0, y=0.0, heading_deg=0.0)),
+)
+
+
+class NavigationPatrolProgram(HiyelxProgram):
+    name = "${machine.slug}-patrol"
+    default_speed = MotionSpeed.NOMINAL
+    base_id = "mobile-base"
+
+    async def run(self, cell: RobotCell) -> None:
+        for step_name, waypoint in ROUTE:
+            async with cell.step(step_name):
+                await cell.drive_to(waypoint, speed=MotionSpeed.NOMINAL)
+                await cell.dwell(0.35)
+
+    async def teardown(self, cell: RobotCell) -> None:
+        await cell.base.stop()
+
 
 if __name__ == "__main__":
-    asyncio.run(run_patrol())`,
+    NavigationPatrolProgram.execute()`,
       };
     } else if (isMobileManipulator) {
       primaryTemplate = {
         id: "primary_motion",
         label: "Mobile Tending",
         filename: "mobile_tending.py",
-        goal: "Drive to Infeed, grasp a billet, carry it to the CNC dock, and return home.",
+        goal: "Smoothly drive to Infeed, grasp a billet at precision speed, tend the CNC dock, and return home.",
         runCommand: "uv run python mobile_tending.py",
         expectedOutput:
-          "Transit -> Infeed Shelf (pick) -> CNC Dock (load)\nMobile tending cycle complete!",
-        code: `"""First mobile tending cycle for ${machine.name}."""
-import asyncio
-from hiyelx import Machine
+          "▶ drive-to-infeed → ▶ grasp-billet → ▶ drive-to-cnc → ▶ load-billet\nProgram completed cleanly.",
+        code: `"""Smooth mobile tending cycle for ${machine.name} (HIYELX Coding Standard)."""
 
-async def tend_machine() -> None:
-    async with await Machine.connect(api_key_file="api-key.json") as machine:
-        base = machine.base("mobile-base")
-        arm = machine.arm("${armId}")
-        gripper = machine.gripper("${gripperId}")
-        try:
-            await machine.world.set_box("billet", 0.70, 0.35, 0.36, size_m=(0.05, 0.05, 0.045), color="#2563eb")
-            await base.move_to(0.45, 0.35, theta=0.0, label="infeed")
-            await machine.motion.move_to(0.28, 0.0, 0.36, frame="${targetFrameId}", stream=True, label="pick")
-            await gripper.close()
-            await machine.world.attach_box("billet", parent="${gripperId}", z_offset_m=0.04, size_m=(0.05, 0.05, 0.045))
-            await arm.zero()
-            await base.move_to(0.45, -0.35, theta=0.0, label="cnc-dock")
-            await machine.motion.move_to(0.28, 0.0, 0.36, frame="${targetFrameId}", stream=True, label="place")
-            await gripper.open()
-            await machine.world.set_box("billet", 0.70, -0.35, 0.36, size_m=(0.05, 0.05, 0.045), color="#10b981")
-            await arm.zero()
-            print("Mobile tending cycle complete!")
-        except Exception as exc:
-            await machine.safe_stop(reason=f"mobile_tending error: {exc}")
-            raise
+from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, Pose3D, RobotCell, Workpiece
+
+INFEED_DOCK = Pose2D(x=0.45, y=0.35, heading_deg=0.0)
+CNC_DOCK = Pose2D(x=0.45, y=-0.35, heading_deg=0.0)
+REACH_POSE = Pose3D(x=0.28, y=0.0, z=0.36)
+BILLET = Workpiece(id="billet", size_m=(0.05, 0.05, 0.045), color="#2563eb")
+
+
+class MobileTendingProgram(HiyelxProgram):
+    name = "${machine.slug}-tending"
+    default_speed = MotionSpeed.NOMINAL
+    arm_id = "${armId}"
+    gripper_id = "${gripperId}"
+    base_id = "mobile-base"
+    target_frame = "${targetFrameId}"
+
+    async def setup(self, cell: RobotCell) -> None:
+        await cell.spawn(BILLET, at=Pose3D(x=0.70, y=0.35, z=0.36))
+        await cell.open_gripper()
+
+    async def run(self, cell: RobotCell) -> None:
+        async with cell.step("drive-to-infeed"):
+            await cell.drive_to(INFEED_DOCK, speed=MotionSpeed.NOMINAL)
+
+        async with cell.step("grasp-billet"):
+            await cell.move_to(REACH_POSE.above(0.10), speed=MotionSpeed.NOMINAL)
+            await cell.move_to(REACH_POSE, speed=MotionSpeed.PRECISION)
+            await cell.grasp(BILLET)
+            await cell.dwell(0.25)
+            await cell.home(speed=MotionSpeed.NOMINAL)
+
+        async with cell.step("drive-to-cnc"):
+            await cell.drive_to(CNC_DOCK, speed=MotionSpeed.NOMINAL)
+
+        async with cell.step("load-billet"):
+            await cell.move_to(REACH_POSE, speed=MotionSpeed.PRECISION)
+            await cell.release(BILLET, at=Pose3D(x=0.70, y=-0.35, z=0.36), color="#10b981")
+            await cell.dwell(0.25)
+
+    async def teardown(self, cell: RobotCell) -> None:
+        await cell.home(speed=MotionSpeed.NOMINAL)
+
 
 if __name__ == "__main__":
-    asyncio.run(tend_machine())`,
+    MobileTendingProgram.execute()`,
       };
     } else {
       primaryTemplate = {
         id: "primary_motion",
         label: "Basic Pick & Place",
         filename: "pick_and_place.py",
-        goal: "Spawn a cube, pick it up, move across the cell, release it, and return to zero.",
+        goal: "Smooth, real-time S-curve pick & place using HiyelxProgram, Pose3D, MotionSpeed & automatic safe_stop().",
         runCommand: "uv run python pick_and_place.py",
         expectedOutput:
-          "Spawned blue-cube · pick → grasp → place\nPick & Place cycle complete!",
-        code: `"""First Pick & Place movement for ${machine.name}."""
-import asyncio
-from hiyelx import Machine
+          "▶ approach-pick → ▶ grasp-cube → ▶ transfer → ▶ release-cube\nProgram completed cleanly.",
+        code: `"""Smooth Pick & Place for ${machine.name} (HIYELX Coding Standard)."""
 
-PICK_POS = (${pickX}, ${pickY}, ${pickZ})   # meters (X, Y, Z)
-PLACE_POS = (${placeX}, ${placeY}, ${placeZ})
-SAFE_Z = ${liftZ}
+from hiyelx import HiyelxProgram, MotionSpeed, Pose3D, RobotCell, Workpiece
 
-async def run_pick_and_place() -> None:
-    async with await Machine.connect(api_key_file="api-key.json") as machine:
-        arm = machine.arm("${armId}")
-        gripper = machine.gripper("${gripperId}")
-        try:
-            await machine.world.set_box("blue-cube", *PICK_POS, size_m=(0.048, 0.048, 0.048), color="#2563eb")
-            await gripper.open()
-            await machine.motion.move_to(PICK_POS[0], PICK_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="pre-pick")
-            await machine.motion.move_to(*PICK_POS, frame="${targetFrameId}", stream=True, label="pick")
-            await gripper.close()
-            await machine.world.attach_box("blue-cube", parent="${gripperId}", z_offset_m=0.04, size_m=(0.048, 0.048, 0.048))
-            await machine.motion.move_to(PICK_POS[0], PICK_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="lift")
-            await machine.motion.move_to(PLACE_POS[0], PLACE_POS[1], SAFE_Z, frame="${targetFrameId}", stream=True, label="pre-place")
-            await machine.motion.move_to(*PLACE_POS, frame="${targetFrameId}", stream=True, label="place")
-            await gripper.open()
-            await machine.world.set_box("blue-cube", *PLACE_POS, size_m=(0.048, 0.048, 0.048), color="#10b981")
-            await arm.zero()
-            print("Pick & Place cycle complete!")
-        except Exception as exc:
-            await machine.safe_stop(reason=f"pick_and_place error: {exc}")
-            raise
+PICK = Pose3D(x=${pickX}, y=${pickY}, z=${pickZ})          # meters (X, Y, Z)
+PLACE = Pose3D(x=${placeX}, y=${placeY}, z=${placeZ})
+CUBE = Workpiece(id="blue-cube", size_m=(0.048, 0.048, 0.048), color="#2563eb")
+
+
+class PickAndPlaceProgram(HiyelxProgram):
+    name = "${machine.slug}-pick-and-place"
+    default_speed = MotionSpeed.NOMINAL
+    arm_id = "${armId}"
+    gripper_id = "${gripperId}"
+    target_frame = "${targetFrameId}"
+
+    async def setup(self, cell: RobotCell) -> None:
+        await cell.spawn(CUBE, at=PICK)
+        await cell.open_gripper()
+
+    async def run(self, cell: RobotCell) -> None:
+        async with cell.step("approach-pick"):
+            await cell.move_to(PICK.above(${approachDz}), speed=MotionSpeed.CRUISE)
+
+        async with cell.step("grasp-cube"):
+            await cell.move_to(PICK, speed=MotionSpeed.PRECISION)
+            await cell.grasp(CUBE)
+            await cell.dwell(0.25)
+
+        async with cell.step("transfer"):
+            await cell.move_to(PICK.above(${approachDz}), speed=MotionSpeed.NOMINAL)
+            await cell.move_to(PLACE.above(${approachDz}), speed=MotionSpeed.CRUISE)
+
+        async with cell.step("release-cube"):
+            await cell.move_to(PLACE, speed=MotionSpeed.PRECISION)
+            await cell.release(CUBE, at=PLACE, color="#10b981")
+            await cell.dwell(0.25)
+            await cell.move_to(PLACE.above(${approachDz}), speed=MotionSpeed.NOMINAL)
+
+    async def teardown(self, cell: RobotCell) -> None:
+        await cell.home(speed=MotionSpeed.NOMINAL)
+
 
 if __name__ == "__main__":
-    asyncio.run(run_pick_and_place())`,
+    PickAndPlaceProgram.execute()`,
       };
     }
 
     const quickLines = [
-      `"""Quick single-command CLI for ${machine.name}."""`,
+      `"""Smooth single-command CLI for ${machine.name}."""`,
       "import asyncio",
       "import sys",
       "from hiyelx import Machine",
@@ -461,23 +505,23 @@ if __name__ == "__main__":
     if (hasArm) {
       quickLines.push(
         '        elif cmd == "wave":',
-        `            await machine.arm("${armId}").move_joints([0, -45, -30, 0, 60, 0], label="wave")`,
+        `            await machine.arm("${armId}").move_joints([0, -45, -30, 0, 60, 0], smooth=True, speed=0.45, label="wave")`,
         '        elif cmd == "zero":',
-        `            await machine.arm("${armId}").zero()`,
+        `            await machine.arm("${armId}").zero(smooth=True, speed=0.45)`,
       );
     }
     if (gripperComp) {
       quickLines.push(
         '        elif cmd == "grip":',
-        `            await machine.gripper("${gripperId}").close()`,
+        `            await machine.gripper("${gripperId}").close(smooth=True)`,
         '        elif cmd == "open":',
-        `            await machine.gripper("${gripperId}").open()`,
+        `            await machine.gripper("${gripperId}").open(smooth=True)`,
       );
     }
     if (hasMobileBase) {
       quickLines.push(
         '        elif cmd == "drive":',
-        '            await machine.base("mobile-base").move_straight(0.45, label="forward")',
+        '            await machine.base("mobile-base").move_to(0.45, 0.0, 0.0, smooth=True, label="forward")',
       );
     }
     quickLines.push(
@@ -503,9 +547,9 @@ if __name__ == "__main__":
         id: "quickstart",
         label: "Quickstart CLI",
         filename: scriptFilename,
-        goal: "Trigger single commands (resources, wave, zero, grip, box) from your terminal.",
+        goal: "Trigger smooth single commands (resources, wave, zero, grip, box) from your terminal.",
         runCommand: `uv run python ${scriptFilename} ${hasArm ? "wave" : hasMobileBase ? "drive" : "resources"}`,
-        expectedOutput: "Command acknowledged · watch Operate (3D) update live.",
+        expectedOutput: "Command acknowledged · watch Operate (3D) glide smoothly in real time.",
         code: quickLines.join("\n"),
       },
     ];
@@ -519,6 +563,7 @@ if __name__ == "__main__":
     isMobileManipulator,
     isPureAmr,
     machine.name,
+    machine.slug,
     robotLabel,
     scriptFilename,
   ]);

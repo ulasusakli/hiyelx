@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1195,6 +1196,11 @@ class _LocalRuntimeBackend:
             self._touch("safe_stop")
             return self._snapshot()
 
+        if action == "clear_safe_stop":
+            self._safe_stopped = False
+            self._touch("clear_safe_stop")
+            return self._snapshot()
+
         raise MachineCommandError(f"Unsupported local command action {action!r}.")
 
     async def close(self) -> None:
@@ -1203,6 +1209,17 @@ class _LocalRuntimeBackend:
         self._closed = True
         await self._manager.safe_stop()
         await self._manager.shutdown()
+
+
+def _quintic_ease(progress01: float) -> float:
+    """Minimum-jerk quintic S-curve (zero velocity & acceleration at start and end)."""
+    t = max(0.0, min(1.0, progress01))
+    return t * t * t * (10.0 + t * (-15.0 + 6.0 * t))
+
+
+def _shortest_angle_delta(start_rad: float, target_rad: float) -> float:
+    """Return signed shortest angular delta in `[-pi, pi]` radians."""
+    return ((target_rad - start_rad + math.pi) % (2.0 * math.pi)) - math.pi
 
 
 class ArmClient:
@@ -1222,10 +1239,28 @@ class ArmClient:
         *,
         units: Literal["deg", "rad"] = "deg",
         label: str | None = None,
+        smooth: bool = False,
+        duration_s: float | None = None,
+        speed: float = 0.45,
+        rate_hz: float = 25.0,
+        realtime: bool = True,
     ) -> MachineLiveState:
-        """Move arm joints by ordered vector (degrees by default) or joint-name mapping."""
+        """Move arm joints by ordered vector (degrees by default) or joint-name mapping.
+
+        Pass ``smooth=True`` to interpolate via a minimum-jerk quintic S-curve from the
+        current joint state instead of snapping in one step.
+        """
         if units not in {"deg", "rad"}:
             raise MachineCommandError("units must be 'deg' or 'rad'.")
+        if isinstance(speed, bool) or not math.isfinite(speed) or speed <= 0.0 or speed > 1.0:
+            raise MachineCommandError("speed must be within (0.0, 1.0].")
+        if isinstance(rate_hz, bool) or not math.isfinite(rate_hz) or rate_hz <= 0.0:
+            raise MachineCommandError("rate_hz must be a positive finite number.")
+        if duration_s is not None and (
+            isinstance(duration_s, bool) or not math.isfinite(duration_s) or duration_s < 0.0
+        ):
+            raise MachineCommandError("duration_s must be a non-negative finite number.")
+
         payload_values: list[float] | dict[str, float]
         if isinstance(values, Mapping):
             payload_values = {}
@@ -1240,18 +1275,110 @@ class ArmClient:
                     raise MachineCommandError("All joint values must be finite numbers.")
                 payload_values.append(float(v))
 
-        cmd: dict[str, object] = {
-            "action": "move_joints",
-            "component": self._name,
-            "units": units,
-            "values": payload_values,
-        }
-        if label is not None:
-            cmd["label"] = label
-        return await self._machine.send_raw_command(cmd)
+        if not smooth:
+            cmd: dict[str, object] = {
+                "action": "move_joints",
+                "component": self._name,
+                "units": units,
+                "values": payload_values,
+            }
+            if label is not None:
+                cmd["label"] = label
+            return await self._machine.send_raw_command(cmd)
 
-    async def zero(self) -> MachineLiveState:
-        """Return all arm joints cleanly to 0 degrees."""
+        current_state = await self._machine.state()
+        target_rad: dict[str, float] = {}
+        start_rad: dict[str, float] = {}
+        if isinstance(payload_values, dict):
+            for jname, raw_val in payload_values.items():
+                tgt = math.radians(raw_val) if units == "deg" else raw_val
+                target_rad[jname] = tgt
+                start_rad[jname] = current_state.joint_positions_rad.get(jname, 0.0)
+        else:
+            joint_names = (
+                list(current_state.joint_names)
+                if current_state.joint_names
+                else [f"joint_{i + 1}" for i in range(len(payload_values))]
+            )
+            for idx, raw_val in enumerate(payload_values):
+                if idx >= len(joint_names):
+                    break
+                jname = joint_names[idx]
+                tgt = math.radians(raw_val) if units == "deg" else raw_val
+                target_rad[jname] = tgt
+                start_rad[jname] = current_state.joint_positions_rad.get(jname, 0.0)
+
+        max_delta_deg = max(
+            (abs(math.degrees(target_rad[j] - start_rad[j])) for j in target_rad),
+            default=0.0,
+        )
+        effective_duration = (
+            duration_s
+            if duration_s is not None
+            else max(0.65, min(3.5, max_delta_deg / (85.0 * max(0.1, speed))))
+        )
+        if max_delta_deg < 0.05 or effective_duration <= 0.0:
+            step_cmd: dict[str, object] = {
+                "action": "move_joints",
+                "component": self._name,
+                "units": "rad",
+                "values": target_rad,
+            }
+            if label is not None:
+                step_cmd["label"] = label
+            return await self._machine.send_raw_command(step_cmd)
+
+        steps = max(2, min(120, round(effective_duration * rate_hz)))
+        start_t = time.perf_counter()
+        latest_state = current_state
+        step_label = label or f"{self._name}.move_joints"
+        for idx in range(1, steps + 1):
+            frac = idx / float(steps)
+            s = _quintic_ease(frac)
+            interp = {
+                jname: round(start_rad[jname] + (target_rad[jname] - start_rad[jname]) * s, 6)
+                for jname in target_rad
+            }
+            if realtime:
+                wait_s = (start_t + frac * effective_duration) - time.perf_counter()
+                if wait_s > 0.002:
+                    await asyncio.sleep(wait_s)
+            latest_state = await self._machine.send_raw_command(
+                {
+                    "action": "move_joints",
+                    "component": self._name,
+                    "units": "rad",
+                    "values": interp,
+                    "label": step_label,
+                }
+            )
+        return latest_state
+
+    async def zero(
+        self,
+        *,
+        smooth: bool = False,
+        duration_s: float | None = None,
+        speed: float = 0.45,
+        rate_hz: float = 25.0,
+        realtime: bool = True,
+        label: str | None = None,
+    ) -> MachineLiveState:
+        """Return all arm joints cleanly to 0 degrees (optionally with S-curve glide)."""
+        if smooth:
+            current_state = await self._machine.state()
+            names = current_state.joint_names or tuple(current_state.joint_positions_rad.keys())
+            if names:
+                await self.move_joints(
+                    {name: 0.0 for name in names},
+                    units="rad",
+                    label=label or f"{self._name}.home",
+                    smooth=True,
+                    duration_s=duration_s,
+                    speed=speed,
+                    rate_hz=rate_hz,
+                    realtime=realtime,
+                )
         return await self._machine.send_raw_command(
             {"action": "zero", "component": self._name}
         )
@@ -1291,10 +1418,11 @@ class MotionClient:
         yaw: float | None = None,
         label: str | None = None,
         stream: bool = False,
-        profile: ServiceProfile = "toppra",
-        max_speed: float = 0.75,
+        profile: ServiceProfile = "s_curve",
+        max_speed: float = 0.55,
         realtime: bool = False,
-        max_stream_points: int = 25,
+        max_stream_points: int | None = None,
+        duration_scale: float = 1.0,
     ) -> MachineLiveState:
         """Solve frame-aware IK (and optional 50 Hz collision-free trajectory streaming)."""
         if stream:
@@ -1311,6 +1439,7 @@ class MotionClient:
                 label=label,
                 realtime=realtime,
                 max_stream_points=max_stream_points,
+                duration_scale=duration_scale,
             )
             return report.final_state
 
@@ -1346,16 +1475,24 @@ class MotionClient:
         roll: float | None = None,
         pitch: float | None = None,
         yaw: float | None = None,
-        profile: ServiceProfile = "toppra",
-        max_speed: float = 0.75,
+        profile: ServiceProfile = "s_curve",
+        max_speed: float = 0.55,
         label: str | None = None,
         realtime: bool = False,
-        max_stream_points: int = 25,
+        max_stream_points: int | None = None,
+        duration_scale: float = 1.0,
     ) -> StreamedMotionReport:
         """Plan a 6-stage 50 Hz collision-free trajectory and stream waypoints to the machine."""
         for axis_name, val in (("x", x), ("y", y), ("z", z)):
             if isinstance(val, bool) or not math.isfinite(val):
                 raise MachineCommandError(f"Coordinate {axis_name!r} must be a finite number.")
+        if (
+            isinstance(duration_scale, bool)
+            or not math.isfinite(duration_scale)
+            or duration_scale <= 0.0
+        ):
+            raise MachineCommandError("duration_scale must be a positive finite number.")
+
         cmd: dict[str, object] = {
             "action": "plan_move_to_frame",
             "x": float(x),
@@ -1389,7 +1526,8 @@ class MotionClient:
         if total_points == 0 or not joint_names:
             raise MachineCommandError("Planned trajectory contained no valid 50 Hz waypoints.")
 
-        budget = max(2, int(max_stream_points))
+        default_budget = 60 if realtime else 25
+        budget = max(2, int(max_stream_points if max_stream_points is not None else default_budget))
         if total_points <= budget:
             sample_indices = list(range(total_points))
         else:
@@ -1400,7 +1538,7 @@ class MotionClient:
 
         target_frame_name = str(raw_plan.get("target_frame", frame or "tool0"))
         step_label = label or f"stream:{target_frame_name}"
-        prev_idx = 0
+        start_clock = time.perf_counter()
         streamed = 0
         for pt_idx in sample_indices:
             pt_seq = _as_sequence(raw_points[pt_idx])
@@ -1412,7 +1550,10 @@ class MotionClient:
                 if isinstance(val, (int, float)) and not isinstance(val, bool)
             }
             if realtime and streamed > 0:
-                await asyncio.sleep(max(0.005, (pt_idx - prev_idx) * dt_s))
+                target_t = start_clock + (pt_idx * dt_s * duration_scale)
+                remaining_s = target_t - time.perf_counter()
+                if remaining_s > 0.002:
+                    await asyncio.sleep(remaining_s)
             latest_state = await self._machine.send_raw_command(
                 {
                     "action": "move_joints",
@@ -1421,7 +1562,6 @@ class MotionClient:
                     "label": step_label,
                 }
             )
-            prev_idx = pt_idx
             streamed += 1
 
         dur_raw = raw_plan.get("duration_s", 0.0)
@@ -1431,7 +1571,7 @@ class MotionClient:
             signature_sha256=str(raw_plan.get("signature_sha256", "")),
             target_frame=target_frame_name,
             profile=str(raw_plan.get("profile", profile)),
-            duration_s=duration_s,
+            duration_s=round(duration_s * duration_scale, 4),
             planned_frames=total_points,
             streamed_frames=streamed,
             passed=bool(raw_plan.get("passed", True)),
@@ -1459,22 +1599,92 @@ class GripperClient:
     def name(self) -> str:
         return self._name
 
-    async def open(self) -> MachineLiveState:
+    async def _glide_aperture(
+        self,
+        target_m: float,
+        *,
+        duration_s: float,
+        rate_hz: float,
+        realtime: bool,
+    ) -> None:
+        if duration_s <= 0.0:
+            return
+        state = await self._machine.state()
+        start_m = state.gripper_apertures_m.get(self._name, 0.08 if target_m == 0.0 else 0.0)
+        if abs(target_m - start_m) < 0.001:
+            return
+        steps = max(2, min(25, round(duration_s * rate_hz)))
+        start_t = time.perf_counter()
+        for idx in range(1, steps):
+            frac = idx / float(steps)
+            val = round(start_m + (target_m - start_m) * _quintic_ease(frac), 6)
+            if realtime:
+                wait_s = (start_t + frac * duration_s) - time.perf_counter()
+                if wait_s > 0.002:
+                    await asyncio.sleep(wait_s)
+            await self._machine.send_raw_command(
+                {
+                    "action": "set_gripper",
+                    "component": self._name,
+                    "mode": "aperture",
+                    "aperture_m": max(0.0, val),
+                }
+            )
+        if realtime:
+            wait_s = (start_t + duration_s) - time.perf_counter()
+            if wait_s > 0.002:
+                await asyncio.sleep(wait_s)
+
+    async def open(
+        self,
+        *,
+        smooth: bool = False,
+        duration_s: float = 0.45,
+        rate_hz: float = 20.0,
+        realtime: bool = True,
+    ) -> MachineLiveState:
         """Open gripper jaws to configured open aperture."""
+        if smooth:
+            await self._glide_aperture(
+                0.08, duration_s=duration_s, rate_hz=rate_hz, realtime=realtime
+            )
         return await self._machine.send_raw_command(
             {"action": "set_gripper", "component": self._name, "mode": "open"}
         )
 
-    async def close(self) -> MachineLiveState:
+    async def close(
+        self,
+        *,
+        smooth: bool = False,
+        duration_s: float = 0.45,
+        rate_hz: float = 20.0,
+        realtime: bool = True,
+    ) -> MachineLiveState:
         """Close gripper jaws."""
+        if smooth:
+            await self._glide_aperture(
+                0.0, duration_s=duration_s, rate_hz=rate_hz, realtime=realtime
+            )
         return await self._machine.send_raw_command(
             {"action": "set_gripper", "component": self._name, "mode": "close"}
         )
 
-    async def set_aperture(self, aperture_m: float) -> MachineLiveState:
+    async def set_aperture(
+        self,
+        aperture_m: float,
+        *,
+        smooth: bool = False,
+        duration_s: float = 0.45,
+        rate_hz: float = 20.0,
+        realtime: bool = True,
+    ) -> MachineLiveState:
         """Command an explicit gripper jaw opening in meters."""
         if isinstance(aperture_m, bool) or not math.isfinite(aperture_m):
             raise MachineCommandError("aperture_m must be a finite number.")
+        if smooth:
+            await self._glide_aperture(
+                float(aperture_m), duration_s=duration_s, rate_hz=rate_hz, realtime=realtime
+            )
         return await self._machine.send_raw_command(
             {
                 "action": "set_gripper",
@@ -1692,19 +1902,70 @@ class BaseClient:
         theta: float = 0.0,
         *,
         label: str | None = None,
+        smooth: bool = False,
+        speed_mps: float = 0.35,
+        angular_speed_deg_s: float = 65.0,
+        duration_s: float | None = None,
+        rate_hz: float = 20.0,
+        realtime: bool = True,
     ) -> MachineLiveState:
-        """Set planar 2D base pose in world coordinates."""
-        cmd: dict[str, object] = {
-            "action": "set_base_pose",
-            "component": self._name,
-            "mode": "absolute",
-            "x": float(x),
-            "y": float(y),
-            "theta": float(theta),
-        }
-        if label is not None:
-            cmd["label"] = label
-        return await self._machine.send_raw_command(cmd)
+        """Move planar 2D base pose in world coordinates (optionally S-curve interpolated)."""
+        if not smooth:
+            cmd: dict[str, object] = {
+                "action": "set_base_pose",
+                "component": self._name,
+                "mode": "absolute",
+                "x": float(x),
+                "y": float(y),
+                "theta": float(theta),
+            }
+            if label is not None:
+                cmd["label"] = label
+            return await self._machine.send_raw_command(cmd)
+
+        start = await self.pose()
+        dx = float(x) - start.x
+        dy = float(y) - start.y
+        dtheta = _shortest_angle_delta(start.theta, float(theta))
+        dist = math.hypot(dx, dy)
+        rot_deg = abs(math.degrees(dtheta))
+        effective_duration = (
+            duration_s
+            if duration_s is not None
+            else max(
+                0.65,
+                min(
+                    5.0,
+                    max(
+                        dist / max(0.05, speed_mps),
+                        rot_deg / max(10.0, angular_speed_deg_s),
+                    ),
+                ),
+            )
+        )
+        steps = max(2, min(100, round(effective_duration * rate_hz)))
+        start_t = time.perf_counter()
+        latest_state = await self._machine.state()
+        step_label = label or f"{self._name}.move_to"
+        for idx in range(1, steps + 1):
+            frac = idx / float(steps)
+            s = _quintic_ease(frac)
+            if realtime:
+                wait_s = (start_t + frac * effective_duration) - time.perf_counter()
+                if wait_s > 0.002:
+                    await asyncio.sleep(wait_s)
+            latest_state = await self._machine.send_raw_command(
+                {
+                    "action": "set_base_pose",
+                    "component": self._name,
+                    "mode": "absolute",
+                    "x": round(start.x + dx * s, 6),
+                    "y": round(start.y + dy * s, 6),
+                    "theta": round(start.theta + dtheta * s, 6),
+                    "label": step_label,
+                }
+            )
+        return latest_state
 
     async def move_straight(
         self,
@@ -1807,6 +2068,11 @@ class Machine:
     @property
     def address(self) -> str:
         return self._address
+
+    @property
+    def is_loopback(self) -> bool:
+        """True when connected over HTTP loopback to a live HIYELX StudioHost."""
+        return isinstance(self._backend, _LoopbackHttpBackend)
 
     @classmethod
     async def connect(
@@ -1929,6 +2195,10 @@ class Machine:
         if reason is not None:
             cmd["reason"] = reason
         return await self.send_raw_command(cmd)
+
+    async def clear_safe_stop(self) -> MachineLiveState:
+        """Clear an engaged best-effort safe-stop state when operator-authorized."""
+        return await self.send_raw_command({"action": "clear_safe_stop"})
 
     async def close(self) -> None:
         """Close the client handle (and safely shut down in-process local runtime if owned)."""

@@ -72,7 +72,10 @@ import {
 } from "../simulation/WebGLRobotStage.tsx";
 import { WorldFrameTreeOverlay } from "../simulation/WorldFrameTreeOverlay.tsx";
 import {
+  animateBasePoseTransition,
   animateJointTransition,
+  animateScalarTransition,
+  computeAdaptiveSdkTransition,
   extractIncomingSdkJoints,
 } from "../simulation/sdkPoseInterpolation.ts";
 import {
@@ -425,14 +428,26 @@ function KinematicsLabWorkspace({
   const [scrubIndex, setScrubIndex] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
   const lastAppliedExternalCmdRevRef = useRef<number>(0);
+  const lastSdkJointAtRef = useRef<number>(0);
+  const lastSdkBaseAtRef = useRef<number>(0);
   const jointsRef = useRef<Record<string, number>>(joints);
   jointsRef.current = joints;
+  const gripperRef = useRef<number>(gripperApertureM);
+  gripperRef.current = gripperApertureM;
+  const basePoseRef = useRef<Pose2D>(basePose2D);
+  basePoseRef.current = basePose2D;
   const sdkAnimCancelRef = useRef<(() => void) | null>(null);
+  const sdkGripperCancelRef = useRef<(() => void) | null>(null);
+  const sdkBaseCancelRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     return () => {
       sdkAnimCancelRef.current?.();
       sdkAnimCancelRef.current = null;
+      sdkGripperCancelRef.current?.();
+      sdkGripperCancelRef.current = null;
+      sdkBaseCancelRef.current?.();
+      sdkBaseCancelRef.current = null;
     };
   }, []);
 
@@ -495,29 +510,54 @@ function KinematicsLabWorkspace({
         minute: "2-digit",
         second: "2-digit",
       });
-      setLiveEvents((prev) => [
-        {
-          id: `${liveExternalState.command_revision}-${Date.now()}`,
-          revision: liveExternalState.revision,
-          command: liveExternalState.last_command ?? "command",
-          source: liveExternalState.last_source,
-          time,
-          safeStopped: liveExternalState.safe_stopped,
-        },
-        ...prev.slice(0, 11),
-      ]);
+      const cmdLabel = liveExternalState.last_command ?? "command";
+      setLiveEvents((prev) => {
+        const head = prev[0];
+        // Coalesce consecutive streamed frames sharing the same step/command label
+        if (
+          head &&
+          head.command === cmdLabel &&
+          head.source === liveExternalState.last_source &&
+          head.safeStopped === liveExternalState.safe_stopped
+        ) {
+          return [
+            {
+              ...head,
+              revision: liveExternalState.revision,
+              time,
+            },
+            ...prev.slice(1),
+          ];
+        }
+        return [
+          {
+            id: `${liveExternalState.command_revision}-${Date.now()}`,
+            revision: liveExternalState.revision,
+            command: cmdLabel,
+            source: liveExternalState.last_source,
+            time,
+            safeStopped: liveExternalState.safe_stopped,
+          },
+          ...prev.slice(0, 11),
+        ];
+      });
     }
 
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
     if (diff.changed) {
       setPlaying(false);
       setPlanned(null);
       sdkAnimCancelRef.current?.();
+      const dtMs = lastSdkJointAtRef.current > 0 ? nowMs - lastSdkJointAtRef.current : 500;
+      lastSdkJointAtRef.current = nowMs;
+      const adaptive = computeAdaptiveSdkTransition(dtMs, diff.maxDeltaRad);
       const startJoints = { ...jointsRef.current };
       sdkAnimCancelRef.current = animateJointTransition({
         from: startJoints,
         to: diff.targetJoints,
-        durationMs: 220,
+        durationMs: adaptive.durationMs,
+        easing: adaptive.easing,
         onUpdate: (stepJoints) => setJoints(stepJoints),
         onComplete: () => {
           sdkAnimCancelRef.current = null;
@@ -540,16 +580,46 @@ function KinematicsLabWorkspace({
     if (gripperValues.length > 0 && chain.gripper) {
       const targetAp = gripperValues[0]!;
       if (Number.isFinite(targetAp)) {
-        setGripperApertureM(
-          Math.max(chain.gripper.minApertureM, Math.min(chain.gripper.maxApertureM, targetAp)),
+        const clampedAp = Math.max(
+          chain.gripper.minApertureM,
+          Math.min(chain.gripper.maxApertureM, targetAp),
         );
+        if (Math.abs(clampedAp - gripperRef.current) > 1e-4) {
+          sdkGripperCancelRef.current?.();
+          sdkGripperCancelRef.current = animateScalarTransition({
+            from: gripperRef.current,
+            to: clampedAp,
+            durationMs: 140,
+            easing: "quintic",
+            onUpdate: (val) => setGripperApertureM(val),
+            onComplete: () => {
+              sdkGripperCancelRef.current = null;
+            },
+          });
+        }
       }
     }
 
-    if (archetype === "amr_diff" && liveExternalState.base_pose_2d) {
+    if (
+      (archetype === "amr_diff" || archetype === "mobile_manipulator") &&
+      liveExternalState.base_pose_2d
+    ) {
       const bp = liveExternalState.base_pose_2d;
       if (Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)) {
-        setBasePose2D({ x: bp.x, y: bp.y, theta: bp.theta });
+        const baseDtMs = lastSdkBaseAtRef.current > 0 ? nowMs - lastSdkBaseAtRef.current : 500;
+        lastSdkBaseAtRef.current = nowMs;
+        const isStreamingBase = baseDtMs > 0 && baseDtMs < 160;
+        sdkBaseCancelRef.current?.();
+        sdkBaseCancelRef.current = animateBasePoseTransition({
+          from: basePoseRef.current,
+          to: { x: bp.x, y: bp.y, theta: bp.theta },
+          durationMs: isStreamingBase ? Math.min(95, Math.max(40, Math.round(baseDtMs * 1.15))) : 360,
+          easing: isStreamingBase ? "linear" : "quintic",
+          onUpdate: (pose) => setBasePose2D(pose),
+          onComplete: () => {
+            sdkBaseCancelRef.current = null;
+          },
+        });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

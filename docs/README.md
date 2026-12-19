@@ -7,6 +7,7 @@ Official technical documentation for **HIYELX `v1.2.5`** — the local-first rob
 ## 1. Getting Started
 
 - [**10-Minute Quickstart (`quickstart.md`)**](quickstart.md) — Install via `uv`, scaffold a 6-DOF robot, drive it from Python with `from hiyelx import Machine`, audit `PolicyShield`, run headless 500 Hz `HIYELX Forge` CI + LeRobot `v2.1` export, and launch HIYELX Studio.
+- [**HIYELX Python Coding Standard (`development/coding-standard.md`)**](development/coding-standard.md) — Official application lifecycle (`HiyelxProgram`, `RobotCell`), spatial primitives (`Pose3D`, `Pose2D`, `JointPose`, `Workpiece`), smooth industrial speed profiles (`MotionSpeed`), and deterministic testing.
 - [**CLI & `hiyelx.Machine` Python SDK Reference (`development/cli-and-python-sdk.md`)**](development/cli-and-python-sdk.md) — Complete developer reference for `Machine`, `ArmClient`, `GripperClient`, `MotionClient` (offline YAML vs. live `127.0.0.1` Studio loopback) and all 14 `hiyelx` CLI commands.
 
 ## 2. System & Module Architecture

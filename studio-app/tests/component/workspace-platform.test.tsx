@@ -1107,29 +1107,30 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
         .some((el) => el.getAttribute("href") === "https://hiyelx.com/documents"),
     ).toBe(true);
 
-    // Focused 3 starter templates: Hello Robot, Basic Pick & Place (targets valid tool0 frame), Quickstart CLI
+    // Focused 3 starter templates: Hello Robot, Basic Pick & Place (HIYELX Coding Standard), Quickstart CLI
     const recipeTabs = within(connect).getByRole("tablist", {
       name: "Python starter script recipes",
     });
     expect(within(recipeTabs).getAllByRole("tab")).toHaveLength(3);
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Basic Pick & Place/i }));
     const preview = within(connect).getByLabelText("Python connect script preview");
-    expect(preview).toHaveTextContent('await Machine.connect(api_key_file="api-key.json")');
-    expect(preview).toHaveTextContent('frame="tool0"');
-    expect(preview).not.toHaveTextContent('frame="joint_1"');
-    expect(preview).toHaveTextContent("machine.motion.move_to");
-    expect(preview).toHaveTextContent("machine.safe_stop");
+    expect(preview).toHaveTextContent("class PickAndPlaceProgram(HiyelxProgram):");
+    expect(preview).toHaveTextContent('target_frame = "tool0"');
+    expect(preview).not.toHaveTextContent('target_frame = "joint_1"');
+    expect(preview).toHaveTextContent("MotionSpeed.PRECISION");
+    expect(preview).toHaveTextContent("cell.grasp(CUBE)");
+    expect(preview).toHaveTextContent("PickAndPlaceProgram.execute()");
     expect(within(connect).getByRole("button", { name: "Download pick_and_place.py" })).toBeInTheDocument();
 
-    // Switch to Hello Robot & Quickstart CLI tabs
+    // Switch to Hello Robot & smooth Quickstart CLI tabs
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Hello Robot/i }));
     expect(within(connect).getByLabelText("Python connect script preview")).toHaveTextContent(
-      "await machine.state()",
+      "HelloRobotProgram.execute()",
     );
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Quickstart CLI/i }));
-    expect(within(connect).getByLabelText("Python connect script preview")).toHaveTextContent(
-      'elif cmd == "wave":',
-    );
+    const cliPreview = within(connect).getByLabelText("Python connect script preview");
+    expect(cliPreview).toHaveTextContent('elif cmd == "wave":');
+    expect(cliPreview).toHaveTextContent("smooth=True");
 
     // Direct bridge from Connect to Operate 3D stage
     fireEvent.click(within(connect).getByRole("button", { name: /Watch Live in Operate/i }));

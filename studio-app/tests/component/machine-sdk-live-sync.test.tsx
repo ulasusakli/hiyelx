@@ -5,6 +5,10 @@ import type { LiveMachineState } from "@hiyelx/api-client";
 import { validateRobotConfigYaml } from "@hiyelx/config-engine";
 import { KinematicsLabView } from "../../features/kinematics/KinematicsLabView.tsx";
 import { SimulationStageView } from "../../features/simulation/SimulationStageView.tsx";
+import {
+  computeAdaptiveSdkTransition,
+  evaluateEasing,
+} from "../../features/simulation/sdkPoseInterpolation.ts";
 
 const ARM_GRIPPER_YAML = `schema_version: "2"
 robot:
@@ -157,5 +161,46 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     const badge = screen.getByLabelText("Live Python SDK status");
     expect(badge).toHaveTextContent("Python SDK Live · safe_stop:estop");
     expect(screen.getByText(/SAFE-STOP ACTIVE/)).toBeInTheDocument();
+  });
+
+  it("uses linear chase for high-frequency streams, quintic S-curve for discrete jumps, and coalesces streamed step events", () => {
+    const streaming = computeAdaptiveSdkTransition(40, 0.08);
+    expect(streaming.easing).toBe("linear");
+    expect(streaming.durationMs).toBeGreaterThanOrEqual(36);
+    expect(streaming.durationMs).toBeLessThanOrEqual(95);
+
+    const discrete = computeAdaptiveSdkTransition(400, Math.PI / 2);
+    expect(discrete.easing).toBe("quintic");
+    expect(discrete.durationMs).toBeGreaterThanOrEqual(340);
+
+    expect(evaluateEasing(0, "quintic")).toBe(0);
+    expect(evaluateEasing(0.5, "quintic")).toBeCloseTo(0.5, 5);
+    expect(evaluateEasing(1, "quintic")).toBe(1);
+
+    const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const { rerender } = render(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        liveExternalState={makeLiveState(1, "grasp-cube")}
+      />,
+    );
+    rerender(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineName="palletizer-101"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        liveExternalState={makeLiveState(2, "grasp-cube")}
+      />,
+    );
+    const stream = screen.getByLabelText("Live IDE command stream");
+    expect(stream).toHaveTextContent("1 event");
+    expect(stream).toHaveTextContent("grasp-cube");
   });
 });

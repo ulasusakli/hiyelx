@@ -508,31 +508,35 @@ function StudioWorkbench() {
       });
   }, [activeProjectId, connectedOrigin, customDesigns, manifest.project.name, validation, workingRobotYaml]);
 
-  // Poll local loopback StudioHost for live external Python SDK commands (250 ms) and real
-  // heartbeat reachability. Drops honestly to reconnecting -> offline if StudioHost stops.
+  // High-frequency single-flight loopback sync (25 Hz / 40 ms) so streamed Python SDK trajectories
+  // glide smoothly in Operate, while throttling health pill updates to 500 ms to avoid idle churn.
   useEffect(() => {
     const client = apiClientRef.current;
     if (!client || !connectedOrigin) return;
     let cancelled = false;
+    let inFlight = false;
     let lastCommandRev = -1;
+    let lastHealthPushMs = 0;
     let consecutiveFailures = 0;
     const poll = async () => {
-      if (cancelled) return;
+      if (cancelled || inFlight) return;
+      inFlight = true;
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
       try {
         const snapshot = await client.fetchMachineState();
         if (cancelled) return;
-        const rtt = Math.max(
-          1,
-          Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
-        );
+        const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const rtt = Math.max(1, Math.round(nowMs - t0));
         consecutiveFailures = 0;
-        setHostHealth((prev) => ({
-          ...prev,
-          status: "online",
-          latencyMs: rtt,
-          lastCheckedAt: new Date().toISOString(),
-        }));
+        if (lastHealthPushMs === 0 || nowMs - lastHealthPushMs >= 500) {
+          lastHealthPushMs = nowMs;
+          setHostHealth((prev) => ({
+            ...prev,
+            status: "online",
+            latencyMs: rtt,
+            lastCheckedAt: new Date().toISOString(),
+          }));
+        }
         if (snapshot.command_revision !== lastCommandRev) {
           lastCommandRev = snapshot.command_revision;
           setLiveExternalState(snapshot);
@@ -544,7 +548,7 @@ function StudioWorkbench() {
           return;
         }
         consecutiveFailures += 1;
-        if (consecutiveFailures >= 3) {
+        if (consecutiveFailures >= 6) {
           streamAbortRef.current?.abort();
           streamAbortRef.current = null;
           apiClientRef.current = null;
@@ -568,12 +572,14 @@ function StudioWorkbench() {
             lastCheckedAt: new Date().toISOString(),
           }));
         }
+      } finally {
+        inFlight = false;
       }
     };
     void poll();
     const timer = window.setInterval(() => {
       void poll();
-    }, 250);
+    }, 40);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

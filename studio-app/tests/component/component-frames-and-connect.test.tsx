@@ -136,15 +136,11 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     expect(within(connectSection).getByLabelText("Machine local API key")).toHaveTextContent(
       /^hx_local_/,
     );
-    expect(within(connectSection).getByLabelText("Python connect script preview")).toHaveTextContent(
-      "from hiyelx import Machine",
-    );
-    expect(within(connectSection).getByLabelText("Python connect script preview")).toHaveTextContent(
-      'machine.arm("arm-1")',
-    );
-    expect(within(connectSection).getByLabelText("Python connect script preview")).toHaveTextContent(
-      'machine.gripper("gripper-1")',
-    );
+    const connectPreview = within(connectSection).getByLabelText("Python connect script preview");
+    expect(connectPreview).toHaveTextContent("HiyelxProgram");
+    expect(connectPreview).toHaveTextContent('arm_id = "arm-1"');
+    expect(connectPreview).toHaveTextContent('gripper_id = "gripper-1"');
+    expect(connectPreview).toHaveTextContent('target_frame = "gripper-1"');
     expect(within(connectSection).getByLabelText("API key JSON preview")).toHaveTextContent(
       '"key_id": "machine-default"',
     );

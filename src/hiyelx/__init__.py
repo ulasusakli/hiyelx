@@ -22,6 +22,17 @@ from hiyelx.client import (  # noqa: E402
     WorldClient,
     WorldObjectState,
 )
+from hiyelx.program import (  # noqa: E402
+    HiyelxProgram,
+    JointPose,
+    MotionSpeed,
+    Pose2D,
+    Pose3D,
+    ProgramRunReport,
+    RobotCell,
+    StepRecord,
+    Workpiece,
+)
 
 __all__ = [
     "ArmClient",
@@ -30,8 +41,10 @@ __all__ = [
     "CameraClient",
     "CameraFrame",
     "GripperClient",
+    "HiyelxProgram",
     "ImuClient",
     "ImuReading",
+    "JointPose",
     "Machine",
     "MachineClientError",
     "MachineCommandError",
@@ -39,7 +52,14 @@ __all__ = [
     "MachineLiveState",
     "MachineResourceInfo",
     "MotionClient",
+    "MotionSpeed",
+    "Pose2D",
+    "Pose3D",
+    "ProgramRunReport",
+    "RobotCell",
+    "StepRecord",
     "StreamedMotionReport",
+    "Workpiece",
     "WorldClient",
     "WorldObjectState",
     "__version__",
