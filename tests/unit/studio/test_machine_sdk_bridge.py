@@ -380,3 +380,146 @@ async def test_machine_connect_rejects_placeholder_api_key_and_invalid_host_port
     asset_root = _create_asset_root(tmp_path)
     with pytest.raises(StudioHostConfigurationError):
         StudioHost(asset_root, port=70000)
+
+
+@pytest.mark.asyncio
+async def test_loopback_pick_and_place_grasp_exemption_error_codes_and_long_safe_stop(
+    tmp_path: Path,
+) -> None:
+    """Verify full servo-chain Pick & Place, grasp exemption, sanitized errors, and safe_stop."""
+    asset_root = _create_asset_root(tmp_path)
+    disco_yaml = """schema_version: "2"
+robot:
+  id: discobolus-a6-01
+  name: HIYELX Discobolus A6
+  design_ref: community/hiyelx/discobolus-a6@1.0.0
+components:
+  - id: joint_1
+    category: actuator
+    model: sim.servo
+    bind_to: { joint: joint_1 }
+  - id: joint_2
+    category: actuator
+    model: sim.servo
+    depends_on: [joint_1]
+    bind_to: { joint: joint_2 }
+  - id: joint_3
+    category: actuator
+    model: sim.servo
+    depends_on: [joint_2]
+    bind_to: { joint: joint_3 }
+  - id: joint_4
+    category: actuator
+    model: sim.servo
+    depends_on: [joint_3]
+    bind_to: { joint: joint_4 }
+  - id: joint_5
+    category: actuator
+    model: sim.servo
+    depends_on: [joint_4]
+    bind_to: { joint: joint_5 }
+  - id: joint_6
+    category: actuator
+    model: sim.servo
+    depends_on: [joint_5]
+    bind_to: { joint: joint_6 }
+  - id: tool_gripper
+    category: actuator
+    model: sim.gripper
+    depends_on: [joint_6]
+    bind_to: { mount: tool0 }
+"""
+    async with StudioHost(asset_root) as host:
+        machine = await Machine.connect(host.launch_url)
+        async with machine:
+            await machine.send_raw_command(
+                {
+                    "action": "sync_config",
+                    "machine_id": "discobolus-a6-01",
+                    "machine_name": "HIYELX Discobolus A6",
+                    "robot_yaml": disco_yaml,
+                    "resources": [
+                        {
+                            "id": f"joint_{idx}",
+                            "model": "sim.servo",
+                            "category": "actuator",
+                            "parent": "world",
+                        }
+                        for idx in range(1, 7)
+                    ]
+                    + [
+                        {
+                            "id": "tool_gripper",
+                            "model": "sim.gripper",
+                            "category": "actuator",
+                            "parent": "world",
+                        }
+                    ],
+                }
+            )
+            assert await machine.motion.frames() == ("tool0",)
+
+            pick_pos = (0.28, -0.10, 0.16)
+            place_pos = (-0.24, 0.14, 0.12)
+            safe_z = 0.32
+
+            await machine.world.set_box(
+                "blue-cube",
+                *pick_pos,
+                size_m=(0.048, 0.048, 0.048),
+                color="#2563eb",
+            )
+            await machine.gripper("tool_gripper").open()
+            await machine.motion.move_to(
+                pick_pos[0], pick_pos[1], safe_z, frame="tool0", stream=True, label="pre-pick"
+            )
+            # Moving directly to the small graspable workpiece succeeds without false self-block.
+            await machine.motion.move_to(*pick_pos, frame="tool0", stream=True, label="pick")
+            await machine.gripper("tool_gripper").close()
+            await machine.world.attach_box(
+                "blue-cube",
+                parent="tool_gripper",
+                z_offset_m=0.04,
+                size_m=(0.048, 0.048, 0.048),
+            )
+            await machine.motion.move_to(
+                pick_pos[0], pick_pos[1], safe_z, frame="tool0", stream=True, label="lift"
+            )
+            await machine.motion.move_to(
+                place_pos[0], place_pos[1], safe_z, frame="tool0", stream=True, label="pre-place"
+            )
+            await machine.motion.move_to(*place_pos, frame="tool0", stream=True, label="place")
+            await machine.gripper("tool_gripper").open()
+            await machine.world.set_box(
+                "blue-cube",
+                *place_pos,
+                size_m=(0.048, 0.048, 0.048),
+                color="#10b981",
+            )
+            final = await machine.arm("arm-1").zero()
+            assert final.safe_stopped is False
+
+            # Large barrier world objects still fail closed with motion_collision.
+            await machine.world.set_box(
+                "safety-wall",
+                0.28,
+                -0.10,
+                0.20,
+                size_m=(0.35, 0.35, 0.35),
+                color="#ef4444",
+            )
+            with pytest.raises(MachineCommandError, match="motion_collision"):
+                await machine.motion.move_to(0.28, -0.10, 0.20, frame="tool0", stream=True)
+
+            # Invalid frame & unreachable pose return clear sanitized error codes.
+            with pytest.raises(MachineCommandError, match="invalid_frame"):
+                await machine.motion.move_to(0.28, -0.10, 0.32, frame="joint_1", stream=True)
+            with pytest.raises(MachineCommandError, match="target_unreachable"):
+                await machine.motion.move_to(4.0, 0.0, 0.5, frame="tool0", stream=True)
+
+            # Emergency safe_stop must never reject long/multiline reason strings.
+            long_reason = "pick_and_place error: " + ("detail " * 25) + "\nsecond line"
+            stopped = await machine.safe_stop(reason=long_reason)
+            assert stopped.safe_stopped is True
+            assert stopped.last_command is not None
+            assert stopped.last_command.startswith("safe_stop:pick_and_place error:")

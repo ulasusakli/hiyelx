@@ -1083,9 +1083,16 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     // IDE selector switches between VS Code, Cursor, and PyCharm guides
     const ideTabs = within(connect).getByRole("tablist", { name: "IDE setup guide selector" });
     fireEvent.click(within(ideTabs).getByRole("tab", { name: "PyCharm" }));
-    expect(within(connect).getByLabelText("Step 2: Setup Python and IDE")).toHaveTextContent(
-      "PyCharm Terminal",
-    );
+    const step2 = within(connect).getByLabelText("Step 2: Setup Python and IDE");
+    expect(step2).toHaveTextContent("PyCharm Terminal");
+
+    // SDK install source switches cleanly between GitHub (default), Local editable, and PyPI
+    expect(step2).toHaveTextContent("git+https://github.com/ulasusakli/hiyelx.git");
+    const sourceTabs = within(step2).getByRole("tablist", { name: "SDK install source" });
+    fireEvent.click(within(sourceTabs).getByRole("tab", { name: "Local" }));
+    expect(step2).toHaveTextContent("uv add --editable /path/to/hiyelx");
+    fireEvent.click(within(sourceTabs).getByRole("tab", { name: "PyPI" }));
+    expect(step2).toHaveTextContent("uv add hiyelx");
 
     // Live robot quick actions are strictly locked while StudioHost is OFFLINE
     const sandbox = within(connect).getByLabelText("Live API verification sandbox");
@@ -1100,7 +1107,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
         .some((el) => el.getAttribute("href") === "https://hiyelx.com/documents"),
     ).toBe(true);
 
-    // Focused 3 starter templates: Hello Robot, Basic Pick & Place, Quickstart CLI
+    // Focused 3 starter templates: Hello Robot, Basic Pick & Place (targets valid tool0 frame), Quickstart CLI
     const recipeTabs = within(connect).getByRole("tablist", {
       name: "Python starter script recipes",
     });
@@ -1108,6 +1115,8 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Basic Pick & Place/i }));
     const preview = within(connect).getByLabelText("Python connect script preview");
     expect(preview).toHaveTextContent('await Machine.connect(api_key_file="api-key.json")');
+    expect(preview).toHaveTextContent('frame="tool0"');
+    expect(preview).not.toHaveTextContent('frame="joint_1"');
     expect(preview).toHaveTextContent("machine.motion.move_to");
     expect(preview).toHaveTextContent("machine.safe_stop");
     expect(within(connect).getByRole("button", { name: "Download pick_and_place.py" })).toBeInTheDocument();

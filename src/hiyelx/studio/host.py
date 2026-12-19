@@ -139,6 +139,19 @@ _ERRORS = {
         503,
         "HIYELX Forge (MuJoCo) kernel is not installed locally. Run: uv add 'hiyelx[mujoco]'",
     ),
+    "invalid_frame": (
+        400,
+        "Target frame is not a controllable end-effector frame "
+        "(use 'tool0' or inspect machine.motion.frames()).",
+    ),
+    "target_unreachable": (
+        400,
+        "Target pose is outside the active robot's reachable workspace.",
+    ),
+    "motion_collision": (
+        400,
+        "Planned motion collides with a configured safety obstacle or robot link.",
+    ),
 }
 _APPLICATION_ERROR_CODES = {
     StudioErrorCode.INVALID_REQUEST: "invalid_request",

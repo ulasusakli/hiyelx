@@ -23,8 +23,11 @@ from hiyelx.motion.frames import (
 )
 from hiyelx.motion.service import HiyelxMotionService, ServiceProfile
 from hiyelx.motion.studio_bridge import chain_from_preset, chain_from_robot_config
+from hiyelx.motion.types import MotionCollisionError
 
 _MAX_ROBOT_YAML_CHARS: Final[int] = 49_152
+_MAX_GRASPABLE_WORLD_OBJECT_M: Final[float] = 0.25
+_GRASP_TARGET_MARGIN_M: Final[float] = 0.05
 
 _IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _HEX_COLOR_PATTERN: Final[re.Pattern[str]] = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -106,6 +109,37 @@ def _validate_angle_rad(value_rad: float) -> float:
     if not math.isfinite(value_rad) or abs(value_rad) > _MAX_JOINT_ANGLE_RAD:
         raise MachineBridgeError("invalid_request")
     return round(value_rad, 6)
+
+
+def _is_grasp_target_world_object(
+    tx: float,
+    ty: float,
+    tz: float,
+    pos_m: Sequence[float],
+    size_m: Sequence[float],
+) -> bool:
+    """Return True when `(tx, ty, tz)` directly targets a small dynamic workpiece."""
+    if max(size_m) > _MAX_GRASPABLE_WORLD_OBJECT_M:
+        return False
+    return (
+        abs(tx - pos_m[0]) <= size_m[0] * 0.5 + _GRASP_TARGET_MARGIN_M
+        and abs(ty - pos_m[1]) <= size_m[1] * 0.5 + _GRASP_TARGET_MARGIN_M
+        and abs(tz - pos_m[2]) <= size_m[2] * 0.5 + _GRASP_TARGET_MARGIN_M
+    )
+
+
+def _sanitize_safe_stop_reason(raw: object, *, max_len: int = 128) -> str | None:
+    """Sanitize and truncate a safe_stop reason without ever rejecting an emergency stop."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise MachineBridgeError("invalid_request")
+    cleaned = " ".join(
+        "".join(ch if 32 <= ord(ch) < 127 else " " for ch in raw).split()
+    )
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
 
 
 def _validate_aperture_m(value_m: float) -> float:
@@ -437,7 +471,7 @@ class LiveMachineControlStore:
                 try:
                     resolved = resolve_target_frame_chain(config, base_chain, frame_name)
                 except FrameTreeError as exc:
-                    raise MachineBridgeError("invalid_request") from exc
+                    raise MachineBridgeError("invalid_frame") from exc
                 effective_chain = resolved.chain
                 resolved_frame_name = resolved.target_frame
                 frame_obstacles = extract_frame_obstacles(config)
@@ -447,7 +481,7 @@ class LiveMachineControlStore:
                 )
             else:
                 if frame_name is not None and frame_name not in {"tool0", "ee_link"}:
-                    raise MachineBridgeError("invalid_request")
+                    raise MachineBridgeError("invalid_frame")
                 effective_chain = chain_from_preset("6-dof-arm", self._machine_id)
                 resolved_frame_name = "tool0"
                 frame_obstacles = ()
@@ -468,7 +502,7 @@ class LiveMachineControlStore:
                 avoid_collision=True,
             )
             if not ik_result.converged:
-                raise MachineBridgeError("invalid_request")
+                raise MachineBridgeError("target_unreachable")
 
             solved_map = ik_result.joint_target.as_dict()
             if frame_obstacles or attached_geoms:
@@ -477,7 +511,7 @@ class LiveMachineControlStore:
                 q_vec = [solved_map[j.name] for j in effective_chain.joints]
                 violation = checker.check_state(q_vec, world)
                 if violation is not None:
-                    raise MachineBridgeError("invalid_request")
+                    raise MachineBridgeError("motion_collision")
 
             self._joint_names = [j.name for j in effective_chain.joints]
             for j_name, rad_val in solved_map.items():
@@ -537,7 +571,7 @@ class LiveMachineControlStore:
             self._updated_at_utc = _utc_now_iso()
 
     def _handle_safe_stop(self, payload: Mapping[str, object]) -> None:
-        reason = _require_optional_short_text(payload.get("reason"), max_len=64)
+        reason = _sanitize_safe_stop_reason(payload.get("reason"), max_len=128)
         with self._lock:
             self._safe_stopped = True
             self._last_command = f"safe_stop:{reason}" if reason else "safe_stop"
@@ -665,7 +699,7 @@ class LiveMachineControlStore:
                 try:
                     resolved = resolve_target_frame_chain(config, base_chain, frame_name)
                 except FrameTreeError as exc:
-                    raise MachineBridgeError("invalid_request") from exc
+                    raise MachineBridgeError("invalid_frame") from exc
                 effective_chain = resolved.chain
                 resolved_frame_name = resolved.target_frame
                 frame_obstacles = extract_frame_obstacles(config)
@@ -675,7 +709,7 @@ class LiveMachineControlStore:
                 )
             else:
                 if frame_name is not None and frame_name not in {"tool0", "ee_link"}:
-                    raise MachineBridgeError("invalid_request")
+                    raise MachineBridgeError("invalid_frame")
                 effective_chain = chain_from_preset("6-dof-arm", self._machine_id)
                 resolved_frame_name = "tool0"
                 frame_obstacles = ()
@@ -696,15 +730,18 @@ class LiveMachineControlStore:
                 avoid_collision=True,
             )
             if not ik_result.converged:
-                raise MachineBridgeError("invalid_request")
+                raise MachineBridgeError("target_unreachable")
 
-            # Include static world_objects as spherical/box planning obstacles when on world
+            # Include static world_objects as planning obstacles, exempting only a small dynamic
+            # workpiece that `(tx, ty, tz)` directly targets for grasping/placing.
             world_obstacles: list[ObstacleGeometry] = list(frame_obstacles)
             for obj in self._world_objects.values():
                 if obj.get("parent") != "world":
                     continue
                 pos = cast(list[float], obj["position_m"])
                 size = cast(list[float], obj["size_m"])
+                if _is_grasp_target_world_object(tx, ty, tz, pos, size):
+                    continue
                 shape_val = str(obj.get("shape", "box"))
                 if shape_val == "sphere":
                     world_obstacles.append(
@@ -738,6 +775,8 @@ class LiveMachineControlStore:
                     constraints=MotionConstraints(max_speed_scale=max_speed),
                     profile=profile,
                 )
+            except MotionCollisionError as exc:
+                raise MachineBridgeError("motion_collision") from exc
             except Exception as exc:
                 raise MachineBridgeError("invalid_request") from exc
 

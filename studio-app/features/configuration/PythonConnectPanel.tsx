@@ -57,6 +57,7 @@ interface PythonConnectPanelProps {
 }
 
 type IdeId = "vscode" | "cursor" | "pycharm";
+type InstallSource = "github" | "local" | "pypi";
 type TemplateId = "hello_robot" | "primary_motion" | "quickstart";
 
 interface MachinePingResponse {
@@ -176,6 +177,7 @@ export function PythonConnectPanel({
   onStatusMessage,
 }: PythonConnectPanelProps) {
   const [selectedIde, setSelectedIde] = useState<IdeId>("vscode");
+  const [installSource, setInstallSource] = useState<InstallSource>("github");
   const [keySeed, setKeySeed] = useState(1);
   const [revealKey, setRevealKey] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -228,12 +230,13 @@ export function PythonConnectPanel({
     });
   }, [frameTree.nodes]);
 
-  const armComp = useMemo(
-    () =>
-      components.find(
-        (c) => c.model === "sim.arm" || c.model.startsWith("arm.") || c.model === "sim.servo",
-      ),
+  const explicitArmComp = useMemo(
+    () => components.find((c) => c.model === "sim.arm" || c.model.startsWith("arm.")),
     [components],
+  );
+  const hasArm = useMemo(
+    () => Boolean(explicitArmComp || components.some((c) => c.model === "sim.servo")),
+    [components, explicitArmComp],
   );
   const gripperComp = useMemo(
     () => components.find((c) => c.model === "sim.gripper" || c.model.includes("gripper")),
@@ -247,12 +250,21 @@ export function PythonConnectPanel({
       components.some((c) => c.model === "sim.bldc"),
     [components, machine.archetype, robotLabel],
   );
-  const isMobileManipulator = robotLabel === "Hera M6" || (hasMobileBase && Boolean(armComp));
-  const isPureAmr = robotLabel === "Lagari R2" || (hasMobileBase && !armComp);
+  const isMobileManipulator = robotLabel === "Hera M6" || (hasMobileBase && hasArm);
+  const isPureAmr = robotLabel === "Lagari R2" || (hasMobileBase && !hasArm);
   const isBimanual = robotLabel === "Laocoon B8";
 
   const scriptFilename = `${machine.slug.replace(/[^a-z0-9_-]/gi, "_")}.py`;
-  const envSetupCommand = `uv init ${machine.slug}-app && cd ${machine.slug}-app && uv add hiyelx`;
+  const envSetupCommand = useMemo(() => {
+    const appDir = `${machine.slug}-app`;
+    if (installSource === "local") {
+      return `uv init ${appDir} && cd ${appDir} && uv add --editable /path/to/hiyelx`;
+    }
+    if (installSource === "pypi") {
+      return `uv init ${appDir} && cd ${appDir} && uv add hiyelx`;
+    }
+    return `uv init ${appDir} && cd ${appDir} && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git"`;
+  }, [installSource, machine.slug]);
 
   const apiKeyJsonPreview = useMemo(
     () =>
@@ -284,9 +296,15 @@ export function PythonConnectPanel({
 
   // 3 focused, robot-adapted starter templates
   const templates = useMemo<readonly StarterTemplateSpec[]>(() => {
-    const armId = armComp?.id ?? "arm-1";
+    const armId = explicitArmComp?.id ?? "arm-1";
     const gripperId = gripperComp?.id ?? "gripper-1";
-    const targetFrameId = gripperComp && gripperComp.frame?.parent === armId ? gripperId : armId;
+    // Controllable target frames on StudioHost are `tool0`, an explicit `sim.arm` component,
+    // or a tool mounted on that explicit `sim.arm` (servo-chain robots always target `tool0`).
+    const targetFrameId = explicitArmComp
+      ? gripperComp && gripperComp.frame?.parent === explicitArmComp.id
+        ? gripperId
+        : explicitArmComp.id
+      : "tool0";
 
     const pickX = robotLabel === "Kouros S5" ? 0.22 : isBimanual ? 0.26 : 0.28;
     const pickY = isBimanual ? 0.18 : -0.1;
@@ -440,7 +458,7 @@ if __name__ == "__main__":
       '        if cmd == "resources":',
       "            print(await machine.resources())",
     ];
-    if (armComp) {
+    if (hasArm) {
       quickLines.push(
         '        elif cmd == "wave":',
         `            await machine.arm("${armId}").move_joints([0, -45, -30, 0, 60, 0], label="wave")`,
@@ -486,15 +504,16 @@ if __name__ == "__main__":
         label: "Quickstart CLI",
         filename: scriptFilename,
         goal: "Trigger single commands (resources, wave, zero, grip, box) from your terminal.",
-        runCommand: `uv run python ${scriptFilename} ${armComp ? "wave" : hasMobileBase ? "drive" : "resources"}`,
+        runCommand: `uv run python ${scriptFilename} ${hasArm ? "wave" : hasMobileBase ? "drive" : "resources"}`,
         expectedOutput: "Command acknowledged · watch Operate (3D) update live.",
         code: quickLines.join("\n"),
       },
     ];
   }, [
-    armComp,
     components,
+    explicitArmComp,
     gripperComp,
+    hasArm,
     hasMobileBase,
     isBimanual,
     isMobileManipulator,
@@ -915,10 +934,40 @@ if __name__ == "__main__":
           </div>
 
           <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-slate-600">
-                Create project &amp; install SDK
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-600">
+                  Create project &amp; install SDK
+                </span>
+                <div
+                  role="tablist"
+                  aria-label="SDK install source"
+                  className="inline-flex rounded-md border border-[#e2e5e9] bg-white p-0.5 text-[10px]"
+                >
+                  {(
+                    [
+                      { id: "github", label: "GitHub" },
+                      { id: "local", label: "Local" },
+                      { id: "pypi", label: "PyPI" },
+                    ] as const
+                  ).map((src) => (
+                    <button
+                      key={src.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={installSource === src.id}
+                      onClick={() => setInstallSource(src.id)}
+                      className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                        installSource === src.id
+                          ? "bg-[#111317] text-white"
+                          : "text-slate-500 hover:text-[#111317]"
+                      }`}
+                    >
+                      {src.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <button
                 type="button"
                 aria-label="Copy Python environment setup command"
@@ -1123,26 +1172,27 @@ if __name__ == "__main__":
               <Zap className="h-3 w-3 text-emerald-600" aria-hidden="true" />
               Ping
             </button>
-            {armComp && (
+            {hasArm && (
               <>
                 <button
                   type="button"
                   disabled={!isOnline || runningAction !== null}
                   title={isOnline ? "Send test wave pose" : "Connect StudioHost first."}
-                  onClick={() =>
+                  onClick={() => {
+                    const compId = explicitArmComp?.id ?? "arm-1";
                     void handleRunQuickAction(
                       "wave",
                       "Wave Test",
                       {
                         action: "move_joints",
-                        component: armComp.id,
+                        component: compId,
                         units: "deg",
                         values: [0, -45, -30, 0, 60, 0],
                         label: "wave",
                       },
-                      `await machine.arm("${armComp.id}").move_joints([0, -45, -30, 0, 60, 0])`,
-                    )
-                  }
+                      `await machine.arm("${compId}").move_joints([0, -45, -30, 0, 60, 0])`,
+                    );
+                  }}
                   className={studioButtonClass("secondary", "xs")}
                 >
                   <Play className="h-3 w-3" aria-hidden="true" />
@@ -1152,14 +1202,15 @@ if __name__ == "__main__":
                   type="button"
                   disabled={!isOnline || runningAction !== null}
                   title={isOnline ? "Return arm to zero" : "Connect StudioHost first."}
-                  onClick={() =>
+                  onClick={() => {
+                    const compId = explicitArmComp?.id ?? "arm-1";
                     void handleRunQuickAction(
                       "zero",
                       "Home",
-                      { action: "zero", component: armComp.id },
-                      `await machine.arm("${armComp.id}").zero()`,
-                    )
-                  }
+                      { action: "zero", component: compId },
+                      `await machine.arm("${compId}").zero()`,
+                    );
+                  }}
                   className={studioButtonClass("secondary", "xs")}
                 >
                   Home

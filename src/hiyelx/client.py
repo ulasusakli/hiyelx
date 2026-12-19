@@ -682,6 +682,14 @@ class _LocalRuntimeBackend:
         for obj in self._world_objects.values():
             if obj.parent != "world":
                 continue
+            # Mirror StudioHost grasp-target exemption for small manipulable workpieces.
+            if (
+                max(obj.size_m) <= 0.25
+                and abs(tx - obj.position_m[0]) <= obj.size_m[0] * 0.5 + 0.05
+                and abs(ty - obj.position_m[1]) <= obj.size_m[1] * 0.5 + 0.05
+                and abs(tz - obj.position_m[2]) <= obj.size_m[2] * 0.5 + 0.05
+            ):
+                continue
             if obj.shape == "sphere":
                 obstacles.append(
                     ObstacleGeometry(
