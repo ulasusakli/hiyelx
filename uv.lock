@@ -351,10 +351,9 @@ wheels = [
 
 [[package]]
 name = "hiyelx"
-version = "1.2.5"
+version = "1.4.0"
 source = { editable = "." }
 dependencies = [
-    { name = "dynamixel-sdk" },
     { name = "grpcio" },
     { name = "protobuf" },
     { name = "pydantic" },
@@ -362,6 +361,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+dynamixel = [
+    { name = "dynamixel-sdk" },
+]
 kinematics = [
     { name = "pin" },
     { name = "pin-pink" },
@@ -376,6 +378,7 @@ pybullet = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "dynamixel-sdk" },
     { name = "grpcio-tools" },
     { name = "pyright" },
     { name = "pytest" },
@@ -385,7 +388,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dynamixel-sdk", specifier = ">=4.1,<5" },
+    { name = "dynamixel-sdk", marker = "extra == 'dynamixel'", specifier = ">=4.1,<5" },
     { name = "grpcio", specifier = ">=1.75,<2" },
     { name = "mujoco", marker = "extra == 'mujoco'", specifier = ">=3.2" },
     { name = "pin", marker = "extra == 'kinematics'", specifier = ">=2.7" },
@@ -396,10 +399,11 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "scipy", marker = "extra == 'kinematics'", specifier = ">=1.14" },
 ]
-provides-extras = ["kinematics", "mujoco", "pybullet"]
+provides-extras = ["dynamixel", "kinematics", "mujoco", "pybullet"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "dynamixel-sdk", specifier = ">=4.1,<5" },
     { name = "grpcio-tools", specifier = ">=1.75,<2" },
     { name = "pyright" },
     { name = "pytest" },

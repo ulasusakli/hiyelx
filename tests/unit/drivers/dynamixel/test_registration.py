@@ -51,6 +51,39 @@ def test_default_sdk_backed_creation_remains_pre_start(tmp_path: Path) -> None:
     assert resource.state is LifecycleState.CREATED
 
 
+def test_missing_dynamixel_sdk_raises_actionable_extra_hint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import builtins
+    import sys
+
+    real_import = builtins.__import__
+
+    def _block_dynamixel_sdk(
+        name: str,
+        globals_: object = None,
+        locals_: object = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> object:
+        if name == "dynamixel_sdk" or name.startswith("dynamixel_sdk."):
+            raise ModuleNotFoundError("No module named 'dynamixel_sdk'", name="dynamixel_sdk")
+        return real_import(name, globals_, locals_, fromlist, level)  # type: ignore[arg-type]
+
+    monkeypatch.delitem(sys.modules, "dynamixel_sdk", raising=False)
+    monkeypatch.setattr(builtins, "__import__", _block_dynamixel_sdk)
+
+    registry = ModelRegistry()
+    register_dynamixel_xl430_motor(registry)
+
+    with pytest.raises(ModelCreationError) as caught:
+        registry.create(_definition(tmp_path, settings="{device: /dev/not-opened}"))
+
+    assert isinstance(caught.value.__cause__, ImportError)
+    assert "hiyelx[dynamixel]" in str(caught.value.__cause__)
+
+
 @pytest.mark.parametrize(
     "settings",
     [

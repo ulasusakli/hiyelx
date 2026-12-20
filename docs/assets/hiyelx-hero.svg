@@ -1,0 +1,196 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" fill="none" role="img" aria-label="HIYELX — The Local-First Robotics IDE &amp; Safety Runtime for Physical AI">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090e1a"/>
+      <stop offset="55%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#0b1324"/>
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="76%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCyan" cx="22%" cy="18%" r="36%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accentLine" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.7" stroke-opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect width="1200" height="460" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="460" rx="18" fill="url(#grid)"/>
+  <rect width="1200" height="460" rx="18" fill="url(#glowBlue)"/>
+  <rect width="1200" height="460" rx="18" fill="url(#glowCyan)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="458.5" rx="17.25" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Top accent hairline -->
+  <rect x="36" y="0" width="1128" height="2.5" rx="1.25" fill="url(#accentLine)" opacity="0.85"/>
+
+  <!-- Brand Header -->
+  <g transform="translate(44, 34)">
+    <!-- Official HIYELX Pivot Monogram -->
+    <rect width="40" height="40" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+    <path d="M12 10.5V29.5M28 10.5V29.5M12 20H28" stroke="#f8fafc" stroke-width="3.2" stroke-linecap="round"/>
+    <circle cx="12" cy="20" r="2.7" fill="#2563eb"/>
+    <circle cx="28" cy="20" r="2.7" fill="#38bdf8"/>
+    <circle cx="20" cy="20" r="3.2" fill="#2563eb" stroke="#0f172a" stroke-width="1.4"/>
+
+    <text x="54" y="21" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="800" letter-spacing="2.2" fill="#f8fafc">HIYELX</text>
+    <text x="54" y="37" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="12.5" font-weight="500" fill="#94a3b8">The Local-First Robotics IDE &amp; Safety Runtime for Physical AI</text>
+  </g>
+
+  <!-- Right Header Pills -->
+  <g transform="translate(768, 40)">
+    <rect x="0" y="0" width="134" height="28" rx="14" fill="#0f172a" stroke="#1e3a8a" stroke-width="1"/>
+    <circle cx="15" cy="14" r="4" fill="#10b981"/>
+    <text x="26" y="18" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" fill="#e2e8f0">127.0.0.1 LOCAL</text>
+
+    <rect x="144" y="0" width="118" height="28" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+    <text x="203" y="18" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" fill="#38bdf8">500 Hz FORGE</text>
+
+    <rect x="272" y="0" width="116" height="28" rx="14" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+    <text x="330" y="18" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" fill="#a7f3d0">POLICYSHIELD</text>
+  </g>
+
+  <!-- Left Pane: IDE Python Code Card -->
+  <g transform="translate(44, 102)">
+    <rect width="516" height="296" rx="12" fill="#0b1120" stroke="#1e293b" stroke-width="1.2"/>
+    <!-- Window Chrome -->
+    <rect width="516" height="34" rx="12" fill="#111827"/>
+    <rect y="22" width="516" height="12" fill="#111827"/>
+    <line x1="0" y1="34" x2="516" y2="34" stroke="#1e293b" stroke-width="1"/>
+    <circle cx="18" cy="17" r="4.5" fill="#475569"/>
+    <circle cx="33" cy="17" r="4.5" fill="#475569"/>
+    <circle cx="48" cy="17" r="4.5" fill="#475569"/>
+    <text x="68" y="21" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#cbd5e1">pick_and_place.py</text>
+    <text x="498" y="21" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#64748b">VS Code · Cursor · Terminal</text>
+
+    <!-- Code Body -->
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.2">
+      <text x="20" y="60"><tspan fill="#93c5fd">from</tspan><tspan fill="#e2e8f0"> hiyelx </tspan><tspan fill="#93c5fd">import</tspan><tspan fill="#e2e8f0"> HiyelxProgram, MotionSpeed, Pose3D</tspan></text>
+
+      <text x="20" y="88"><tspan fill="#cbd5e1">PICK  = </tspan><tspan fill="#38bdf8">Pose3D</tspan><tspan fill="#94a3b8">(x=</tspan><tspan fill="#6ee7b7">0.28</tspan><tspan fill="#94a3b8">, y=</tspan><tspan fill="#6ee7b7">-0.10</tspan><tspan fill="#94a3b8">, z=</tspan><tspan fill="#6ee7b7">0.16</tspan><tspan fill="#94a3b8">)</tspan></text>
+      <text x="20" y="108"><tspan fill="#cbd5e1">PLACE = </tspan><tspan fill="#38bdf8">Pose3D</tspan><tspan fill="#94a3b8">(x=</tspan><tspan fill="#6ee7b7">-0.24</tspan><tspan fill="#94a3b8">, y=</tspan><tspan fill="#6ee7b7">0.14</tspan><tspan fill="#94a3b8">, z=</tspan><tspan fill="#6ee7b7">0.12</tspan><tspan fill="#94a3b8">)</tspan></text>
+
+      <text x="20" y="138"><tspan fill="#93c5fd">class</tspan><tspan fill="#f8fafc"> PickAndPlace</tspan><tspan fill="#94a3b8">(</tspan><tspan fill="#38bdf8">HiyelxProgram</tspan><tspan fill="#94a3b8">):</tspan></text>
+      <text x="36" y="160"><tspan fill="#93c5fd">async def</tspan><tspan fill="#fbbf24"> run</tspan><tspan fill="#94a3b8">(self, cell):</tspan></text>
+      <text x="52" y="182"><tspan fill="#93c5fd">async with</tspan><tspan fill="#e2e8f0"> cell.step(</tspan><tspan fill="#6ee7b7">"grasp-cube"</tspan><tspan fill="#e2e8f0">):</tspan></text>
+      <text x="68" y="204"><tspan fill="#93c5fd">await</tspan><tspan fill="#e2e8f0"> cell.move_to(PICK, speed=MotionSpeed.PRECISION)</tspan></text>
+      <text x="68" y="224"><tspan fill="#93c5fd">await</tspan><tspan fill="#e2e8f0"> cell.grasp(CUBE)</tspan></text>
+      <text x="52" y="246"><tspan fill="#93c5fd">async with</tspan><tspan fill="#e2e8f0"> cell.step(</tspan><tspan fill="#6ee7b7">"transfer"</tspan><tspan fill="#e2e8f0">):</tspan></text>
+      <text x="68" y="266"><tspan fill="#93c5fd">await</tspan><tspan fill="#e2e8f0"> cell.move_to(PLACE.above(</tspan><tspan fill="#6ee7b7">0.16</tspan><tspan fill="#e2e8f0">))</tspan></text>
+    </g>
+
+    <!-- Bottom Terminal Bar -->
+    <rect x="14" y="274" width="488" height="14" rx="4" fill="#0f172a"/>
+    <text x="22" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#38bdf8">$ uv run python pick_and_place.py  <tspan fill="#64748b"># Same code: YAML · Studio · Forge · HAL</tspan></text>
+  </g>
+
+  <!-- Center Sync Connector -->
+  <g transform="translate(566, 224)">
+    <line x1="0" y1="22" x2="62" y2="22" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3"/>
+    <polygon points="62,22 54,17 54,27" fill="#38bdf8"/>
+    <polygon points="0,22 8,17 8,27" fill="#2563eb"/>
+    <rect x="6" y="-4" width="50" height="20" rx="6" fill="#0f172a" stroke="#2563eb" stroke-width="1"/>
+    <text x="31" y="9" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700" fill="#93c5fd">50 Hz</text>
+  </g>
+
+  <!-- Right Pane: HIYELX Studio 3D Operate Stage -->
+  <g transform="translate(634, 102)">
+    <rect width="522" height="296" rx="12" fill="#0b1120" stroke="#1e3a8a" stroke-width="1.2"/>
+    <!-- Studio Header -->
+    <rect width="522" height="34" rx="12" fill="#111827"/>
+    <rect y="22" width="522" height="12" fill="#111827"/>
+    <line x1="0" y1="34" x2="522" y2="34" stroke="#1e293b" stroke-width="1"/>
+    <text x="16" y="21" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f8fafc">HIYELX Studio</text>
+    <text x="116" y="21" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#64748b">Configure · Connect · <tspan fill="#38bdf8" font-weight="700">Operate</tspan> · Observe</text>
+    <rect x="434" y="8" width="76" height="18" rx="9" fill="#064e3b" stroke="#10b981" stroke-width="0.9"/>
+    <text x="472" y="20" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700" fill="#6ee7b7">60 FPS LIVE</text>
+
+    <!-- 3D Floor Perspective Grid -->
+    <g stroke="#1e293b" stroke-width="1" opacity="0.85">
+      <line x1="40" y1="242" x2="344" y2="242"/>
+      <line x1="68" y1="220" x2="318" y2="220"/>
+      <line x1="94" y1="200" x2="294" y2="200"/>
+      <line x1="118" y1="184" x2="272" y2="184"/>
+      <line x1="192" y1="184" x2="192" y2="256"/>
+      <line x1="150" y1="184" x2="108" y2="256"/>
+      <line x1="234" y1="184" x2="276" y2="256"/>
+    </g>
+
+    <!-- Planned 50 Hz Trajectory Arc -->
+    <path d="M 118 206 C 148 118, 246 112, 276 196" stroke="#38bdf8" stroke-width="2.2" stroke-dasharray="5 4" fill="none"/>
+    <circle cx="118" cy="206" r="4.5" fill="#2563eb" stroke="#93c5fd" stroke-width="1.5"/>
+    <circle cx="276" cy="196" r="4.5" fill="#10b981" stroke="#a7f3d0" stroke-width="1.5"/>
+    <text x="118" y="224" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#93c5fd">PICK</text>
+    <text x="276" y="214" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" fill="#6ee7b7">PLACE</text>
+
+    <!-- Articulated Discobolus A6 Arm Schematic -->
+    <g>
+      <!-- Pedestal -->
+      <rect x="160" y="224" width="64" height="14" rx="4" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
+      <rect x="174" y="206" width="36" height="20" rx="4" fill="#334155" stroke="#475569" stroke-width="1.4"/>
+      <!-- Links -->
+      <line x1="192" y1="206" x2="152" y2="146" stroke="#475569" stroke-width="14" stroke-linecap="round"/>
+      <line x1="192" y1="206" x2="152" y2="146" stroke="#e2e8f0" stroke-width="8" stroke-linecap="round"/>
+      <line x1="152" y1="146" x2="232" y2="122" stroke="#475569" stroke-width="11" stroke-linecap="round"/>
+      <line x1="152" y1="146" x2="232" y2="122" stroke="#cbd5e1" stroke-width="6" stroke-linecap="round"/>
+      <line x1="232" y1="122" x2="266" y2="162" stroke="#334155" stroke-width="7.5" stroke-linecap="round"/>
+      <!-- Joints -->
+      <circle cx="192" cy="206" r="9.5" fill="#0f172a" stroke="#2563eb" stroke-width="2.4"/>
+      <circle cx="192" cy="206" r="3" fill="#93c5fd"/>
+      <circle cx="152" cy="146" r="8.5" fill="#0f172a" stroke="#2563eb" stroke-width="2.4"/>
+      <circle cx="152" cy="146" r="2.8" fill="#93c5fd"/>
+      <circle cx="232" cy="122" r="7" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+      <circle cx="232" cy="122" r="2.4" fill="#f8fafc"/>
+      <!-- Tool0 Frame Triad -->
+      <line x1="266" y1="162" x2="288" y2="162" stroke="#ef4444" stroke-width="2"/>
+      <line x1="266" y1="162" x2="266" y2="140" stroke="#22c55e" stroke-width="2"/>
+      <line x1="266" y1="162" x2="253" y2="174" stroke="#38bdf8" stroke-width="2"/>
+      <circle cx="266" cy="162" r="3.5" fill="#f8fafc"/>
+    </g>
+
+    <!-- Workpiece cube -->
+    <rect x="108" y="196" width="18" height="16" rx="2.5" fill="#2563eb" stroke="#93c5fd" stroke-width="1.2"/>
+
+    <!-- Right Operate Drawer -->
+    <g transform="translate(346, 46)">
+      <rect width="164" height="236" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+      <text x="12" y="20" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700" fill="#38bdf8">LIVE · CONTROL · PRAXIS</text>
+      <line x1="10" y1="28" x2="154" y2="28" stroke="#1e293b" stroke-width="1"/>
+
+      <text x="12" y="46" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10" font-weight="600" fill="#e2e8f0">Discobolus A6</text>
+      <text x="12" y="60" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.6" fill="#64748b">frame: world → tool0</text>
+
+      <!-- PolicyShield Badge -->
+      <rect x="10" y="72" width="144" height="44" rx="6" fill="#064e3b" fill-opacity="0.35" stroke="#10b981" stroke-opacity="0.6" stroke-width="1"/>
+      <text x="18" y="89" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700" fill="#6ee7b7">PolicyShield · PASS</text>
+      <text x="18" y="105" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.4" fill="#a7f3d0">48 mm clear · 0 faults</text>
+
+      <!-- Command Stream -->
+      <text x="12" y="136" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9" font-weight="700" fill="#94a3b8">IDE COMMAND STREAM</text>
+      <rect x="10" y="144" width="144" height="22" rx="4" fill="#1e293b"/>
+      <text x="16" y="158" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.8" fill="#cbd5e1">✓ approach-pick · 0.68s</text>
+      <rect x="10" y="170" width="144" height="22" rx="4" fill="#172554" stroke="#2563eb" stroke-width="0.9"/>
+      <text x="16" y="184" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.8" fill="#93c5fd">▶ grasp-cube · TOPP-RA</text>
+
+      <!-- Safe Stop Button -->
+      <rect x="10" y="202" width="144" height="24" rx="6" fill="#7f1d1d" stroke="#ef4444" stroke-width="1"/>
+      <text x="82" y="218" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700" fill="#fecaca">SAFE STOP (REVERSE DAG)</text>
+    </g>
+
+    <!-- Bottom Stage Caption -->
+    <text x="16" y="280" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#64748b">Pulse (50 Hz) · Forge (500 Hz MuJoCo) · LeRobot v2.1 · SQLite WAL Replay</text>
+  </g>
+
+  <!-- Footer Strip -->
+  <text x="44" y="432" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="600" fill="#94a3b8">Change the hardware, not the application.</text>
+  <text x="1156" y="432" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#64748b">Apache-2.0 · Python 3.12+ · TypeScript / React · Zero Cloud Required</text>
+</svg>

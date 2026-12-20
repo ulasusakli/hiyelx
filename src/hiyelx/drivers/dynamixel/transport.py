@@ -106,7 +106,13 @@ class _SdkModule(Protocol):
 
 def _load_sdk() -> _SdkModule:
     # The untyped vendor package is imported only at the concrete transport boundary.
-    import dynamixel_sdk  # pyright: ignore[reportMissingTypeStubs]
+    try:
+        import dynamixel_sdk  # pyright: ignore[reportMissingTypeStubs]
+    except ModuleNotFoundError as exc:
+        raise ImportError(
+            "DYNAMIXEL hardware transport requires the optional 'hiyelx[dynamixel]' extra "
+            "(install with: uv add 'hiyelx[dynamixel]' or pip install 'hiyelx[dynamixel]')."
+        ) from exc
 
     return cast(_SdkModule, cast(object, dynamixel_sdk))
 

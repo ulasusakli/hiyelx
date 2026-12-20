@@ -85,11 +85,11 @@ uv run hiyelx studio --web
 
 `hiyelx studio --web` launches `StudioHost` on `http://127.0.0.1:<port>/app/` (zero login barrier, authenticated automatically with a single-session 256-bit capability token):
 
-1. **Fleet Console:** Explore the 5 `@hiyelx Verified` platforms (**`Discobolus A6`**, **`Kouros S5`**, **`Laocoon B8`**, **`Nike R2`**, **`Apollo G2`**) or click **New Machine** to start from a clean slate.
-2. **Configure (`Connection · Builder · Code`):** Add composable resources (`sim.arm`, `sim.gripper`, sensors), link coordinate frames (`parent: "arm-1"`, `z: 196` mm), author geometric workcell zones, and copy your `api-key.json` + machine URL from **Connect Python**.
-3. **Motion:** Inspect the live 3D `World → Arm → Gripper` frame axes, pick `Target motion frame` (`gripper-1`), generate task routines with **`HIYELX Cortex`**, or run `examples/machine_sdk_quickstart.py http://127.0.0.1:<port> wave --api-key api-key.json` from a second terminal to watch the 3D Scene move live.
-4. **Simulate (`Run · Physics · Faults`):** Verify trajectories in `HIYELX Pulse` or 500 Hz `HIYELX Forge`, run the 5-seed DR Suite, export **LeRobot `v2.1`**, inject faults → `safe_stop()`, and test **`PolicyShield Gate`**.
-5. **Observe:** Scrub recorded `history.sqlite3` sessions in Replay, inspect Diagnostics, and click **`Replay in Forge`** to reproduce field faults in rigid-body physics.
+1. **Fleet Console:** Explore the 5 `@hiyelx Verified` platforms (**`Discobolus A6`**, **`Kouros S5`**, **`Laocoon B8`**, **`Lagari R2`**, **`Hera M6`**) or click **New Machine** to start from a clean slate.
+2. **Configure (`Topology · Builder · Code`):** Add composable resources (`sim.arm`, `sim.gripper`, sensors), link coordinate frames (`parent: "arm-1"`, `z: 196` mm), author geometric workcell zones, and edit `robot.yaml` / `environment.yaml` with live URDF preview.
+3. **Connect:** Copy `api-key.json` + IDE setup (`hiyelx connect init`), verify with `Ping`, and launch starter `HiyelxProgram` scripts from VS Code, Cursor, or terminal.
+4. **Operate (`Live · Control · Praxis`):** Watch the 60 FPS 3D stage and structured **IDE Command Stream** move live from your IDE, jog joints/Cartesian frames with inline two-way Saved Poses, compile tasks to Python with **`HIYELX Praxis (SI)`**, verify trajectories in `HIYELX Pulse` / 500 Hz `HIYELX Forge`, export **LeRobot `v2.1`**, and test **`PolicyShield`** / `Safe Stop`.
+5. **Observe:** Inspect live SSE telemetry (`Monitor`), scrub recorded `history.sqlite3` runs (`Replay` → **`Replay in Forge`**), and diagnose faults (`Diagnostics`).
 
 ---
 

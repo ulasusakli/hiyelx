@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hiyelx"
-version = "1.2.5"
+version = "1.4.0"
 description = "Local-first robotics development environment, deterministic HAL runtime, and Physical-AI safety stack"
 readme = "README.md"
 license = "Apache-2.0"
@@ -26,7 +26,6 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  "dynamixel-sdk>=4.1,<5",
   "grpcio>=1.75,<2",
   "pydantic>=2,<3",
   "protobuf>=6,<7",
@@ -44,6 +43,9 @@ Changelog = "https://github.com/ulasusakli/hiyelx/blob/main/CHANGELOG.md"
 hiyelx = "hiyelx.cli:main"
 
 [project.optional-dependencies]
+dynamixel = [
+  "dynamixel-sdk>=4.1,<5",
+]
 kinematics = [
   "pin>=2.7",
   "pin-pink>=3.0",
@@ -58,6 +60,7 @@ pybullet = [
 
 [dependency-groups]
 dev = [
+  "dynamixel-sdk>=4.1,<5",
   "grpcio-tools>=1.75,<2",
   "pyright",
   "pytest",

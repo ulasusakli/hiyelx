@@ -11,7 +11,7 @@ HIYELX is designed as a **local-first modular monolith** in Python 3.12+ (`src/h
 ```mermaid
 flowchart TB
     SDK["hiyelx.Machine Python SDK\n(VS Code · Cursor · Terminal)"]
-    Studio["HIYELX Studio (studio-app/)\nConfigure · Motion · Simulate · Observe"]
+    Studio["HIYELX Studio (studio-app/)\nConfigure · Connect · Operate · Observe"]
     Host["StudioHost & LiveMachineControlStore (127.0.0.1:0 · 256-Bit Capability)\nMachine State/Command · Motion RPC · Forge RPC · Library RPC · PolicyShield · SSE"]
 
     subgraph Core["HIYELX Core (src/hiyelx/)"]

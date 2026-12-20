@@ -1,6 +1,6 @@
 """HIYELX local-first robotics runtime package."""
 
-__version__ = "1.2.5"
+__version__ = "1.4.0"
 
 from hiyelx.client import (  # noqa: E402
     ArmClient,

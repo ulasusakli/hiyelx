@@ -5,6 +5,22 @@ Release milestones track the Pre-Seed to Seed engineering roadmap ([`PRESEED.md`
 
 ---
 
+## [1.4.0] — 2026-12-19
+
+### HIYELX Python Coding Standard, Expanded SDK & Portable Routes
+- **`HiyelxProgram` & `RobotCell` (`src/hiyelx/program.py`, `docs/development/coding-standard.md`):** Introduced the declarative application lifecycle (`setup → run → teardown` with automatic `safe_stop()` on exit/interrupt), spatial primitives (`Pose3D`, `Pose2D`, `JointPose`, `Workpiece`), smooth industrial speed profiles (`MotionSpeed.PRECISION / NOMINAL / CRUISE`), built-in CLI flags (`--speed`, `--config`, `--fast`, `--key`), and deterministic non-realtime testing.
+- **Expanded `hiyelx.Machine` Clients & Connect Kit (`src/hiyelx/client.py`, `src/hiyelx/connect_kit.py`):** Added `CameraClient`, `ImuClient`, `BaseClient` (with live AMR base sync), `WorldClient` (3D workpieces & obstacle sync), `PosesClient` (two-way Saved Poses), 50 Hz collision-free motion streaming, portable `routes/*.yaml` bundles, and `hiyelx connect init|check`.
+
+### Redesigned HIYELX Studio (`Configure · Connect · Operate · Observe`), Praxis & Flagship Fleet
+- **Streamlined 4-Section Studio (`studio-app/`):** Consolidated robot workflows into **Configure** (`Topology · Builder · Code`), **Connect** (3-step IDE setup & templates), **Operate** (full-bleed Light/Dark 60 FPS 3D stage with `Live · Control · Praxis` drawer, inline jog pose save, GPU trail, Teach-to-Code, and structured **IDE Command Stream**), and **Observe** (SSE Monitor, Replay, Diagnostics).
+- **`HIYELX Praxis (SI)` & Flagship Platforms:** Upgraded spatial task-to-Python compilation (`PraxisPlannerPanel`) generating runnable `HiyelxProgram` code, and standardized the 5 `@hiyelx Verified` platforms: **Discobolus A6**, **Kouros S5**, **Laocoon B8**, **Lagari R2**, and **Hera M6**.
+
+### Packaging Hygiene, CI Stability & Showcase Refresh
+- **Zero Vendor SDKs in Core Dependencies (`pyproject.toml`):** Moved `dynamixel-sdk` from core dependencies into the optional `hiyelx[dynamixel]` extra with an actionable missing-extra `ImportError` at the concrete transport boundary.
+- **Deterministic CI (`ci.yml`, `tests/unit/runtime/test_control.py`):** Scoped SQLite contention timing strictly to the active contention window, migrated GitHub Actions macOS runners to `macos-latest`, unified versions to `1.4.0`, and aligned all architecture/roadmap docs and README showcase.
+
+---
+
 ## [1.2.5] — 2026-12-12
 
 ### Composable Resources & Right-Handed Component Frame System (`ADR 0007`, `ADR 0008`)

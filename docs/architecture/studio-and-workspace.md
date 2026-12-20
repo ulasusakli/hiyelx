@@ -1,4 +1,4 @@
-# HIYELX Studio & Workspace Architecture (`v1.2.5`)
+# HIYELX Studio & Workspace Architecture (`v1.4.0`)
 
 HIYELX Studio runs from a **single TypeScript/React codebase** (`studio-app/`) in two deployment targets:
 
@@ -9,16 +9,16 @@ HIYELX Studio runs from a **single TypeScript/React codebase** (`studio-app/`) i
 
 ---
 
-## 1. Clean 3-Tier Hierarchy & 4-Step Pre-Seed Workflow
+## 1. Clean 3-Tier Hierarchy & 4-Section Workflow
 
 ```text
 Workspace (Organization)
  └── Location = Team (Flat access boundary — no nested sub-locations)
-      └── Machine (Starts blank or from 1 of 5 @hiyelx Verified Greek Sculpture platforms)
-           ├── 1. Configure (Connection + PythonConnectPanel · Builder + Frames · Code)
-           ├── 2. Motion    (Single-Machine 3D Scene · Frame Tree · Target Frame IK · HIYELX Cortex)
-           ├── 3. Simulate  (Workspace Cell · HIYELX Pulse 50 Hz / Forge 500 Hz · CI & PolicyShield)
-           └── 4. Observe & Connect (1-Click Python SDK Header Jump · SSE Monitor · Replay -> Forge)
+      └── Machine (Starts blank or from 1 of 5 @hiyelx Verified flagship platforms)
+           ├── 1. Configure (Topology · Builder + Frames + Environment · Code + URDF Preview)
+           ├── 2. Connect   (StudioHost Attach · api-key.json + IDE Kit · Ping & Starter Programs)
+           ├── 3. Operate   (60 FPS 3D Stage · Live / Control / Praxis Drawer · IDE Command Stream · Safe Stop)
+           └── 4. Observe   (SSE Monitor · history.sqlite3 Replay · Diagnostics)
 ```
 
 ---
@@ -26,17 +26,22 @@ Workspace (Organization)
 ## 2. Primary Surfaces
 
 1. **Fleet Console (`ProjectsHubView`):**
-   - Displays the 4-step Pre-Seed workflow strip (`Configure → Motion → Simulate → Connect`), Location/Team filters with active counts, and decluttered Machine Cards showing **`HIYELX Pulse` / `HIYELX Forge`** engine badges, resource counts, and frame counts.
+   - Displays Location/Team filters with active counts and decluttered Machine Cards showing **`HIYELX Pulse` / `HIYELX Forge`** engine badges, resource counts, and frame counts.
    - New machines start genuinely clean (zero hardcoded fallback robots).
-2. **`Configure` (`Connection · Builder · Code`):**
-   - **Connection:** Interactive topology canvas (`HIYELX Pulse` / `HIYELX Forge` selector) + **`Connect Python to Your Machine` (`PythonConnectPanel`)** providing 1-click `api-key.json` (`Machine Default`), machine address, live loopback ping, and a ready-to-run `from hiyelx import Machine` CLI script for VS Code, Cursor, or terminal.
-   - **Builder:** Unified **`Add Component / Registry`** modal (`@hiyelx` HAL Components + Robot Platforms / 1-click `.urdf` & `.zip` import), draggable `depends_on` DAG flowchart, Component Drawer with Form + JSON **Frame Editor** (`parent`, `mm` translation, `ov_degrees`, `geometry`), `GuidedCalibrationWizard`, and geometric **Working Environment** (`boxes`, `spheres`, `zones`).
-   - **Code:** Declarative file explorer (`robot.yaml` editable source, generated `hiyelx.yaml` v3 / `hiyelx.json` / `graph.yaml` / `environment.yaml` / read-only `machine_sdk.py`, and `diff.patch` review) — intentionally free of embedded Python IDE/terminal bloat.
-3. **`Motion` (Machine-Scoped 3D Scene):**
-   - Dedicated single-machine 3D WebGL2 viewport with live `World → Arm → Gripper` frame axes (`WorldFrameTreeOverlay`), **`Target motion frame`** selector (e.g. `gripper-1 (z:+196 mm)`), live `TCP [<frame>]` HUD, contextual bimanual group selector, **`HIYELX Cortex`** task planner, and live external `hiyelx.Machine` pose synchronization.
-4. **`Simulate` (`Run · Physics · Faults`) & `Observe`:**
-   - Workspace workcell simulation stage merging static `frame.geometry` volumes with environment obstacles across `HIYELX Pulse` and 500 Hz `HIYELX Forge`, 5-seed DR CI, LeRobot `v2.1` export, Fault Injection → `safe_stop()`, `PolicyShield Gate`, and `history.sqlite3` Replay → `Replay in Forge`.
-   - A persistent **`Python SDK` (`SDK Live`)** shortcut in the machine header jumps to `Configure → Connection` in 1 click from any tab.
+2. **`Configure` (`Topology · Builder · Code`):**
+   - **Topology:** Local `StudioHost` status and simulation engine selection (`HIYELX Pulse` / `HIYELX Forge`).
+   - **Builder:** Unified **`Add Component / Registry`** modal (`@hiyelx` HAL Components + 5 Flagship Robot Platforms + 1-click `.urdf` & `.zip` import), draggable `depends_on` DAG flowchart, Component Drawer with Form + JSON **Frame Editor** (`parent`, `mm` translation, `ov_degrees`, `geometry`), `GuidedCalibrationWizard`, and geometric **Working Environment** (`boxes`, `spheres`, `zones`).
+   - **Code:** Declarative file explorer (`robot.yaml`, `hiyelx.yaml`, `environment.yaml`, `diff.patch`) paired with live URDF preview.
+3. **`Connect`:**
+   - 3-step IDE onboarding: attach `StudioHost`, copy `uv` setup & `api-key.json` (`hiyelx connect init`), verify with `Ping` / quick test actions, and run environment-calibrated `HiyelxProgram` starter templates from VS Code, Cursor, or PyCharm.
+4. **`Operate`:**
+   - Full-bleed Light/Dark 60 FPS 3D WebGL2 stage with live `World → Arm → Gripper` frame axes (`WorldFrameTreeOverlay`), GPU motion trail, and a 3-tab drawer (**`Live · Control · Praxis`**):
+     - **Live:** Structured **IDE Command Stream** synchronizing external Python `HiyelxProgram` / `Machine` steps, workpieces, and obstacles in real time.
+     - **Control:** Manual Cartesian/Joint jog, inline two-way **Saved Poses** (`Zero` + custom poses), Teach-to-Code export, 50 Hz trajectory preview, `HIYELX Forge` physics, and `PolicyShield` gate.
+     - **Praxis:** **`HIYELX Praxis (SI)`** spatial motion-to-Python planner compiling natural-language cell tasks directly into runnable `HiyelxProgram` code.
+   - Always-accessible **`Safe Stop`** control.
+5. **`Observe`:**
+   - 15–30 Hz SSE telemetry (`Monitor`), persisted `history.sqlite3` runs (`Replay` → `Replay in Forge`), and fault analysis (`Diagnostics`).
 
 ---
 
@@ -50,4 +55,4 @@ Workspace (Organization)
 | `packages/workspace-engine` | Workspaces, Locations, Machines, curated `@hiyelx` catalog (`catalog.ts`), v3 compiler, and `hiyelx.Machine` SDK snippet generator |
 | `packages/graph-engine`, `code-editor`, `manifest-engine`, `project-engine`, `telemetry`, `workflow-engine`, `ui` | Kahn DAG validator, declarative code viewer, manifests, project snapshots, bounded telemetry buffers, workflows, and HIYELX brand UI |
 | `features/` | 15 feature modules (`applications`, `auth`, `configuration`, `deploy`, `dev-env`, `diagnostics`, `fragments`, `kinematics`, `monitor`, `onboarding`, `projects`, `replay`, `shell`, `simulation`, `workspace`) |
-| `tests/unit/` & `tests/component/` | 23 capability-named Vitest & React Testing Library suites (`111` tests) |
+| `tests/unit/` & `tests/component/` | 25 capability-named Vitest & React Testing Library suites (`128` tests) |

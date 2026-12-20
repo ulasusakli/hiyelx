@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADRs)
 
-Authoritative architectural decisions governing **HIYELX (`v1.2.5`)** and its roadmap through **`v1.5` (Hardware Gate)** and **`v2.0` (Multi-Team Platform)**.
+Authoritative architectural decisions governing **HIYELX (`v1.4.0`)** and its roadmap through **`v1.5` (Hardware Gate)** and **`v2.0` (Multi-Team Platform)**.
 
 | ADR | Title | Status |
 |---|---|---|

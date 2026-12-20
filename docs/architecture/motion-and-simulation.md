@@ -1,6 +1,6 @@
 # Frame-Aware Motion, `HIYELX Forge` & Physical-AI Simulation Architecture
 
-HIYELX unifies **right-handed coordinate frames** (`FrameTree`), **6-stage kinematic & multi-limb planning** (`HiyelxMotionService`), **dual physics engines** (`HIYELX Pulse` & 500 Hz `HIYELX Forge`), **task-level planning** (`HIYELX Cortex`), and **fail-closed policy gating** (`PolicyShield`).
+HIYELX unifies **right-handed coordinate frames** (`FrameTree`), **6-stage kinematic & multi-limb planning** (`HiyelxMotionService`), **dual physics engines** (`HIYELX Pulse` & 500 Hz `HIYELX Forge`), **spatial task-to-Python planning** (`HIYELX Praxis`), and **fail-closed policy gating** (`PolicyShield`).
 
 ---
 
@@ -19,7 +19,7 @@ When planning via `HiyelxMotionService.plan_move()`, `POST /api/v1/motion/plan`,
 | **5. Time Parameterization** | `trajectory.py` | Two-pass **TOPP-RA** in $(s, \dot{s}^2)$ phase space sampled at exact **50 Hz (`dt = 0.02 s`)**. |
 | **6. Signed Snapshot & Execution** | `service.py`, `executor.py` | Signs an immutable SHA-256 `MotionPlanSnapshot` and dispatches through `CalibratedMotor` (`RuntimeMotionExecutor`) with immediate `safe_stop()` on fault or limit breach. |
 
-Differential-drive AMRs (`Nike R2`) share the motion façade via `plan_on_map(grid, start, goal)` backed by 2D **Hybrid A*** (`navigation.py`).
+Differential-drive AMRs (`Lagari R2`, `Hera M6`) share the motion façade via `plan_on_map(grid, start, goal)` backed by 2D **Hybrid A*** (`navigation.py`).
 
 ---
 
@@ -37,8 +37,8 @@ Differential-drive AMRs (`Nike R2`) share the motion façade via `plan_on_map(gr
 
 ---
 
-## 3. `HIYELX Cortex`, `PolicyShield` & Real-to-Sim Loop
+## 3. `HIYELX Praxis (SI)`, `PolicyShield` & Real-to-Sim Loop
 
-- **`HIYELX Cortex` Task Planner (`cortex.ts` / `CortexPlannerPanel.tsx`):** Parses structured manipulation instructions against live workcell objects and named place zones to synthesize multi-step approach, grasp, lift, transfer, and release sequences adapted to the active machine's reach.
+- **`HIYELX Praxis (SI)` Spatial Planner (`PraxisPlannerPanel.tsx` / `cortex.ts`):** Parses structured manipulation instructions against live workcell objects and named place zones to synthesize multi-step approach, grasp, lift, transfer, and release sequences and compile them directly into runnable `HiyelxProgram` Python code.
 - **`PolicyShield` & `MultiLimbPolicyShield` (`hiyelx.policy`):** Filters external `PolicyProtocol` action chunks before actuator dispatch across Pulse, Forge, and `RuntimeManager` (`allow` / `clipped` / fail-closed `safe_stop()`), and records validated **LeRobot `v2.1`** datasets (`hiyelx dataset validate`).
 - **Headless CI (`hiyelx verify`) & Real-to-Sim (`Observe → Forge`):** Multi-seed Domain Randomization gates trajectories in CI, while recorded `history.sqlite3` fault frames in `Observe` launch directly into `HIYELX Forge` via 1-click **`Replay in Forge`**.

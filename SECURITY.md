@@ -4,8 +4,8 @@
 
 | Version | Security Updates |
 |---|---|
-| `1.2.x` (Current Pre-Seed Baseline) | Active |
-| `1.0.x` – `1.1.x` | Upgrade to `1.2.5+` recommended |
+| `1.4.x` (Current Pre-Seed Baseline) | Active |
+| `1.0.x` – `1.2.x` | Upgrade to `1.4.0+` recommended |
 | `< 1.0.0` | Unsupported |
 
 ---

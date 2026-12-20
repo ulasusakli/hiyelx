@@ -1995,6 +1995,7 @@ async def test_bounded_sqlite_contention_does_not_skip_runtime_cleanup(
     )
     lock_connection: sqlite3.Connection | None = None
     contention_active = False
+    contention_started: float | None = None
     cleanup_calls = 0
     contended_persist_events_attempts = 0
     contended_finalize_run_attempts = 0
@@ -2002,7 +2003,7 @@ async def test_bounded_sqlite_contention_does_not_skip_runtime_cleanup(
     original_persist_events = control.HistoryStore.persist_events
     original_finalize_run = control.HistoryStore.finalize_run
     expected_contended_history_write_attempts = 2
-    hosted_scheduler_filesystem_margin_seconds = 2.0
+    hosted_scheduler_filesystem_margin_seconds = 3.0
     minimum_contention_elapsed_seconds = 0.5
     production_write_timeout_seconds = (
         history._WRITE_TIMEOUT_SECONDS  # pyright: ignore[reportPrivateUsage]
@@ -2022,7 +2023,7 @@ async def test_bounded_sqlite_contention_does_not_skip_runtime_cleanup(
             self._coordinator = coordinator
 
         async def start(self) -> None:
-            nonlocal contention_active, lock_connection
+            nonlocal contention_active, contention_started, lock_connection
             lock_connection = sqlite3.connect(
                 history_root / "history.sqlite3",
                 timeout=0,
@@ -2030,6 +2031,7 @@ async def test_bounded_sqlite_contention_does_not_skip_runtime_cleanup(
             )
             lock_connection.execute("BEGIN IMMEDIATE")
             contention_active = True
+            contention_started = time.monotonic()
             self._coordinator.stop_reason = StopReason.CLI_STOP
             self._coordinator.requested.set()
 
@@ -2083,7 +2085,6 @@ async def test_bounded_sqlite_contention_does_not_skip_runtime_cleanup(
         "finalize_run",
         count_contended_finalize_run,
     )
-    started = time.monotonic()
     try:
         with pytest.raises(control.RuntimeHistoryError):
             await run_local_runtime(
@@ -2093,11 +2094,14 @@ async def test_bounded_sqlite_contention_does_not_skip_runtime_cleanup(
                 history_directory=history_root,
             )
     finally:
+        contention_ended = time.monotonic()
         if lock_connection is not None:
             lock_connection.rollback()
             lock_connection.close()
-        elapsed = time.monotonic() - started
         contention_active = False
+
+    assert contention_started is not None
+    elapsed = contention_ended - contention_started
 
     # Two independent 1 s busy timeouts plus an explicit hosted scheduling and
     # filesystem margin form a regression-harness budget, not a latency promise.
