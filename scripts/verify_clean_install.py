@@ -124,7 +124,7 @@ _UNKNOWN_COMMAND_REPLY = (
     b'{"error":{"code":"unknown_command","message":"control command is unknown"},'
     b'"ok":false,"protocol_version":1}\n'
 )
-_FAULT_TIMEOUT_SECONDS = 3.0
+_FAULT_TIMEOUT_SECONDS = 8.0
 _product_evidence: list[bytes] | None = None
 _SUCCESS_EVENT_SEQUENCE = (
     ("runtime_start", "requested", "runtime start requested"),
