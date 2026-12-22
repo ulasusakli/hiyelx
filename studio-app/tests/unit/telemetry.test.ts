@@ -72,5 +72,9 @@ describe("P7.2 TypeScript telemetry engine", () => {
       "OPERATION_DEADLINE_EXCEEDED",
     );
     expect(classifyFault("safe-stop failed during shutdown").faultCode).toBe("SAFE_STOP_FAILED");
+    expect(classifyFault("motion_collision: path blocked").faultCode).toBe("MOTION_COLLISION");
+    expect(classifyFault("safe_stop:Operate E-Stop").faultCode).toBe("SAFE_STOP_ENGAGED");
+    expect(classifyFault("joint_limit exceeded on joint_2").faultCode).toBe("JOINT_LIMIT_EXCEEDED");
+    expect(classifyFault("Target pose out of reach").faultCode).toBe("IK_UNREACHABLE");
   });
 });

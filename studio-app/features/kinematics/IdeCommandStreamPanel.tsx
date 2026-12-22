@@ -148,6 +148,7 @@ export function IdeCommandStreamPanel({
   const [frozenEvents, setFrozenEvents] = useState<readonly OperateLiveCommandEvent[] | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [copiedJsonl, setCopiedJsonl] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
 
   const sourceEvents = paused && frozenEvents ? frozenEvents : events;
 
@@ -230,17 +231,27 @@ export function IdeCommandStreamPanel({
     >
       {/* Header Toolbar */}
       <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed((v) => !v)}
+          className="flex min-w-0 items-center gap-1.5 text-left"
+        >
+          {collapsed ? (
+            <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+          )}
           <Activity className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
           <span className="truncate font-mono text-[9.5px] font-semibold tracking-wider text-slate-700 uppercase">
-            IDE Command Stream
+            Execution Trace
           </span>
           <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-600 tabular-nums">
             {filteredEvents.length === sourceEvents.length
               ? `${sourceEvents.length} event${sourceEvents.length === 1 ? "" : "s"}`
               : `${filteredEvents.length}/${sourceEvents.length}`}
           </span>
-        </div>
+        </button>
 
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -300,153 +311,156 @@ export function IdeCommandStreamPanel({
         </div>
       </div>
 
-      {/* Filter Pills + Search Row */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#eceef1] bg-white px-2.5 py-1.5">
-        <div role="group" aria-label="Command stream filters" className="flex items-center gap-1">
-          {(
-            [
-              { id: "all" as const, label: "All" },
-              { id: "sdk" as const, label: "SDK" },
-              { id: "motion" as const, label: "Motion" },
-              { id: "errors" as const, label: errorCount > 0 ? `Err (${errorCount})` : "Err" },
-            ] as const
-          ).map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              aria-pressed={filter === f.id}
-              onClick={() => setFilter(f.id)}
-              className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] font-semibold transition ${
-                filter === f.id
-                  ? f.id === "errors" && errorCount > 0
-                    ? "bg-rose-600 text-white"
-                    : "bg-[#111317] text-white"
-                  : f.id === "errors" && errorCount > 0
-                    ? "bg-rose-50 text-rose-700 hover:bg-rose-100"
-                    : "bg-[#f4f5f6] text-slate-600 hover:bg-slate-200/80 hover:text-[#111317]"
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
+      {!collapsed && (
+        <>
+          {/* Filter Pills + Search Row (compact when idle, full controls when events exist) */}
+          {sourceEvents.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#eceef1] bg-white px-2.5 py-1.5">
+              <div role="group" aria-label="Command stream filters" className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "all" as const, label: "All" },
+                    { id: "sdk" as const, label: "SDK" },
+                    { id: "motion" as const, label: "Motion" },
+                    { id: "errors" as const, label: errorCount > 0 ? `Err (${errorCount})` : "Err" },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    aria-pressed={filter === f.id}
+                    onClick={() => setFilter(f.id)}
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] font-semibold transition ${
+                      filter === f.id
+                        ? f.id === "errors" && errorCount > 0
+                          ? "bg-rose-600 text-white"
+                          : "bg-[#111317] text-white"
+                        : f.id === "errors" && errorCount > 0
+                          ? "bg-rose-50 text-rose-700 hover:bg-rose-100"
+                          : "bg-[#f4f5f6] text-slate-600 hover:bg-slate-200/80 hover:text-[#111317]"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
 
-        <label className="relative flex min-w-[96px] flex-1 items-center">
-          <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
-          <input
-            type="text"
-            aria-label="Filter command stream"
-            placeholder="Filter..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="w-full rounded-md border border-[#e2e5e9] bg-[#fafafa] py-0.5 pr-1.5 pl-5 font-mono text-[9.5px] text-[#111317] outline-none focus:border-[#2563eb] focus:bg-white"
-          />
-        </label>
-      </div>
+              <label className="relative flex min-w-[96px] flex-1 items-center">
+                <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
+                <input
+                  type="text"
+                  aria-label="Filter command stream"
+                  placeholder="Filter..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  className="w-full rounded-md border border-[#e2e5e9] bg-[#fafafa] py-0.5 pr-1.5 pl-5 font-mono text-[9.5px] text-[#111317] outline-none focus:border-[#2563eb] focus:bg-white"
+                />
+              </label>
+            </div>
+          )}
 
-      {/* Console Log Body */}
-      {sourceEvents.length === 0 ? (
-        <div className="space-y-1.5 bg-[#0f172a] p-3 font-mono text-[10px] text-slate-400">
-          <p className="text-slate-300">Waiting for commands from Python SDK or Control...</p>
-          <code className="block rounded-md border border-slate-700/80 bg-slate-900/90 px-2 py-1 text-[9.5px] text-sky-300">
-            $ uv run python pick_and_place.py
-          </code>
-        </div>
-      ) : filteredEvents.length === 0 ? (
-        <div className="bg-[#0f172a] px-3 py-4 text-center font-mono text-[10px] text-slate-400">
-          No log entries match the active filter.
-        </div>
-      ) : (
-        <ul className="max-h-60 divide-y divide-slate-800/80 overflow-y-auto bg-[#0f172a] font-mono text-[9.5px] text-slate-200">
-          {filteredEvents.map((ev) => {
-            const expanded = expandedId === ev.id;
-            const src = formatSourceTag(ev.source);
-            const deltaText = formatDeltaMs(ev.deltaMs);
-            return (
-              <li key={ev.id} className="transition-colors hover:bg-slate-800/60">
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  onClick={() => setExpandedId((prev) => (prev === ev.id ? null : ev.id))}
-                  className="flex w-full items-start gap-1.5 px-2.5 py-1.5 text-left"
-                >
-                  <span className="mt-0.5 shrink-0 text-slate-500">
-                    {expanded ? (
-                      <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
-                    ) : (
-                      <ChevronRight className="h-2.5 w-2.5" aria-hidden="true" />
-                    )}
-                  </span>
+          {/* Console Log Body — Calm single-line idle state, high-density structured trace when active */}
+          {sourceEvents.length === 0 ? (
+            <div className="bg-[#fafafa] px-3 py-2.5 text-[10.5px] text-slate-500">
+              No execution events yet. Run a Python SDK script or trigger a motion command to inspect real-time steps and faults here.
+            </div>
+          ) : filteredEvents.length === 0 ? (
+            <div className="bg-[#0f172a] px-3 py-4 text-center font-mono text-[10px] text-slate-400">
+              No log entries match the active filter.
+            </div>
+          ) : (
+            <ul className="max-h-56 divide-y divide-slate-800/80 overflow-y-auto bg-[#0f172a] font-mono text-[9.5px] text-slate-200">
+              {filteredEvents.map((ev) => {
+                const expanded = expandedId === ev.id;
+                const src = formatSourceTag(ev.source);
+                const deltaText = formatDeltaMs(ev.deltaMs);
+                return (
+                  <li key={ev.id} className="transition-colors hover:bg-slate-800/60">
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedId((prev) => (prev === ev.id ? null : ev.id))}
+                      className="flex w-full items-start gap-1.5 px-2.5 py-1.5 text-left"
+                    >
+                      <span className="mt-0.5 shrink-0 text-slate-500">
+                        {expanded ? (
+                          <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="h-2.5 w-2.5" aria-hidden="true" />
+                        )}
+                      </span>
 
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex min-w-0 items-center gap-1">
-                        <span
-                          className={`shrink-0 rounded border px-1 py-0.2 text-[8px] font-bold ${LEVEL_BADGE_STYLE[ev.level]}`}
-                        >
-                          {LEVEL_LABEL[ev.level]}
-                        </span>
-                        <span
-                          className={`shrink-0 rounded px-1 py-0.2 text-[8px] font-semibold ${src.className}`}
-                        >
-                          {src.label}
-                        </span>
-                        <span
-                          className={`truncate font-semibold ${
-                            ev.safeStopped || ev.level === "error" ? "text-rose-300" : "text-white"
-                          }`}
-                        >
-                          {ev.command}
-                        </span>
-                        {ev.count > 1 && (
-                          <span className="shrink-0 rounded bg-slate-700/90 px-1 text-[8px] text-sky-300">
-                            ×{ev.count}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span
+                              className={`shrink-0 rounded border px-1 py-0.2 text-[8px] font-bold ${LEVEL_BADGE_STYLE[ev.level]}`}
+                            >
+                              {LEVEL_LABEL[ev.level]}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded px-1 py-0.2 text-[8px] font-semibold ${src.className}`}
+                            >
+                              {src.label}
+                            </span>
+                            <span
+                              className={`truncate font-semibold ${
+                                ev.safeStopped || ev.level === "error" ? "text-rose-300" : "text-white"
+                              }`}
+                            >
+                              {ev.command}
+                            </span>
+                            {ev.count > 1 && (
+                              <span className="shrink-0 rounded bg-slate-700/90 px-1 text-[8px] text-sky-300">
+                                ×{ev.count}
+                              </span>
+                            )}
+                          </div>
+                          <span className="shrink-0 text-[8.5px] text-slate-400 tabular-nums">
+                            {ev.time}
                           </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-[8.5px] text-slate-400">
+                          <span className="truncate">
+                            {ev.summary ? `${ev.summary} · ` : ""}
+                            rev {ev.revision}
+                          </span>
+                          {deltaText && (
+                            <span className="shrink-0 text-slate-500 tabular-nums">{deltaText}</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+
+                    {expanded && (
+                      <div className="border-t border-slate-800 bg-slate-950/90 px-3 py-2 text-[9px] text-slate-300">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
+                          <span>seq #{ev.seq}</span>
+                          <span>cmd_rev {ev.commandRevision}</span>
+                          <span>cat {ev.category}</span>
+                          <span>frames {ev.count}</span>
+                        </div>
+                        {ev.jointsSnapshotDeg && Object.keys(ev.jointsSnapshotDeg).length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {Object.entries(ev.jointsSnapshotDeg).map(([jn, deg]) => (
+                              <span
+                                key={jn}
+                                className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[8.5px] text-sky-200 tabular-nums"
+                              >
+                                {jn}: {deg.toFixed(1)}°
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
-                      <span className="shrink-0 text-[8.5px] text-slate-400 tabular-nums">
-                        {ev.time}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 text-[8.5px] text-slate-400">
-                      <span className="truncate">
-                        {ev.summary ? `${ev.summary} · ` : ""}
-                        {ev.source} · rev {ev.revision}
-                      </span>
-                      {deltaText && (
-                        <span className="shrink-0 text-slate-500 tabular-nums">{deltaText}</span>
-                      )}
-                    </div>
-                  </div>
-                </button>
-
-                {expanded && (
-                  <div className="border-t border-slate-800 bg-slate-950/90 px-3 py-2 text-[9px] text-slate-300">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-400">
-                      <span>seq #{ev.seq}</span>
-                      <span>cmd_rev {ev.commandRevision}</span>
-                      <span>cat {ev.category}</span>
-                      <span>frames {ev.count}</span>
-                    </div>
-                    {ev.jointsSnapshotDeg && Object.keys(ev.jointsSnapshotDeg).length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {Object.entries(ev.jointsSnapshotDeg).map(([jn, deg]) => (
-                          <span
-                            key={jn}
-                            className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 text-[8.5px] text-sky-200 tabular-nums"
-                          >
-                            {jn}: {deg.toFixed(1)}°
-                          </span>
-                        ))}
-                      </div>
                     )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
       )}
 
       {/* Footer Bridge to Observe */}

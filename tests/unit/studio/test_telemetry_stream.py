@@ -79,6 +79,11 @@ def test_ring_buffer_drop_oldest_backpressure_and_fault_taxonomy() -> None:
     stopped = classify_fault("session_not_running")
     assert stopped.fault_code == "RUNTIME_SESSION_STOPPED"
 
+    assert classify_fault("motion_collision: blocked by divider").fault_code == "MOTION_COLLISION"
+    assert classify_fault("safe_stop:Operate E-Stop").fault_code == "SAFE_STOP_ENGAGED"
+    assert classify_fault("joint_limit exceeded on joint_2").fault_code == "JOINT_LIMIT_EXCEEDED"
+    assert classify_fault("Target pose out of reach").fault_code == "IK_UNREACHABLE"
+
 
 @pytest.mark.asyncio
 async def test_sse_stream_requires_security_guards_and_emits_sequenced_events(

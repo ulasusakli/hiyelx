@@ -143,16 +143,17 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     expect(preview).toHaveTextContent("await Machine.connect(CONFIG_PATH)");
     expect(preview).toHaveTextContent("machine.motion.frames()");
 
-    // Observe bar & harmonized Replay / Monitor / Diagnostics headers
+    // Observe bar & harmonized 2-tab Replay / Monitor (Logs & Faults embedded in Monitor)
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Observe" }));
     expect(screen.getByText("HIYELX Pulse")).toBeInTheDocument();
-    expect(screen.getByText("history.sqlite3 (read-only)")).toBeInTheDocument();
+    expect(screen.getByLabelText("No machine runs empty state")).toHaveTextContent(
+      "No Recorded Runs for HIYELX Discobolus A6",
+    );
+    expect(screen.queryByRole("button", { name: "Diagnostics" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Monitor" }));
     expect(screen.getByRole("heading", { name: "Live Telemetry" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(screen.getByText("No active faults")).toBeInTheDocument();
+    expect(screen.getByText("No Active Faults")).toBeInTheDocument();
   });
 
   it("binds HIYELX Hera M6 directly at machine creation and unlocks Bound Datasheet Banner + Dark 3D Stage in Operate", () => {

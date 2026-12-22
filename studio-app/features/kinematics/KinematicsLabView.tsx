@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
   Check,
   Copy,
   Cpu,
   Download,
+  Film,
   Keyboard,
   Link2,
   Moon,
@@ -11,8 +13,10 @@ import {
   PanelRightOpen,
   Pause,
   Play,
+  Repeat,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   Wifi,
   WifiOff,
@@ -20,6 +24,8 @@ import {
 import type {
   LibraryDesignDetail,
   LiveMachineState,
+  ReplayTimeline,
+  ReplayTimelineFrame,
   StudioApiClient,
 } from "@hiyelx/api-client";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
@@ -91,6 +97,7 @@ import type { PythonMotionAudit } from "./MotionContextInspector.tsx";
 import type { MotionSelection } from "./MotionProgramSidebar.tsx";
 import {
   OperateRightDrawer,
+  type LastRecordedOperateRun,
   type OperateDrawerTab,
   type OperateLiveCommandEvent,
 } from "./OperateRightDrawer.tsx";
@@ -98,13 +105,45 @@ import {
   clampPoseJointDeg,
   getCustomPoseLimit,
   loadSavedPoses,
+  loadSavedWaypoints,
   mergeIncomingNamedPoses,
   nextCustomPoseSlot,
   persistSavedPoses,
+  persistSavedWaypoints,
   savedPoseToJointRad,
   serializePosesForHost,
   type SavedPoseRecord,
 } from "./savedPoses.ts";
+
+function buildZeroJointPositions(chain: KinematicChainSpec): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const joint of chain.joints) {
+    out[joint.name] = Math.max(joint.limit.lowerRad, Math.min(joint.limit.upperRad, 0));
+  }
+  return out;
+}
+
+function buildDefaultRunSlug(label: string): string {
+  const base = label
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return `${base || "motion-seq"}-01`;
+}
+
+function incrementRunSlug(current: string, fallbackBase: string): string {
+  const trimmed = current.trim();
+  const match = /^(.*?)(\d+)$/.exec(trimmed);
+  if (match) {
+    const prefix = match[1] ?? "";
+    const numStr = match[2] ?? "1";
+    const nextNum = Number.parseInt(numStr, 10) + 1;
+    return `${prefix}${String(nextNum).padStart(numStr.length, "0")}`;
+  }
+  return trimmed ? `${trimmed}-02` : buildDefaultRunSlug(fallbackBase);
+}
 
 function createInitialStep(chain: KinematicChainSpec, joints: JointPositions): MotionTaskStep {
   const archetype = resolveChainArchetype(chain);
@@ -125,6 +164,7 @@ function createInitialStep(chain: KinematicChainSpec, joints: JointPositions): M
 
 export interface KinematicsLabViewProps {
   readonly initialTemplate: string | null | undefined;
+  readonly machineId?: string;
   readonly machineName?: string;
   readonly robotConfig?: RobotConfig | null;
   readonly robotYaml?: string;
@@ -138,11 +178,12 @@ export interface KinematicsLabViewProps {
   readonly configRevision?: number;
   readonly sharedScene?: SharedSimulationScene;
   readonly onChangeSharedScene?: (next: SharedSimulationScene) => void;
+  readonly onRecordLocalRun?: (timeline: ReplayTimeline) => void;
   readonly onOpenBuilderEnvironment?: () => void;
   readonly onOpenBuilderDesigns?: () => void;
   readonly onOpenBuilderComponents?: () => void;
   readonly onOpenConnect?: () => void;
-  readonly onOpenObserve?: () => void;
+  readonly onOpenObserve?: (runId?: string) => void;
   readonly onOpenWorkspaceSettings?: () => void;
   readonly onEditComponentFrame?: (componentId: string) => void;
   readonly onSendToSimulation?: (handoff: SharedMotionHandoff) => void;
@@ -249,6 +290,7 @@ export function KinematicsLabView(props: KinematicsLabViewProps) {
 }
 
 function KinematicsLabWorkspace({
+  machineId,
   machineName,
   robotConfig = null,
   robotYaml = "",
@@ -261,6 +303,7 @@ function KinematicsLabWorkspace({
   configRevision = 0,
   sharedScene: externalScene,
   onChangeSharedScene,
+  onRecordLocalRun,
   onOpenBuilderEnvironment,
   onOpenConnect,
   onOpenObserve,
@@ -358,33 +401,50 @@ function KinematicsLabWorkspace({
   const scene = externalScene ?? fallbackScene;
   const sceneZones = useMemo(() => getSceneZones(scene), [scene]);
 
-  // Clean 2-Pane Operate Layout State (Full-Bleed Light 3D Stage + 3-Tab Right Drawer)
+  // Clean 2-Pane Operate Layout State (Full-Bleed Light 3D Stage + 3-Tab Right Drawer, Control primary)
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
   const [stageTheme, setStageTheme] = useState<"light" | "dark">("light");
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
-  const [inspectorTab, setInspectorTab] = useState<OperateDrawerTab>("live");
+  const [inspectorTab, setInspectorTab] = useState<OperateDrawerTab>("control");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [copiedSdk, setCopiedSdk] = useState<boolean>(false);
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>("iso");
+  const [cameraResetTick, setCameraResetTick] = useState<number>(0);
   const [showFrames, setShowFrames] = useState<boolean>(true);
   const [showDome, setShowDome] = useState<boolean>(false);
   const [showGhost, setShowGhost] = useState<boolean>(false);
   const [showTrail, setShowTrail] = useState<boolean>(false);
   const [trailResetKey, setTrailResetKey] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
-  const [copiedHudPose, setCopiedHudPose] = useState<boolean>(false);
+  const [copiedHudKind, setCopiedHudKind] = useState<"pose" | "joints" | null>(null);
   const [trajectoryColorMode] = useState<TrajectoryColorMode>("risk");
   const [orientationLocked, setOrientationLocked] = useState<boolean>(false);
   const [pythonAudit, setPythonAudit] = useState<PythonMotionAudit | null>(null);
   const [localSafeStopped, setLocalSafeStopped] = useState<boolean>(false);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [liveEvents, setLiveEvents] = useState<readonly OperateLiveCommandEvent[]>([]);
   const liveEventSeqRef = useRef<number>(0);
   const [praxisPrompt, setPraxisPrompt] = useState<string>("");
   const [praxisResult, setPraxisResult] = useState<CortexPlanResult | null>(null);
 
+  function flashActionFeedback(message: string) {
+    setActionFeedback(message);
+    window.setTimeout(() => {
+      setActionFeedback((curr) => (curr === message ? null : curr));
+    }, 2600);
+  }
+
   const poseStorageKey = useMemo(
-    () => (robotConfig?.robot.id || machineName || chain.id).replace(/[^a-z0-9_-]/gi, "_"),
+    () =>
+      (machineId || robotConfig?.robot.id || machineName || chain.id).replace(/[^a-z0-9_-]/gi, "_"),
+    [chain.id, machineId, machineName, robotConfig?.robot.id],
+  );
+  const legacyPoseKeys = useMemo(
+    () =>
+      [robotConfig?.robot.id, machineName, chain.id]
+        .filter((k): k is string => Boolean(k && k.trim()))
+        .map((k) => k.replace(/[^a-z0-9_-]/gi, "_")),
     [chain.id, machineName, robotConfig?.robot.id],
   );
   const jointNamesKey = useMemo(
@@ -392,11 +452,7 @@ function KinematicsLabWorkspace({
     [chain.joints],
   );
   const [savedPoses, setSavedPoses] = useState<readonly SavedPoseRecord[]>(() =>
-    loadSavedPoses(
-      (robotConfig?.robot.id || machineName || chain.id).replace(/[^a-z0-9_-]/gi, "_"),
-      chain,
-      archetype,
-    ),
+    loadSavedPoses(poseStorageKey, chain, archetype, legacyPoseKeys),
   );
   const [activePoseSlot, setActivePoseSlot] = useState<number | null>(1);
   const savedPosesRef = useRef<readonly SavedPoseRecord[]>(savedPoses);
@@ -404,12 +460,12 @@ function KinematicsLabWorkspace({
 
   // Reload saved poses ONLY when the machine identity, archetype, or joint signature actually changes
   useEffect(() => {
-    setSavedPoses(loadSavedPoses(poseStorageKey, chain, archetype));
+    setSavedPoses(loadSavedPoses(poseStorageKey, chain, archetype, legacyPoseKeys));
     setActivePoseSlot(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [archetype, jointNamesKey, poseStorageKey]);
 
-  // Sync Studio's saved poses to StudioHost whenever connected or switching machines
+  // Sync Studio's saved poses to StudioHost whenever connected, switching machines, or host finishes config sync
   useEffect(() => {
     if (!isOnline || !apiClient) return;
     void apiClient
@@ -418,7 +474,7 @@ function KinematicsLabWorkspace({
         poses: serializePosesForHost(savedPosesRef.current),
       })
       .catch(() => {});
-  }, [apiClient, isOnline, poseStorageKey]);
+  }, [apiClient, isOnline, poseStorageKey, liveExternalState?.machine_id]);
 
   // Sync active Working Environment obstacles & keep-out zones into StudioHost collision planner
   const envObstaclesPayloadKey = useMemo(
@@ -512,6 +568,15 @@ function KinematicsLabWorkspace({
     lastLiveSyncSentMsRef.current = performance.now();
   }
 
+  function cancelPendingLiveSync() {
+    if (liveSyncTimerRef.current !== null) {
+      window.clearTimeout(liveSyncTimerRef.current);
+      liveSyncTimerRef.current = null;
+    }
+    pendingJointSyncRef.current = null;
+    pendingGripperSyncRef.current = null;
+  }
+
   function scheduleLiveControlSync() {
     if (!isOnline || !apiClient) return;
     const elapsed = performance.now() - lastLiveSyncSentMsRef.current;
@@ -572,22 +637,61 @@ function KinematicsLabWorkspace({
     reason: null,
   });
 
-  // Program Sequence & Selection
-  const [steps, setSteps] = useState<readonly MotionTaskStep[]>(() => [
-    createInitialStep(chain, getDefaultJointPositions(chain)),
-  ]);
-  const [selection, setSelection] = useState<MotionSelection>({ kind: "step", id: "step-1" });
+  // Program Sequence & Selection (persisted per machine in localStorage!)
+  const [steps, setSteps] = useState<readonly MotionTaskStep[]>(() =>
+    loadSavedWaypoints(
+      poseStorageKey,
+      chain,
+      archetype,
+      createInitialStep(chain, getDefaultJointPositions(chain)),
+    ),
+  );
+  const [selection, setSelection] = useState<MotionSelection>(() => ({
+    kind: "step",
+    id: steps[0]?.id ?? "step-1",
+  }));
   const [activeRoutineId, setActiveRoutineId] = useState<string | null>(null);
   const [activeObjectId] = useState<string>(
     () => scene.workpieces[0]?.id ?? "blue-cube",
   );
+  const [runName, setRunName] = useState<string>(() =>
+    buildDefaultRunSlug(machineName || robotConfig?.robot.name || chain.id),
+  );
+  const [recordToObserve, setRecordToObserve] = useState<boolean>(true);
+  const [loopPlayback, setLoopPlayback] = useState<boolean>(false);
+  const [safetyMarginMm, setSafetyMarginMm] = useState<number>(20);
+  const [lastRecordedRun, setLastRecordedRun] = useState<LastRecordedOperateRun | null>(null);
+
+  // Persist waypoints automatically per machine so Zero, Reset Scene, and tab switches NEVER wipe them
+  useEffect(() => {
+    persistSavedWaypoints(poseStorageKey, steps);
+  }, [poseStorageKey, steps]);
+
+  // Reload machine-scoped waypoints & default run name only when machine identity or joint signature changes
+  const prevWaypointKeyRef = useRef<string>(`${poseStorageKey}|${jointNamesKey}`);
+  useEffect(() => {
+    const nextKey = `${poseStorageKey}|${jointNamesKey}`;
+    if (prevWaypointKeyRef.current === nextKey) return;
+    prevWaypointKeyRef.current = nextKey;
+    const restored = loadSavedWaypoints(
+      poseStorageKey,
+      chain,
+      archetype,
+      createInitialStep(chain, getDefaultJointPositions(chain)),
+    );
+    setSteps(restored);
+    setSelection({ kind: "step", id: restored[0]?.id ?? "step-1" });
+    setRunName(buildDefaultRunSlug(machineName || robotConfig?.robot.name || chain.id));
+    setLastRecordedRun(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poseStorageKey, jointNamesKey]);
 
   // Planner Parameters (in compact ⚙ Settings popover)
   const [profile, setProfile] = useState<MotionProfile>("s_curve");
   const [space, setSpace] = useState<PlanningSpace>("joint");
   const [maxSpeed, setMaxSpeed] = useState<number>(0.68);
   const [autoRrtAvoidance, setAutoRrtAvoidance] = useState<boolean>(true);
-  const [plannerSeed, setPlannerSeed] = useState<number>(42);
+  const plannerSeed = 42;
   const [attachedPayloadCheck, setAttachedPayloadCheck] = useState<boolean>(true);
   const [planned, setPlanned] = useState<PlannedTrajectory | null>(null);
   const [report, setReport] = useState<MotionAnalysisReport | null>(null);
@@ -604,8 +708,13 @@ function KinematicsLabWorkspace({
   const basePoseRef = useRef<Pose2D>(basePose2D);
   basePoseRef.current = basePose2D;
 
-  // Re-sync whenever Builder's robot.yaml / active machine changes
+  // Re-sync whenever Builder's robot.yaml / active machine changes — preserve user waypoints!
+  const didInitYamlSyncRef = useRef<boolean>(false);
   useEffect(() => {
+    if (!didInitYamlSyncRef.current) {
+      didInitYamlSyncRef.current = true;
+      return;
+    }
     const nextGroups = robotGroups;
     const nextChain = nextGroups.length > 1 ? nextGroups[0]!.chain : activeYamlChain;
     if (nextGroups.length > 1) {
@@ -615,11 +724,11 @@ function KinematicsLabWorkspace({
       }
       setSavedGroupJoints(fresh);
       setActiveGroupId(nextGroups[0]!.groupId);
-      resetChainPoseState(nextChain, fresh[nextGroups[0]!.groupId]);
+      resetChainPoseState(nextChain, fresh[nextGroups[0]!.groupId], { preserveSteps: true });
     } else {
       setSavedGroupJoints({});
       setActiveGroupId(null);
-      resetChainPoseState(nextChain);
+      resetChainPoseState(nextChain, undefined, { preserveSteps: true });
     }
     setLocalSafeStopped(false);
     lastAppliedExternalCmdRevRef.current = 0;
@@ -657,7 +766,15 @@ function KinematicsLabWorkspace({
     lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
     setLocalSafeStopped(liveExternalState.safe_stopped);
 
-    if (liveExternalState.command_revision > 0 && liveExternalState.last_command) {
+    const isNoisyUiJog =
+      liveExternalState.last_source === "studio" &&
+      Boolean(
+        liveExternalState.last_command &&
+          (liveExternalState.last_command.startsWith("control.jog:") ||
+            liveExternalState.last_command === "control.cartesian"),
+      );
+
+    if (liveExternalState.command_revision > 0 && liveExternalState.last_command && !isNoisyUiJog) {
       const nowMs = Date.now();
       const time = formatLogTimestampMs(nowMs);
       const cmdLabel = liveExternalState.last_command ?? "command";
@@ -741,6 +858,7 @@ function KinematicsLabWorkspace({
           chain,
           archetype,
           liveExternalState.last_command,
+          liveExternalState.last_source,
         );
         if (merged.changed) {
           persistSavedPoses(poseStorageKey, merged.poses);
@@ -815,11 +933,19 @@ function KinematicsLabWorkspace({
 
   useEffect(() => {
     if (!playing || !planned || planned.points.length <= 1) return;
+    const totalPoints = planned.points.length;
     const id = window.setInterval(() => {
-      setScrubIndex((prev) => (prev + 1) % planned.points.length);
+      setScrubIndex((prev) => {
+        if (prev + 1 >= totalPoints) {
+          if (loopPlayback) return 0;
+          setPlaying(false);
+          return totalPoints - 1;
+        }
+        return prev + 1;
+      });
     }, 32);
     return () => window.clearInterval(id);
-  }, [playing, planned]);
+  }, [playing, planned, loopPlayback]);
 
   const activePoint =
     planned && planned.points.length > 0
@@ -914,6 +1040,7 @@ function KinematicsLabWorkspace({
   function resetChainPoseState(
     nextChain: KinematicChainSpec,
     initialJointOverride?: Record<string, number>,
+    options?: { readonly preserveSteps?: boolean },
   ) {
     const defaults = initialJointOverride
       ? { ...initialJointOverride }
@@ -924,7 +1051,6 @@ function KinematicsLabWorkspace({
       getDefaultTargetFrameId(listControllableTargetFrames(robotConfig, nextChain)),
     );
     const fk = solveFk(nextResolved.chain, defaults);
-    const firstStep = createInitialStep(nextChain, defaults);
     setJoints(defaults);
     setBasePose2D({ x: 0, y: 0, theta: 0 });
     setGripperApertureM(nextChain.gripper?.maxApertureM ?? 0.06);
@@ -938,8 +1064,11 @@ function KinematicsLabWorkspace({
       pitch: Number(fk.pitch.toFixed(4)),
       yaw: Number(fk.yaw.toFixed(4)),
     });
-    setSteps([firstStep]);
-    setSelection({ kind: "step", id: firstStep.id });
+    if (!options?.preserveSteps) {
+      const firstStep = createInitialStep(nextChain, defaults);
+      setSteps([firstStep]);
+      setSelection({ kind: "step", id: firstStep.id });
+    }
     setActiveRoutineId(null);
     setPlanned(null);
     setReport(null);
@@ -1024,12 +1153,15 @@ function KinematicsLabWorkspace({
   }
 
   function handleSendHome() {
+    cancelPendingLiveSync();
     setLocalSafeStopped(false);
     setActivePoseSlot(1);
-    resetChainPoseState(chain);
+    const zeroJoints = buildZeroJointPositions(chain);
+    resetChainPoseState(chain, zeroJoints, { preserveSteps: true });
+    flashActionFeedback("Moved to Zero (0°)");
     if (isOnline && apiClient) {
       const armComp = robotConfig?.components.find(
-        (c) => c.model === "sim.arm" || c.model.startsWith("arm.") || c.model === "sim.servo",
+        (c) => c.model === "sim.arm" || c.model.startsWith("arm."),
       );
       void apiClient
         .sendMachineCommand({
@@ -1037,26 +1169,6 @@ function KinematicsLabWorkspace({
           ...(armComp ? { component: armComp.id } : {}),
           source: "studio",
         })
-        .catch(() => {});
-    }
-  }
-
-  function handleResetScene() {
-    setPlaying(false);
-    setPlanned(null);
-    setReport(null);
-    setPlanError(null);
-    setLocalSafeStopped(false);
-    setActivePoseSlot(1);
-    setTrailResetKey((k) => k + 1);
-    resetChainPoseState(chain);
-    setBasePose2D({ x: 0, y: 0, theta: 0 });
-    if (isOnline && apiClient) {
-      void apiClient
-        .sendMachineCommand({ action: "clear_world_objects", source: "studio" })
-        .catch(() => {});
-      void apiClient
-        .sendMachineCommand({ action: "zero", source: "studio" })
         .catch(() => {});
       if (archetype === "amr_diff" || archetype === "mobile_manipulator") {
         void apiClient
@@ -1066,7 +1178,7 @@ function KinematicsLabWorkspace({
             x: 0,
             y: 0,
             theta: 0,
-            label: "reset.scene",
+            label: "zero",
             source: "studio",
           })
           .catch(() => {});
@@ -1074,9 +1186,56 @@ function KinematicsLabWorkspace({
     }
   }
 
+  function handleResetScene() {
+    cancelPendingLiveSync();
+    setPlaying(false);
+    setPlanned(null);
+    setReport(null);
+    setPlanError(null);
+    setLocalSafeStopped(false);
+    setActivePoseSlot(1);
+    setTrailResetKey((k) => k + 1);
+    const zeroJoints = buildZeroJointPositions(chain);
+    resetChainPoseState(chain, zeroJoints, { preserveSteps: true });
+    setBasePose2D({ x: 0, y: 0, theta: 0 });
+    flashActionFeedback("Scene & trail reset · robot zeroed");
+    if (isOnline && apiClient) {
+      const client = apiClient;
+      void (async () => {
+        try {
+          await client.sendMachineCommand({ action: "clear_world_objects", source: "studio" });
+        } catch {
+          // Continue zeroing even if world clear fails on older hosts.
+        }
+        try {
+          await client.sendMachineCommand({ action: "zero", source: "studio" });
+        } catch {
+          // Ignore transient offline failures.
+        }
+        if (archetype === "amr_diff" || archetype === "mobile_manipulator") {
+          try {
+            await client.sendMachineCommand({
+              action: "set_base_pose",
+              mode: "absolute",
+              x: 0,
+              y: 0,
+              theta: 0,
+              label: "reset.scene",
+              source: "studio",
+            });
+          } catch {
+            // Ignore transient offline failures.
+          }
+        }
+      })();
+    }
+  }
+
   function handleSafeStop() {
+    cancelPendingLiveSync();
     setPlaying(false);
     setLocalSafeStopped(true);
+    flashActionFeedback("Software Safe-Stop latched");
     if (isOnline && apiClient) {
       void apiClient
         .sendMachineCommand({ action: "safe_stop", reason: "Operate E-Stop", source: "studio" })
@@ -1086,6 +1245,7 @@ function KinematicsLabWorkspace({
 
   function handleClearSafeStop() {
     setLocalSafeStopped(false);
+    flashActionFeedback("Safe-Stop cleared · motion enabled");
     if (isOnline && apiClient) {
       void apiClient
         .sendMachineCommand({ action: "clear_safe_stop", source: "studio" })
@@ -1094,11 +1254,17 @@ function KinematicsLabWorkspace({
   }
 
   function handleGoToSavedPose(pose: SavedPoseRecord) {
+    if (pose.builtin || pose.slot === 1) {
+      handleSendHome();
+      return;
+    }
+    cancelPendingLiveSync();
     setPlaying(false);
     setPlanned(null);
     setReport(null);
     setLocalSafeStopped(false);
     setActivePoseSlot(pose.slot);
+    flashActionFeedback(`Moved to "${pose.name}"`);
 
     if (pose.basePose2D && (archetype === "amr_diff" || archetype === "mobile_manipulator")) {
       setBasePose2D({ ...pose.basePose2D });
@@ -1111,6 +1277,7 @@ function KinematicsLabWorkspace({
             y: pose.basePose2D.y,
             theta: pose.basePose2D.theta,
             label: `pose:${pose.name}`,
+            source: "studio",
           })
           .catch(() => {});
       }
@@ -1141,6 +1308,7 @@ function KinematicsLabWorkspace({
             units: "deg",
             values: { ...pose.jointsDeg },
             label: `pose:${pose.name}`,
+            source: "studio",
           })
           .catch(() => {});
       }
@@ -1373,6 +1541,7 @@ function KinematicsLabWorkspace({
       readonly autoPlay?: boolean;
       readonly profile?: MotionProfile;
       readonly space?: PlanningSpace;
+      readonly runLabelOverride?: string;
     },
   ): {
     readonly trajectory: PlannedTrajectory;
@@ -1420,6 +1589,108 @@ function KinematicsLabWorkspace({
     setScrubIndex(0);
     if (options?.autoPlay) {
       setPlaying(true);
+    }
+
+    // Record real 3D frames for this machine into Observe -> Replay when enabled
+    if (recordToObserve && onRecordLocalRun && outcome.trajectory.points.length >= 2) {
+      const pts = outcome.trajectory.points;
+      const sampleCount = Math.min(pts.length, 32);
+      const startMs = Date.now();
+      const totalMs = Math.round(outcome.trajectory.durationS * 1000);
+      const runUuid =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `11111111-2222-4333-8444-${String(startMs).slice(-12).padStart(12, "0")}`;
+      const resolvedMachineId = machineId || robotConfig?.robot.id || chain.id;
+      const runLabel =
+        options?.runLabelOverride?.trim() ||
+        runName.trim() ||
+        (activeRoutineId
+          ? activeRoutineId
+          : sequence.length >= 2
+            ? `${sequence[0]!.name} → ${sequence[sequence.length - 1]!.name}`
+            : "operate-sequence");
+      const recordedFrames: ReplayTimelineFrame[] = [];
+      for (let i = 0; i < sampleCount; i += 1) {
+        const ptIdx =
+          sampleCount === 1 ? 0 : Math.round((i / (sampleCount - 1)) * (pts.length - 1));
+        const pt = pts[ptIdx]!;
+        const jointsRad: Record<string, number> = {};
+        outcome.trajectory.jointNames.forEach((jn, jIdx) => {
+          jointsRad[jn] = Number((pt.positions[jIdx] ?? 0).toFixed(5));
+        });
+        const offsetMs = Math.round(pt.timeS * 1000);
+        const stepIdx = Math.min(
+          sequence.length - 1,
+          Math.floor((ptIdx / Math.max(1, pts.length - 1)) * sequence.length),
+        );
+        const stepMeta = sequence[stepIdx];
+        recordedFrames.push({
+          sequence: i,
+          offset_ms: offsetMs,
+          recorded_at: new Date(startMs + offsetMs).toISOString(),
+          resource_identity: resolvedMachineId,
+          event_type:
+            i === 0
+              ? "motion_start"
+              : i === sampleCount - 1
+                ? "motion_finish"
+                : `step.${stepMeta?.action ?? "move"}`,
+          outcome: "succeeded",
+          severity: "info",
+          summary:
+            i === 0
+              ? `Started ${runLabel} (${outcome.trajectory.durationS.toFixed(2)}s)`
+              : i === sampleCount - 1
+                ? `Completed ${runLabel} cleanly`
+                : `Executing ${stepMeta?.name ?? `frame #${i}`}`,
+          lifecycle_state: "running",
+          health_status: "healthy",
+          fault_code: null,
+          active_resources: (robotConfig?.components ?? []).slice(0, 8).map((c) => ({
+            identity: c.id,
+            lifecycle_state: "running",
+            health_status: "healthy",
+            last_event_type: "motion_frame",
+            last_outcome: "succeeded",
+          })),
+          joint_positions_rad: jointsRad,
+          ...(pt.gripperApertureM !== undefined
+            ? { gripper_aperture_m: Number(pt.gripperApertureM.toFixed(5)) }
+            : {}),
+          ...(pt.basePose2D ? { base_pose_2d: { ...pt.basePose2D } } : {}),
+        });
+      }
+      onRecordLocalRun({
+        schema_version: "1",
+        total_duration_ms: totalMs,
+        fault_count: 0,
+        run: {
+          run_id: runUuid,
+          session_id: runLabel,
+          machine_id: resolvedMachineId,
+          started_at: new Date(startMs).toISOString(),
+          ended_at: new Date(startMs + totalMs).toISOString(),
+          result: "completed",
+          stop_reason: "trajectory_completed",
+          platform: "studio",
+          package_version: "1.2.5",
+          event_count: recordedFrames.length,
+          duration_ms: totalMs,
+        },
+        frames: recordedFrames,
+      });
+      setLastRecordedRun({
+        runId: runUuid,
+        label: runLabel,
+        durationS: outcome.trajectory.durationS,
+        frameCount: recordedFrames.length,
+      });
+      if (!options?.runLabelOverride) {
+        setRunName((prev) =>
+          incrementRunSlug(prev, machineName || robotConfig?.robot.name || chain.id),
+        );
+      }
     }
 
     // Optional async verification with local StudioHost
@@ -1498,7 +1769,7 @@ function KinematicsLabWorkspace({
       setPlanError(generated.warnings[0] ?? generated.summary);
       return;
     }
-    runPlanForSteps(generated.steps, { autoPlay: true });
+    runPlanForSteps(generated.steps, { autoPlay: true, runLabelOverride: routineId });
   }
 
   function handleCompilePraxis(promptOverride?: string, sceneOverride?: SharedSimulationScene) {
@@ -1519,7 +1790,10 @@ function KinematicsLabWorkspace({
       setSteps(res.steps);
       setSelection({ kind: "step", id: res.steps[res.steps.length - 1]!.id });
       if (res.ok) {
-        runPlanForSteps(res.steps, { autoPlay: true });
+        runPlanForSteps(res.steps, {
+          autoPlay: true,
+          runLabelOverride: buildDefaultRunSlug(effectivePrompt || "praxis-plan"),
+        });
       }
     } else if (!res.ok) {
       setPlanError(res.warnings[0] ?? res.summary);
@@ -1636,7 +1910,10 @@ function KinematicsLabWorkspace({
       const target = custom[idx];
       if (target) handleGoToSavedPose(target);
     },
-    onResetCamera: () => setCameraPreset("iso"),
+    onResetCamera: () => {
+      setCameraPreset("iso");
+      setCameraResetTick((t) => t + 1);
+    },
     onToggleTrail: () => setShowTrail((v) => !v),
   };
 
@@ -1710,11 +1987,11 @@ function KinematicsLabWorkspace({
 
   const collisionPoint: readonly [number, number, number] | null = useMemo(() => {
     if (archetype === "amr_diff") return null;
-    if (liveDiag.clearance.colliding || liveObstacleClearanceMm < 15) {
+    if (liveDiag.clearance.colliding || liveObstacleClearanceMm < safetyMarginMm) {
       return [liveDiag.pose.x, liveDiag.pose.y, liveDiag.pose.z] as const;
     }
     return null;
-  }, [archetype, liveDiag.clearance.colliding, liveDiag.pose, liveObstacleClearanceMm]);
+  }, [archetype, liveDiag.clearance.colliding, liveDiag.pose, liveObstacleClearanceMm, safetyMarginMm]);
 
   const maxGripM = chain.gripper?.maxApertureM ?? 0.08;
   const activeMachineLabel = robotConfig?.robot.name ?? chain.label;
@@ -1919,7 +2196,10 @@ function KinematicsLabWorkspace({
                 key={cam.id}
                 type="button"
                 aria-pressed={cameraPreset === cam.id}
-                onClick={() => setCameraPreset(cam.id)}
+                onClick={() => {
+                  setCameraPreset(cam.id);
+                  setCameraResetTick((t) => t + 1);
+                }}
                 className={`rounded-lg px-2 py-1 text-[10.5px] font-medium transition-colors duration-150 ${
                   cameraPreset === cam.id
                     ? "bg-[#111317] text-white"
@@ -2041,6 +2321,7 @@ function KinematicsLabWorkspace({
           showGhost={showGhost}
           gripperApertureM={activeApertureM}
           cameraPreset={cameraPreset}
+          cameraResetTick={cameraResetTick}
           safeStopped={effectiveSafeStopped}
           colliding={liveDiag.clearance.colliding || Boolean(crossBranchClearance?.colliding)}
           showDome={showDome}
@@ -2067,10 +2348,14 @@ function KinematicsLabWorkspace({
           collisionPoint={collisionPoint}
         />
 
-        {/* Single Clean Bottom Action & Playback Bar */}
+        {/* Single Clean Bottom Execution & Playback Bar */}
         <div className="pointer-events-none absolute right-3.5 bottom-3.5 left-3.5 z-10 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="pointer-events-auto inline-flex items-center gap-2 rounded-lg border border-[#d6dae0] bg-white/92 px-2.5 py-1 font-mono text-[10px] text-slate-600 shadow-2xs backdrop-blur-md">
+            {/* Single Standardized Teach-to-Code Pose HUD (never duplicated in right drawer) */}
+            <div
+              aria-label="Live pose and Teach-to-Code HUD"
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white/95 px-2.5 py-1 font-mono text-[10px] text-slate-600 shadow-2xs backdrop-blur-md"
+            >
               <span>
                 {archetype === "amr_diff" ? (
                   <>
@@ -2086,28 +2371,59 @@ function KinematicsLabWorkspace({
                   </>
                 )}
               </span>
+              <span className="h-3 w-px bg-[#e2e5e9]" aria-hidden="true" />
               <button
                 type="button"
-                aria-label="Copy current pose as Python"
-                title="Copy live Pose snippet for Python SDK"
+                aria-label={
+                  archetype === "amr_diff" ? "Copy Pose2D snippet" : "Copy Pose3D snippet"
+                }
+                title="Copy live Cartesian Pose snippet for Python SDK"
                 onClick={() => {
                   const snippet =
                     archetype === "amr_diff"
                       ? `Pose2D(x=${activeBasePose2D.x.toFixed(3)}, y=${activeBasePose2D.y.toFixed(3)}, heading_deg=${((activeBasePose2D.theta * 180) / Math.PI).toFixed(1)})`
                       : `Pose3D(x=${liveDiag.pose.x.toFixed(3)}, y=${liveDiag.pose.y.toFixed(3)}, z=${liveDiag.pose.z.toFixed(3)})`;
                   void navigator.clipboard?.writeText(snippet);
-                  setCopiedHudPose(true);
-                  setTimeout(() => setCopiedHudPose(false), 1400);
+                  setCopiedHudKind("pose");
+                  setTimeout(() => setCopiedHudKind((k) => (k === "pose" ? null : k)), 1400);
                 }}
                 className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#111317] transition hover:border-[#2563eb] hover:text-[#2563eb]"
               >
-                {copiedHudPose ? (
+                {copiedHudKind === "pose" ? (
                   <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
                 ) : (
                   <Copy className="h-2.5 w-2.5" aria-hidden="true" />
                 )}
-                {copiedHudPose ? "Copied" : archetype === "amr_diff" ? "Pose2D" : "Pose3D"}
+                {copiedHudKind === "pose"
+                  ? "Copied"
+                  : archetype === "amr_diff"
+                    ? "Pose2D"
+                    : "Pose3D"}
               </button>
+              {archetype !== "amr_diff" && chain.joints.length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Copy JointPose snippet"
+                  title="Copy live JointPose.degrees(...) snippet for Python SDK"
+                  onClick={() => {
+                    const radToDeg = 180 / Math.PI;
+                    const degs = chain.joints
+                      .map((j) => ((activeJoints[j.name] ?? 0) * radToDeg).toFixed(1))
+                      .join(", ");
+                    void navigator.clipboard?.writeText(`JointPose.degrees(${degs})`);
+                    setCopiedHudKind("joints");
+                    setTimeout(() => setCopiedHudKind((k) => (k === "joints" ? null : k)), 1400);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#111317] transition hover:border-[#2563eb] hover:text-[#2563eb]"
+                >
+                  {copiedHudKind === "joints" ? (
+                    <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-2.5 w-2.5" aria-hidden="true" />
+                  )}
+                  {copiedHudKind === "joints" ? "Copied" : "JointPose"}
+                </button>
+              )}
             </div>
 
             {liveExternalState &&
@@ -2138,11 +2454,15 @@ function KinematicsLabWorkspace({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                aria-label="Run 50 Hz motion sequence"
                 onClick={() => runPlanForSteps(steps, { autoPlay: true })}
                 className={studioButtonClass("primary", "sm", "font-semibold")}
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                Plan 50 Hz Trajectory
+                {planned ? "Re-Run Sequence" : "Run Sequence"}
+                <span className="rounded bg-white/15 px-1.5 py-0.2 font-mono text-[9.5px] font-semibold">
+                  {steps.length}w
+                </span>
               </button>
 
               <button
@@ -2150,30 +2470,38 @@ function KinematicsLabWorkspace({
                 aria-label="Planner settings and export"
                 aria-expanded={settingsOpen}
                 onClick={() => setSettingsOpen((v) => !v)}
-                className={studioButtonClass("secondary", "sm", "px-2")}
-                title="Planner Settings & Python Export"
+                className={studioButtonClass(
+                  settingsOpen ? "primary" : "secondary",
+                  "sm",
+                  "gap-1.5 px-2.5 font-medium",
+                )}
+                title="Motion Profile, Safety Clearance, Playback & Python/Episode Export"
               >
                 <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden text-[11px] sm:inline">Motion Settings</span>
               </button>
             </div>
 
-            {/* Compact Planner Settings & Export Popover */}
+            {/* Upgraded Motion, Safety & Export Settings Popover */}
             {settingsOpen && (
               <div
                 aria-label="Planner Settings and Export Popover"
-                className="absolute bottom-full left-0 z-30 mb-2 w-80 space-y-3 rounded-xl border border-[#d6dae0] bg-white p-3.5 shadow-xl"
+                className="absolute bottom-full left-0 z-30 mb-2 w-[348px] space-y-3 rounded-xl border border-[#d6dae0] bg-white p-3.5 shadow-xl"
               >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-                    Planner Settings &amp; Export
+                <div className="flex items-center justify-between border-b border-[#eceef1] pb-2">
+                  <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
+                    Motion &amp; Safety Settings
                   </span>
-                  {pythonAudit && (
+                  {pythonAudit ? (
                     <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-                      Host Signed
+                      Host Verified
                     </span>
+                  ) : (
+                    <span className="font-mono text-[9px] text-slate-400">50 Hz · {activeTargetFrame.id}</span>
                   )}
                 </div>
 
+                {/* 1. Trajectory Profile & Path Mode */}
                 <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
                   <label className="flex flex-col gap-1 text-slate-600">
                     Velocity Profile
@@ -2183,13 +2511,13 @@ function KinematicsLabWorkspace({
                       onChange={(e) => setProfile(e.target.value as MotionProfile)}
                       className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2 py-1 text-[#111317]"
                     >
-                      <option value="toppra">TOPP-RA</option>
-                      <option value="s_curve">S-Curve</option>
-                      <option value="smooth">Min-Jerk</option>
+                      <option value="toppra">TOPP-RA (Time-Optimal)</option>
+                      <option value="s_curve">S-Curve (Smooth)</option>
+                      <option value="smooth">Min-Jerk (Gentle)</option>
                     </select>
                   </label>
                   <label className="flex flex-col gap-1 text-slate-600">
-                    Default Space
+                    Path Mode
                     <select
                       aria-label="Default planning space"
                       value={space}
@@ -2202,10 +2530,29 @@ function KinematicsLabWorkspace({
                   </label>
                 </div>
 
-                <label className="block space-y-1 font-mono text-[10px]">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Global Speed Cap</span>
-                    <span className="font-semibold text-[#111317]">{Math.round(maxSpeed * 100)}%</span>
+                {/* 2. Speed Override with Quick Presets */}
+                <div className="space-y-1 font-mono text-[10px]">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Speed Override</span>
+                    <div className="flex items-center gap-1">
+                      {[0.25, 0.5, 1.0].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setMaxSpeed(preset)}
+                          className={`rounded px-1.5 py-0.2 text-[9px] font-semibold transition ${
+                            Math.abs(maxSpeed - preset) < 0.03
+                              ? "bg-[#111317] text-white"
+                              : "bg-[#f4f5f6] text-slate-600 hover:bg-slate-200"
+                          }`}
+                        >
+                          {Math.round(preset * 100)}%
+                        </button>
+                      ))}
+                      <span className="ml-1 w-8 text-right font-semibold text-[#111317] tabular-nums">
+                        {Math.round(maxSpeed * 100)}%
+                      </span>
+                    </div>
                   </div>
                   <input
                     aria-label="Global speed cap"
@@ -2217,10 +2564,31 @@ function KinematicsLabWorkspace({
                     onChange={(e) => setMaxSpeed(Number(e.target.value))}
                     className="w-full accent-[#2563eb]"
                   />
-                </label>
+                </div>
 
-                <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                  <label className="inline-flex items-center gap-1.5 text-slate-700">
+                {/* 3. Safety Clearance Margin */}
+                <div className="space-y-1 font-mono text-[10px]">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Safety Clearance Alert</span>
+                    <span className="font-semibold text-[#111317] tabular-nums">
+                      {safetyMarginMm} mm
+                    </span>
+                  </div>
+                  <input
+                    aria-label="Safety clearance margin"
+                    type="range"
+                    min={10}
+                    max={80}
+                    step={5}
+                    value={safetyMarginMm}
+                    onChange={(e) => setSafetyMarginMm(Number(e.target.value))}
+                    className="w-full accent-[#2563eb]"
+                  />
+                </div>
+
+                {/* 4. Collision, Playback & Observe Switches */}
+                <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-[#eceef1] bg-[#fafafa] p-2.5 text-[10.5px]">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
                     <input
                       type="checkbox"
                       checked={autoRrtAvoidance}
@@ -2229,7 +2597,7 @@ function KinematicsLabWorkspace({
                     />
                     BiRRT* Detour
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-slate-700">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
                     <input
                       type="checkbox"
                       checked={attachedPayloadCheck}
@@ -2238,17 +2606,27 @@ function KinematicsLabWorkspace({
                     />
                     Payload Guard
                   </label>
-                  <label className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-600">
-                    Seed
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
                     <input
-                      type="number"
-                      value={plannerSeed}
-                      onChange={(e) => setPlannerSeed(Number(e.target.value) || 42)}
-                      className="w-12 rounded border border-[#d6dae0] bg-[#fafafa] px-1 py-0.5 text-[#111317]"
+                      type="checkbox"
+                      checked={loopPlayback}
+                      onChange={(e) => setLoopPlayback(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
                     />
+                    Loop Playback
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={recordToObserve}
+                      onChange={(e) => setRecordToObserve(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
+                    />
+                    Record to Observe
                   </label>
                 </div>
 
+                {/* 5. Code & Dataset Export */}
                 <div className="flex items-center gap-1.5 border-t border-[#eceef1] pt-2.5">
                   <button
                     type="button"
@@ -2279,15 +2657,36 @@ function KinematicsLabWorkspace({
               </div>
             )}
 
+            {/* Center: Trajectory Transport + Explicit Observe Run Handoff */}
             {planned ? (
-              <div className="flex min-w-[180px] flex-1 items-center gap-2 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1">
+              <div className="flex min-w-[200px] flex-1 items-center gap-1.5 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2 py-1">
                 <button
                   type="button"
-                  onClick={() => setPlaying((p) => !p)}
+                  aria-label={playing ? "Pause trajectory preview" : "Play trajectory preview"}
+                  onClick={() => {
+                    if (!playing && scrubIndex >= planned.points.length - 1) {
+                      setScrubIndex(0);
+                    }
+                    setPlaying((p) => !p);
+                  }}
                   className={studioButtonClass("primary", "xs")}
                 >
                   {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                  {playing ? "Pause" : "Preview"}
+                  {playing ? "Pause" : "Play"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Loop trajectory playback"
+                  aria-pressed={loopPlayback}
+                  title={loopPlayback ? "Loop enabled" : "Play once (click to loop)"}
+                  onClick={() => setLoopPlayback((v) => !v)}
+                  className={`rounded-md p-1 transition ${
+                    loopPlayback
+                      ? "bg-[#2563eb] text-white"
+                      : "text-slate-400 hover:bg-slate-200/80 hover:text-[#111317]"
+                  }`}
+                >
+                  <Repeat className="h-3 w-3" aria-hidden="true" />
                 </button>
                 <input
                   aria-label="50 Hz trajectory scrubber"
@@ -2301,31 +2700,72 @@ function KinematicsLabWorkspace({
                   }}
                   className="flex-1 accent-[#2563eb]"
                 />
-                <span className="font-mono text-[10px] text-slate-600 tabular-nums">
+                <span className="shrink-0 font-mono text-[10px] text-slate-600 tabular-nums">
                   {(activePoint?.timeS ?? 0).toFixed(2)}s / {planned.durationS.toFixed(2)}s
                 </span>
+                {lastRecordedRun && onOpenObserve && (
+                  <button
+                    type="button"
+                    aria-label="Open recorded simulation in Observe Replay"
+                    title={`Inspect "${lastRecordedRun.label}" in Observe → Replay`}
+                    onClick={() => onOpenObserve(lastRecordedRun.runId)}
+                    className="hidden shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-800 transition hover:bg-emerald-600 hover:text-white lg:inline-flex"
+                  >
+                    <Film className="h-3 w-3" aria-hidden="true" />
+                    <span className="max-w-[110px] truncate">{lastRecordedRun.label}</span>
+                    <ArrowRight className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             ) : (
-              <span className="hidden flex-1 truncate px-2 text-[11px] text-slate-400 sm:inline">
-                {isOnline
-                  ? "Connected to StudioHost — run your Python script in IDE or jog manually in Control."
-                  : "Test poses in Control or attach StudioHost in Connect to stream live IDE scripts."}
-              </span>
+              <div className="hidden min-w-0 flex-1 items-center justify-between gap-2 px-2 sm:flex">
+                <span className="truncate text-[11px] text-slate-500">
+                  {steps.length > 1
+                    ? `${steps.length} waypoints saved · Click Run Sequence to simulate${recordToObserve ? ` & record "${runName}"` : ""}.`
+                    : isOnline
+                      ? "StudioHost connected — jog in Control, pick a Routine, or run a Python script."
+                      : "Jog in Control to add waypoints, or pick a Routine to simulate & record."}
+                </span>
+                {lastRecordedRun && onOpenObserve && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenObserve(lastRecordedRun.runId)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-800 transition hover:bg-emerald-600 hover:text-white"
+                  >
+                    Last: {lastRecordedRun.label}
+                    <ArrowRight className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleSafeStop}
-              className={studioButtonClass("danger", "sm", "font-semibold")}
-            >
-              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-              Safe Stop
-            </button>
+            {effectiveSafeStopped ? (
+              <button
+                type="button"
+                aria-label="Resume motion from Safe Stop"
+                title="Release Software Safe-Stop latch and re-enable motion (Shortcut: Space)"
+                onClick={handleClearSafeStop}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Resume
+              </button>
+            ) : (
+              <button
+                type="button"
+                title="Software Safe-Stop (best-effort): halts playback, blocks SDK/UI commands until Resume, logs SAFE_STOP_ENGAGED to Observe (not certified hardware E-stop)"
+                onClick={handleSafeStop}
+                className={studioButtonClass("danger", "sm", "font-semibold")}
+              >
+                <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                Safe Stop
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      {/* RIGHT DRAWER: 3 CLEAN TABS (LIVE · CONTROL · PRAXIS) */}
+      {/* RIGHT DRAWER: 3 CLEAN TABS (CONTROL · LIVE · PRAXIS) */}
       {inspectorOpen && (
         <OperateRightDrawer
           activeTab={inspectorTab}
@@ -2341,6 +2781,7 @@ function KinematicsLabWorkspace({
           liveEvents={liveEvents}
           liveWorldObjects={liveWorldObjects}
           safeStopped={effectiveSafeStopped}
+          actionFeedback={actionFeedback}
           activeJoints={activeJoints}
           activeApertureM={activeApertureM}
           maxGripM={maxGripM}
@@ -2357,6 +2798,9 @@ function KinematicsLabWorkspace({
           lastIkMeta={lastIkMeta}
           steps={steps}
           selectedStepId={selectedStepId}
+          runName={runName}
+          recordToObserve={recordToObserve}
+          lastRecordedRun={lastRecordedRun}
           workspacePlanTier={workspacePlanTier}
           savedPoses={savedPoses}
           activePoseSlot={activePoseSlot}
@@ -2364,6 +2808,8 @@ function KinematicsLabWorkspace({
           scene={scene}
           praxisPrompt={praxisPrompt}
           praxisResult={praxisResult}
+          onChangeRunName={setRunName}
+          onToggleRecordToObserve={setRecordToObserve}
           onChangePraxisPrompt={setPraxisPrompt}
           onCompilePraxis={(override) => handleCompilePraxis(override)}
           onAddMissingPraxisEntity={handleAddMissingPraxisEntity}

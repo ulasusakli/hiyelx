@@ -130,9 +130,10 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
 
     const badge = screen.getByLabelText("Live Python SDK status");
     expect(badge).toHaveTextContent("Python SDK Live · wave");
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
     const stream = screen.getByLabelText("Live IDE command stream");
     expect(stream).toHaveTextContent("wave");
-    expect(stream).toHaveTextContent("python_sdk");
+    expect(stream).toHaveTextContent("SDK");
   });
 
   it("displays Python SDK Live badge and reflects external safe_stop in Simulation 3D Stage", () => {
@@ -199,6 +200,7 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
         liveExternalState={makeLiveState(2, "grasp-cube")}
       />,
     );
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
     const stream = screen.getByLabelText("Live IDE command stream");
     expect(stream).toHaveTextContent("1 event");
     expect(stream).toHaveTextContent("grasp-cube");
@@ -233,17 +235,18 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     );
 
     // Live tab does NOT render Saved Poses; it renders all 6 joints + gripper telemetry cleanly
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
     expect(screen.queryByLabelText("Saved robot poses")).not.toBeInTheDocument();
     expect(screen.getAllByLabelText(/limit bar$/i).length).toBe(6);
     expect(screen.getByLabelText("Live gripper telemetry")).toBeInTheDocument();
 
-    // Switch to Control tab — Saved Poses lives here with ONLY built-in Zero initially
+    // Switch back to Control tab — Quick Locations lives here with ONLY built-in Zero initially
     fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     const card = screen.getByLabelText("Saved robot poses");
     expect(card).toHaveTextContent("Zero");
-    expect(card).toHaveTextContent("Default");
+    expect(card).toHaveTextContent("Reference");
     expect(card).toHaveTextContent("0/3 · Free");
-    expect(card).toHaveTextContent("No custom poses yet");
+    expect(card).toHaveTextContent("No custom locations saved");
     expect(card).not.toHaveTextContent("Pick Ready");
     expect(card).not.toHaveTextContent("Stow");
 
@@ -353,7 +356,7 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     expect(proCard).toHaveTextContent("4 · Pro Unlimited");
   });
 
-  it("syncs Control jog & Working Environment obstacles live to StudioHost, supports Teach-to-Code copy, Trail/Shortcuts, Reset Scene, and Observe handoff", () => {
+  it("syncs Control jog & Working Environment obstacles live to StudioHost, supports Teach-to-Code copy, Trail/Shortcuts, Reset Scene, and Observe handoff", async () => {
     window.localStorage.clear();
     const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
     expect(parsed.ok).toBe(true);
@@ -399,23 +402,31 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
     // 1. Working Environment obstacles synced automatically to StudioHost on connect
     expect(sentCommands.some((cmd) => cmd.action === "sync_environment")).toBe(true);
 
-    // 2. Teach-to-Code Pose3D & JointPose copy + joint limit bars + active step indicator
-    expect(screen.getByLabelText("Active Python step indicator")).toHaveTextContent("grasp-cube");
+    // 2. Single standardized Teach-to-Code Pose3D & JointPose copy in 3D HUD (NEVER duplicated!)
+    expect(screen.getAllByRole("button", { name: "Copy Pose3D snippet" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Copy JointPose snippet" })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Copy Pose3D snippet" }));
     fireEvent.click(screen.getByRole("button", { name: "Copy JointPose snippet" }));
     expect(copiedTexts.some((t) => t.startsWith("Pose3D(x="))).toBe(true);
     expect(copiedTexts.some((t) => t.startsWith("JointPose.degrees("))).toBe(true);
+
+    // Switch to Live tab -> joint limit bars, active step indicator, and Execution Trace
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
+    expect(screen.getByLabelText("Active Python step indicator")).toHaveTextContent("grasp-cube");
+    expect(screen.getAllByRole("button", { name: "Copy Pose3D snippet" })).toHaveLength(1);
     expect(screen.getAllByLabelText(/limit bar$/i).length).toBeGreaterThanOrEqual(5);
 
-    // 3. Clear IDE command stream & Open in Observe bridge
+    // 3. Clear Execution Trace & Open in Observe bridge
     expect(screen.getByLabelText("Live IDE command stream")).toHaveTextContent("1 event");
     fireEvent.click(screen.getByRole("button", { name: "Clear IDE command stream" }));
     expect(screen.getByLabelText("Live IDE command stream")).toHaveTextContent("0 events");
     fireEvent.click(screen.getByRole("button", { name: "Open live runs in Observe" }));
     expect(onOpenObserve).toHaveBeenCalledTimes(1);
 
-    // 4. Reset Scene clears SDK world objects & zeroes robot
+    // 4. Reset Scene clears SDK world objects & zeroes robot sequentially
     fireEvent.click(screen.getByRole("button", { name: "Reset scene and return to Zero" }));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(sentCommands.some((cmd) => cmd.action === "clear_world_objects")).toBe(true);
     expect(sentCommands.some((cmd) => cmd.action === "zero")).toBe(true);
 
@@ -485,6 +496,7 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
     const stream = screen.getByLabelText("Live IDE command stream");
     expect(stream).toHaveTextContent("2 events");
     expect(stream).toHaveTextContent("ERR");
@@ -512,5 +524,102 @@ describe("v1.23 Live Python SDK -> Studio 3D Scene synchronization", () => {
 
     fireEvent.click(within(praxis).getByRole("button", { name: "Copy Praxis Python code" }));
     expect(copiedTexts.some((t) => t.includes("class Palletizer101Program(HiyelxProgram)"))).toBe(true);
+  });
+
+  it("persists Saved Poses & Waypoints across Zero, Reset Scene, stale pose.delete echoes, and unmount/remount, and links named Operate runs directly to Observe Replay", () => {
+    window.localStorage.clear();
+    const parsed = validateRobotConfigYaml(ARM_GRIPPER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const recordedRuns: Array<{ run_id: string; session_id: string }> = [];
+    const onOpenObserve = vi.fn();
+
+    const { rerender, unmount } = render(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineId="machine-discobolus-99"
+        machineName="Discobolus Cell"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        onRecordLocalRun={(tl) => {
+          recordedRuns.push({ run_id: tl.run.run_id, session_id: tl.run.session_id });
+        }}
+        onOpenObserve={onOpenObserve}
+      />,
+    );
+
+    // 1. Jog, save a custom location, and record a waypoint in default Control tab
+    fireEvent.click(screen.getByRole("button", { name: "Joints" }));
+    fireEvent.change(screen.getByLabelText("joint_1 degrees"), { target: { value: "35" } });
+    fireEvent.change(screen.getByLabelText("Pose name from manual jog"), {
+      target: { value: "Pick Station" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save current jog as pose" }));
+    fireEvent.click(screen.getByRole("button", { name: /Record Waypoint/ }));
+
+    expect(screen.getByLabelText("Saved robot poses")).toHaveTextContent("Pick Station");
+    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Motion Sequence (2)");
+
+    // 2. Clicking Zero AND Reset Scene must NOT delete saved poses or waypoints, and must zero joints to 0°
+    fireEvent.click(screen.getByRole("button", { name: "Move robot to Zero" }));
+    expect((screen.getByLabelText("joint_1 degrees") as HTMLInputElement).value).toBe("0");
+    expect(screen.getByLabelText("Saved robot poses")).toHaveTextContent("Pick Station");
+    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Motion Sequence (2)");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset scene and return to Zero" }));
+    expect(screen.getByLabelText("Saved robot poses")).toHaveTextContent("Pick Station");
+    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Motion Sequence (2)");
+
+    // 3. Stale Studio-originated `pose.delete:` poll must NOT wipe locally saved poses
+    rerender(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineId="machine-discobolus-99"
+        machineName="Discobolus Cell"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        liveExternalState={{
+          ...makeLiveState(5, "pose.delete:2:Old"),
+          last_source: "studio",
+          named_poses: [],
+        }}
+        onRecordLocalRun={(tl) => {
+          recordedRuns.push({ run_id: tl.run.run_id, session_id: tl.run.session_id });
+        }}
+        onOpenObserve={onOpenObserve}
+      />,
+    );
+    expect(screen.getByLabelText("Saved robot poses")).toHaveTextContent("Pick Station");
+
+    // 4. Unmount & remount (simulating Operate -> Observe -> Operate tab switch): both poses & waypoints survive!
+    unmount();
+    render(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineId="machine-discobolus-99"
+        machineName="Discobolus Cell"
+        robotConfig={parsed.config}
+        robotYaml={ARM_GRIPPER_YAML}
+        onRecordLocalRun={(tl) => {
+          recordedRuns.push({ run_id: tl.run.run_id, session_id: tl.run.session_id });
+        }}
+        onOpenObserve={onOpenObserve}
+      />,
+    );
+    expect(screen.getByLabelText("Saved robot poses")).toHaveTextContent("Pick Station");
+    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Motion Sequence (2)");
+
+    // 5. Named Operate -> Observe Run Recording & Direct Inspect Handoff
+    fireEvent.change(screen.getByLabelText("Observe run name"), {
+      target: { value: "bench-pick-07" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Run & Record Sequence/ }));
+    expect(recordedRuns).toHaveLength(1);
+    expect(recordedRuns[0]?.session_id).toBe("bench-pick-07");
+    expect(screen.getByLabelText("Latest recorded Observe run")).toHaveTextContent("bench-pick-07");
+
+    fireEvent.click(screen.getByRole("button", { name: "Inspect recorded run in Observe Replay" }));
+    expect(onOpenObserve).toHaveBeenCalledWith(recordedRuns[0]?.run_id);
   });
 });

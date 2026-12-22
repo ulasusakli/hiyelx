@@ -92,8 +92,15 @@ export function MachineStatusPopover({
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
   const isBusy = hostState === "connecting" || hostState === "reconnecting";
+  const isSafeStopped = Boolean(isOnline && liveExternalState?.safe_stopped);
+  const isPythonSdkActive = Boolean(
+    isOnline &&
+      liveExternalState?.last_source === "python_sdk" &&
+      (liveExternalState.command_revision ?? 0) > 0,
+  );
   const partName = `${machine.slug}-main`;
   const worldObjectCount = liveExternalState?.world_objects?.length ?? 0;
+  const recordedRunCount = liveExternalState?.recorded_run_count ?? 0;
   const displayHost = connectedOrigin ? connectedOrigin.replace(/^https?:\/\//, "") : "127.0.0.1:8765";
 
   const engineLabel =
@@ -200,13 +207,21 @@ export function MachineStatusPopover({
           ? "RECONNECTING"
           : "OFFLINE";
 
-  const triggerStyle = isOnline
-    ? "border-emerald-300/90 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/90"
-    : isBusy
-      ? "border-amber-300/90 bg-amber-50 text-amber-800 hover:bg-amber-100/90"
-      : "border-[#d6dae0] bg-[#fafafa] text-slate-700 hover:border-slate-400 hover:bg-slate-100";
+  const triggerStyle = isSafeStopped
+    ? "border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100/90"
+    : isOnline
+      ? "border-emerald-300/90 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/90"
+      : isBusy
+        ? "border-amber-300/90 bg-amber-50 text-amber-800 hover:bg-amber-100/90"
+        : "border-[#d6dae0] bg-[#fafafa] text-slate-700 hover:border-slate-400 hover:bg-slate-100";
 
-  const ledColor = isOnline ? "bg-emerald-500" : isBusy ? "bg-amber-500" : "bg-rose-500";
+  const ledColor = isSafeStopped
+    ? "bg-rose-500"
+    : isOnline
+      ? "bg-emerald-500"
+      : isBusy
+        ? "bg-amber-500"
+        : "bg-slate-400";
 
   return (
     <div ref={containerRef} className="relative inline-flex items-center">
@@ -214,6 +229,13 @@ export function MachineStatusPopover({
         type="button"
         aria-label="Toggle machine connection status"
         aria-expanded={open}
+        title={
+          isSafeStopped
+            ? "StudioHost connected — Software Safe-Stop is latched active"
+            : isOnline
+              ? `StudioHost verified online at ${displayHost}${hostHealth?.latencyMs != null ? ` (${hostHealth.latencyMs} ms RTT)` : ""}`
+              : "Local StudioHost is offline — click to connect"
+        }
         onClick={() => setOpen((prev) => !prev)}
         className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-wide transition ${triggerStyle}`}
       >
@@ -226,6 +248,22 @@ export function MachineStatusPopover({
           <span className={`relative inline-flex h-2 w-2 rounded-full ${ledColor}`} />
         </span>
         <span>{triggerLabel}</span>
+        {isOnline && hostHealth?.latencyMs != null && (
+          <span className="border-l border-current/20 pl-1.5 text-[9.5px] font-medium tabular-nums opacity-85">
+            {hostHealth.latencyMs} ms
+          </span>
+        )}
+        {isSafeStopped ? (
+          <span className="rounded bg-rose-600 px-1 py-0.2 text-[8.5px] font-bold text-white">
+            SAFE-STOP
+          </span>
+        ) : (
+          isPythonSdkActive && (
+            <span className="rounded bg-emerald-600/15 px-1 py-0.2 text-[8.5px] font-bold text-emerald-800">
+              SDK
+            </span>
+          )
+        )}
         {open ? (
           <ChevronUp className="h-3 w-3 opacity-75" aria-hidden="true" />
         ) : (
@@ -309,15 +347,40 @@ export function MachineStatusPopover({
 
             {/* Connection Health or Launch & Attach */}
             {isOnline ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3 py-2 font-mono text-[10px] text-emerald-800">
-                <span>✓ Verified Loopback</span>
-                <span>✓ {hostHealth?.hostVersion ? `Host v${hostHealth.hostVersion}` : "256-bit Token"}</span>
-                <span>✓ World ({worldObjectCount} obj)</span>
-                {liveExternalState?.last_command && (
-                  <span className="w-full truncate text-[9.5px] text-emerald-700">
-                    Last cmd: {liveExternalState.last_command}
+              <div
+                className={`space-y-1.5 rounded-xl border px-3 py-2 font-mono text-[10px] ${
+                  isSafeStopped
+                    ? "border-rose-200 bg-rose-50/75 text-rose-800"
+                    : "border-emerald-200/80 bg-emerald-50/60 text-emerald-800"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {isSafeStopped ? "⚠ Software Safe-Stop Latched" : "✓ Verified Loopback"}
                   </span>
-                )}
+                  <span>
+                    {hostHealth?.hostVersion ? `Host v${hostHealth.hostVersion}` : "256-bit Token"}
+                  </span>
+                  <span>
+                    {worldObjectCount} obj · {recordedRunCount} run{recordedRunCount === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-current/10 pt-1 text-[9.5px] opacity-90">
+                  <span className="truncate">
+                    Source:{" "}
+                    <strong>
+                      {isPythonSdkActive
+                        ? "Python SDK"
+                        : liveExternalState?.last_source === "studio"
+                          ? "Studio UI"
+                          : "Idle"}
+                    </strong>
+                    {liveExternalState?.last_command ? ` · ${liveExternalState.last_command}` : ""}
+                  </span>
+                  {liveExternalState && (
+                    <span className="shrink-0 tabular-nums">rev {liveExternalState.revision}</span>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-2 rounded-xl border border-amber-200/90 bg-amber-50/60 p-3">

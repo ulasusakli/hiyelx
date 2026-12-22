@@ -147,6 +147,7 @@ export const replayRunSummarySchema = z
     package_version: z.string().min(1),
     event_count: z.number().int().nonnegative(),
     duration_ms: z.number().nonnegative(),
+    machine_id: z.string().min(1).nullable().optional(),
   })
   .strict();
 
@@ -183,6 +184,32 @@ export const motionPlansResponseSchema = z
 
 export type MotionPlanSummary = z.infer<typeof motionPlanSummarySchema>;
 
+const replayWorldObjectSnapshotSchema = z
+  .object({
+    id: z.string().min(1),
+    parent: z.string().min(1),
+    shape: z.enum(["box", "sphere", "cylinder"]),
+    position_m: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+    size_m: z.tuple([z.number().finite(), z.number().finite(), z.number().finite()]),
+    orientation_ov_deg: z.tuple([
+      z.number().finite(),
+      z.number().finite(),
+      z.number().finite(),
+      z.number().finite(),
+    ]),
+    color: z.string().min(1),
+    label: z.string(),
+  })
+  .strict();
+
+const replayBasePose2DSnapshotSchema = z
+  .object({
+    x: z.number().finite(),
+    y: z.number().finite(),
+    theta: z.number().finite(),
+  })
+  .strict();
+
 export const replayTimelineFrameSchema = z
   .object({
     sequence: z.number().int().nonnegative(),
@@ -197,6 +224,10 @@ export const replayTimelineFrameSchema = z
     health_status: z.string().nullable(),
     fault_code: z.string().nullable(),
     active_resources: z.array(replayResourceStateSchema),
+    joint_positions_rad: z.record(z.string(), z.number().finite()).optional(),
+    gripper_aperture_m: z.number().finite().optional(),
+    base_pose_2d: replayBasePose2DSnapshotSchema.optional(),
+    world_objects: z.array(replayWorldObjectSnapshotSchema).optional(),
   })
   .strict();
 

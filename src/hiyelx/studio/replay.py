@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -55,9 +56,10 @@ class ReplayRunSummary:
     package_version: str
     event_count: int
     duration_ms: float
+    machine_id: str | None = None
 
     def to_document(self) -> dict[str, object]:
-        return {
+        doc: dict[str, object] = {
             "duration_ms": self.duration_ms,
             "ended_at": self.ended_at,
             "event_count": self.event_count,
@@ -69,6 +71,9 @@ class ReplayRunSummary:
             "started_at": self.started_at,
             "stop_reason": self.stop_reason,
         }
+        if self.machine_id is not None:
+            doc["machine_id"] = self.machine_id
+        return doc
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,9 +92,13 @@ class ReplayTimelineFrame:
     health_status: str | None
     fault_code: str | None
     active_resources: tuple[ReplayResourceState, ...]
+    joint_positions_rad: Mapping[str, float] | None = None
+    gripper_aperture_m: float | None = None
+    base_pose_2d: Mapping[str, float] | None = None
+    world_objects: tuple[Mapping[str, object], ...] | None = None
 
     def to_document(self) -> dict[str, object]:
-        return {
+        doc: dict[str, object] = {
             "active_resources": [item.to_document() for item in self.active_resources],
             "event_type": self.event_type,
             "fault_code": self.fault_code,
@@ -103,6 +112,15 @@ class ReplayTimelineFrame:
             "severity": self.severity,
             "summary": self.summary,
         }
+        if self.joint_positions_rad is not None:
+            doc["joint_positions_rad"] = dict(self.joint_positions_rad)
+        if self.gripper_aperture_m is not None:
+            doc["gripper_aperture_m"] = self.gripper_aperture_m
+        if self.base_pose_2d is not None:
+            doc["base_pose_2d"] = dict(self.base_pose_2d)
+        if self.world_objects is not None:
+            doc["world_objects"] = [dict(obj) for obj in self.world_objects]
+        return doc
 
 
 @dataclass(frozen=True, slots=True)

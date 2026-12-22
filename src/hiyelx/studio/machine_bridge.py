@@ -211,11 +211,13 @@ class _LiveRecordedRun:
     run_id: str
     session_id: str
     started_at: str
+    machine_id: str = "local-machine"
     ended_at: str | None = None
     result: str | None = "running"
     stop_reason: str | None = None
     frames: list[ReplayTimelineFrame] = field(default_factory=_empty_replay_frames)
     fault_count: int = 0
+    last_motion_frame_ts: float = 0.0
 
 
 def _build_default_named_poses(joint_names: Sequence[str]) -> dict[int, dict[str, object]]:
@@ -392,6 +394,16 @@ class LiveMachineControlStore:
             self._handle_clear_safe_stop(payload)
         else:
             raise MachineBridgeError("invalid_request")
+        if action in {
+            "move_joints",
+            "move_to_frame",
+            "zero",
+            "set_gripper",
+            "set_base_pose",
+            "set_world_object",
+            "remove_world_object",
+        }:
+            self._maybe_record_active_motion_frame(action)
         return self.snapshot(schema_version=schema_version)
 
     def _handle_sync_config(self, payload: Mapping[str, object]) -> None:
@@ -1069,6 +1081,62 @@ class LiveMachineControlStore:
                 return run
         return None
 
+    def _capture_3d_state_locked(
+        self,
+    ) -> tuple[
+        dict[str, float],
+        float | None,
+        dict[str, float],
+        tuple[dict[str, object], ...],
+    ]:
+        joints = {
+            name: round(self._joint_positions_rad.get(name, 0.0), 5)
+            for name in self._joint_names
+        }
+        for extra_name, extra_val in self._joint_positions_rad.items():
+            if extra_name not in joints:
+                joints[extra_name] = round(extra_val, 5)
+        grip_vals = list(self._gripper_apertures_m.values())
+        gripper_ap = round(grip_vals[0], 5) if grip_vals else None
+        base_2d = {
+            "theta": round(self._base_pose_2d.get("theta", 0.0), 5),
+            "x": round(self._base_pose_2d.get("x", 0.0), 5),
+            "y": round(self._base_pose_2d.get("y", 0.0), 5),
+        }
+        world_objs = tuple(
+            {
+                "color": obj["color"],
+                "id": obj["id"],
+                "label": obj["label"],
+                "orientation_ov_deg": list(cast(Sequence[float], obj["orientation_ov_deg"])),
+                "parent": obj["parent"],
+                "position_m": list(cast(Sequence[float], obj["position_m"])),
+                "shape": obj["shape"],
+                "size_m": list(cast(Sequence[float], obj["size_m"])),
+            }
+            for obj in self._world_objects.values()
+        )
+        return joints, gripper_ap, base_2d, world_objs
+
+    def _maybe_record_active_motion_frame(self, action: str) -> None:
+        with self._lock:
+            run = self._find_run_locked(self._active_run_id)
+            if run is None or run.ended_at is not None:
+                return
+            now_ts = _parse_iso_utc(_utc_now_iso()).timestamp()
+            immediate = action in {"set_gripper", "set_world_object", "remove_world_object", "zero"}
+            if not immediate and (now_ts - run.last_motion_frame_ts) < 0.08:
+                return
+            run.last_motion_frame_ts = now_ts
+            cmd = self._last_command or action
+            self._append_run_frame_locked(
+                run,
+                event_type=f"motion.{action}",
+                outcome="succeeded",
+                severity="info",
+                summary=f"{cmd} ({self._last_source})",
+            )
+
     def _append_run_frame_locked(
         self,
         run: _LiveRecordedRun,
@@ -1097,6 +1165,7 @@ class LiveMachineControlStore:
         )
         if fault_code is not None:
             run.fault_count += 1
+        joints_snap, gripper_snap, base_snap, world_snap = self._capture_3d_state_locked()
         run.frames.append(
             ReplayTimelineFrame(
                 sequence=len(run.frames),
@@ -1115,6 +1184,10 @@ class LiveMachineControlStore:
                     outcome=outcome,
                     health_status=health,
                 ),
+                joint_positions_rad=joints_snap,
+                gripper_aperture_m=gripper_snap,
+                base_pose_2d=base_snap,
+                world_objects=world_snap,
             )
         )
 
@@ -1133,6 +1206,7 @@ class LiveMachineControlStore:
                 run_id=run_id,
                 session_id=self._machine_id[:48] or "local-machine",
                 started_at=now_iso,
+                machine_id=self._machine_id,
                 ended_at=now_iso,
                 result="runtime_failed",
                 stop_reason=event_type,
@@ -1173,6 +1247,7 @@ class LiveMachineControlStore:
                     run_id=assigned_id,
                     session_id=program_name,
                     started_at=now_iso,
+                    machine_id=self._machine_id,
                     ended_at=None,
                     result="running",
                     stop_reason=None,
@@ -1195,6 +1270,7 @@ class LiveMachineControlStore:
                         run_id=assigned_id,
                         session_id=program_name,
                         started_at=now_iso,
+                        machine_id=self._machine_id,
                     )
                     self._recorded_runs.insert(0, run)
                     del self._recorded_runs[_MAX_RECORDED_RUNS:]
@@ -1261,6 +1337,7 @@ class LiveMachineControlStore:
             package_version=_PACKAGE_VERSION,
             event_count=len(run.frames),
             duration_ms=duration_ms,
+            machine_id=run.machine_id,
         )
 
     def list_replay_runs(self) -> tuple[ReplayRunSummary, ...]:

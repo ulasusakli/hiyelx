@@ -65,6 +65,8 @@ export interface WebGLRobotStageProps {
   readonly showGhost?: boolean;
   readonly gripperApertureM: number;
   readonly cameraPreset: StageCameraPreset;
+  /** Increment to explicitly re-apply the current cameraPreset (e.g. pressing R or re-clicking Iso). */
+  readonly cameraResetTick?: number;
   readonly orbitYawOffsetDeg?: number;
   readonly safeStopped?: boolean;
   readonly colliding?: boolean;
@@ -1348,6 +1350,12 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     syncScene: () => void;
     applyCamera: (preset: StageCameraPreset, reachM: number, yawOffsetDeg: number) => void;
   } | null>(null);
+  // Preserve exact user orbit/zoom/pan across Light <-> Dark stage theme toggles
+  const savedCameraViewRef = useRef<{
+    readonly pos: readonly [number, number, number];
+    readonly target: readonly [number, number, number];
+  } | null>(null);
+  const lastAppliedCameraKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (isJsdom) return;
@@ -1395,7 +1403,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     }
 
     const camera = new THREE.PerspectiveCamera(
-      isLight && isCompact ? 34 : 38,
+      isCompact ? 34 : 38,
       (container.clientWidth || 800) / Math.max(1, container.clientHeight || 520),
       0.02,
       30,
@@ -3259,7 +3267,23 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       applyCamera,
     };
 
-    applyCamera(props.cameraPreset, props.maxReachM, props.orbitYawOffsetDeg ?? 0);
+    const initialProps = latestPropsRef.current;
+    const initialCameraKey = `${initialProps.cameraPreset}|${initialProps.maxReachM.toFixed(3)}|${initialProps.orbitYawOffsetDeg ?? 0}|${initialProps.cameraResetTick ?? 0}`;
+    if (savedCameraViewRef.current) {
+      const [px, py, pz] = savedCameraViewRef.current.pos;
+      const [tx, ty, tz] = savedCameraViewRef.current.target;
+      camera.position.set(px, py, pz);
+      controls.target.set(tx, ty, tz);
+      controls.update();
+      lastAppliedCameraKeyRef.current = initialCameraKey;
+    } else {
+      applyCamera(
+        initialProps.cameraPreset,
+        initialProps.maxReachM,
+        initialProps.orbitYawOffsetDeg ?? 0,
+      );
+      lastAppliedCameraKeyRef.current = initialCameraKey;
+    }
     syncScene();
 
     let rafId = 0;
@@ -3289,6 +3313,10 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
 
     return () => {
       disposed = true;
+      savedCameraViewRef.current = {
+        pos: [camera.position.x, camera.position.y, camera.position.z],
+        target: [controls.target.x, controls.target.y, controls.target.z],
+      };
       window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
       disposeChildren(robotMountHost);
@@ -3365,12 +3393,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
   ]);
 
   useEffect(() => {
+    const nextCameraKey = `${props.cameraPreset}|${props.maxReachM.toFixed(3)}|${props.orbitYawOffsetDeg ?? 0}|${props.cameraResetTick ?? 0}`;
+    if (lastAppliedCameraKeyRef.current === nextCameraKey) return;
+    lastAppliedCameraKeyRef.current = nextCameraKey;
+    savedCameraViewRef.current = null;
     engineRef.current?.applyCamera(
       props.cameraPreset,
       props.maxReachM,
       props.orbitYawOffsetDeg ?? 0,
     );
-  }, [props.cameraPreset, props.maxReachM, props.orbitYawOffsetDeg]);
+  }, [props.cameraPreset, props.maxReachM, props.orbitYawOffsetDeg, props.cameraResetTick]);
 
   if (isJsdom) {
     const meshCount = Object.keys(props.linkVisualMeshes ?? {}).length;

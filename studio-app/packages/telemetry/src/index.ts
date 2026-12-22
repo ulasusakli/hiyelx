@@ -203,6 +203,21 @@ export interface FaultDiagnosis {
 
 export function classifyFault(reason: string): FaultDiagnosis {
   const normalized = reason.trim().toLowerCase();
+  if (normalized.includes("motion_collision") || normalized.includes("motion collision")) {
+    return {
+      faultCode: "MOTION_COLLISION",
+      severity: "error",
+      title: "Planned motion collided with a safety obstacle or robot link",
+      likelyCauses: [
+        "A synced Working Environment obstacle or keep-out zone intersected the path.",
+        "Robot link or attached payload violated minimum self-collision clearance.",
+      ],
+      recommendedChecks: [
+        "Inspect obstacle placement in Configure → Environment and verify clearance.",
+        "Add a higher approach/retract waypoint or enable BiRRT* detour before retrying.",
+      ],
+    };
+  }
   if (normalized.includes("obstacle_collision") || normalized.includes("obstacle collision")) {
     return {
       faultCode: "OBSTACLE_COLLISION",
@@ -212,8 +227,40 @@ export function classifyFault(reason: string): FaultDiagnosis {
         "End-effector or link entered minimum safety clearance around a scene obstacle.",
       ],
       recommendedChecks: [
-        "Re-plan path in Kinematics Lab with obstacle clearance enabled.",
+        "Re-plan path in Operate with obstacle clearance enabled.",
         "Adjust scene obstacle placement or reduce approach speed.",
+      ],
+    };
+  }
+  if (normalized.includes("joint_limit") || normalized.includes("joint limit")) {
+    return {
+      faultCode: "JOINT_LIMIT_EXCEEDED",
+      severity: "error",
+      title: "Commanded angle exceeded configured joint soft limits",
+      likelyCauses: [
+        "Target pose or Python SDK JointPose command fell outside lower/upper rad bounds.",
+      ],
+      recommendedChecks: [
+        "Inspect joint limit utilization bars in Operate → Live Telemetry.",
+        "Clamp target angles or verify robot.yaml calibration offsets.",
+      ],
+    };
+  }
+  if (
+    normalized.includes("ik_unreachable") ||
+    normalized.includes("out of reach") ||
+    normalized.includes("unreachable")
+  ) {
+    return {
+      faultCode: "IK_UNREACHABLE",
+      severity: "warning",
+      title: "Cartesian target pose is outside kinematic workspace reach",
+      likelyCauses: [
+        "Commanded Pose3D lies beyond maximum link reach or requires a singular wrist pose.",
+      ],
+      recommendedChecks: [
+        "Enable the Reach dome overlay in Operate to verify workspace bounds.",
+        "Unlock RPY orientation or adjust the target Pose3D closer to the robot base.",
       ],
     };
   }
@@ -318,6 +365,27 @@ export function classifyFault(reason: string): FaultDiagnosis {
       recommendedChecks: [
         "Verify physical safety via external hardware E-stop.",
         "Inspect fault timeline before re-commanding actuators.",
+      ],
+    };
+  }
+  if (
+    normalized.includes("safe_stop_engaged") ||
+    normalized.includes("safe_stop:") ||
+    normalized.includes("safe stop") ||
+    normalized.includes("e-stop") ||
+    normalized.includes("estop")
+  ) {
+    return {
+      faultCode: "SAFE_STOP_ENGAGED",
+      severity: "error",
+      title: "Software safe_stop() engaged; motion commands latched off",
+      likelyCauses: [
+        "Operator triggered Safe Stop (Space / E-Stop) in Operate or via Python SDK.",
+        "A PolicyShield or runtime guard halted motion to prevent unsafe actuation.",
+      ],
+      recommendedChecks: [
+        "Inspect the preceding frame in Observe → Replay to confirm the stop trigger.",
+        "Clear workspace hazards before resuming in Operate.",
       ],
     };
   }

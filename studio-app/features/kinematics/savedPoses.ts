@@ -1,5 +1,10 @@
 import type { LiveNamedPoseSlot } from "@hiyelx/api-client";
-import type { KinematicChainSpec, Pose2D, RobotArchetype } from "@hiyelx/kinematics-engine";
+import type {
+  KinematicChainSpec,
+  MotionTaskStep,
+  Pose2D,
+  RobotArchetype,
+} from "@hiyelx/kinematics-engine";
 import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
 
 export const FREE_CUSTOM_POSE_LIMIT = 3;
@@ -17,6 +22,7 @@ export interface SavedPoseRecord {
 
 const RAD_TO_DEG = 180 / Math.PI;
 const STORAGE_PREFIX = "hiyelx.savedPoses.v2:";
+const WAYPOINTS_STORAGE_PREFIX = "hiyelx.waypoints.v1:";
 
 export function isUnlimitedPosePlan(planTier: WorkspacePlanTier): boolean {
   return planTier === "pro" || planTier === "enterprise";
@@ -81,11 +87,24 @@ export function loadSavedPoses(
   machineKey: string,
   chain: KinematicChainSpec,
   archetype: RobotArchetype,
+  legacyKeys: readonly string[] = [],
 ): readonly SavedPoseRecord[] {
   const zeroPose = createBuiltinZeroPose(chain, archetype);
   if (typeof window === "undefined" || !window.localStorage) return [zeroPose];
   try {
-    const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${machineKey}`);
+    let raw = window.localStorage.getItem(`${STORAGE_PREFIX}${machineKey}`);
+    let migrated = false;
+    if (!raw) {
+      for (const fallbackKey of legacyKeys) {
+        if (!fallbackKey || fallbackKey === machineKey) continue;
+        const legacyRaw = window.localStorage.getItem(`${STORAGE_PREFIX}${fallbackKey}`);
+        if (legacyRaw) {
+          raw = legacyRaw;
+          migrated = true;
+          break;
+        }
+      }
+    }
     if (!raw) return [zeroPose];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [zeroPose];
@@ -138,6 +157,9 @@ export function loadSavedPoses(
     }
 
     const sortedCustom = [...customBySlot.values()].sort((a, b) => a.slot - b.slot);
+    if (migrated && sortedCustom.length > 0) {
+      persistSavedPoses(machineKey, [zeroPose, ...sortedCustom]);
+    }
     return [zeroPose, ...sortedCustom];
   } catch {
     return [zeroPose];
@@ -158,6 +180,112 @@ export function persistSavedPoses(
 }
 
 /**
+ * Loads persisted Operate waypoints (`MotionTaskStep[]`) for a machine from `localStorage`.
+ * Always sanitizes joint names/limits against the active kinematic chain so waypoints survive
+ * tab switches, Home/Zero, Reset Scene, and page reloads cleanly.
+ */
+export function loadSavedWaypoints(
+  machineKey: string,
+  chain: KinematicChainSpec,
+  archetype: RobotArchetype,
+  fallbackFirstStep: MotionTaskStep,
+): readonly MotionTaskStep[] {
+  if (typeof window === "undefined" || !window.localStorage) return [fallbackFirstStep];
+  try {
+    const raw = window.localStorage.getItem(`${WAYPOINTS_STORAGE_PREFIX}${machineKey}`);
+    if (!raw) return [fallbackFirstStep];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return [fallbackFirstStep];
+
+    const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+    const maxGrip = chain.gripper?.maxApertureM ?? 0.06;
+    const restored: MotionTaskStep[] = [];
+    for (let i = 0; i < parsed.length && restored.length < 64; i += 1) {
+      const item = parsed[i];
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Partial<MotionTaskStep>;
+      const rawJoints = rec.joints && typeof rec.joints === "object" ? rec.joints : {};
+      const joints: Record<string, number> = {};
+      for (const j of chain.joints) {
+        const v = (rawJoints as Record<string, unknown>)[j.name];
+        const safeRad = typeof v === "number" && Number.isFinite(v) ? v : 0;
+        joints[j.name] = Math.max(j.limit.lowerRad, Math.min(j.limit.upperRad, safeRad));
+      }
+      const bp = rec.basePose2D;
+      const basePose2D: Pose2D | undefined =
+        includeBase &&
+        bp &&
+        typeof bp.x === "number" &&
+        typeof bp.y === "number" &&
+        typeof bp.theta === "number" &&
+        Number.isFinite(bp.x) &&
+        Number.isFinite(bp.y) &&
+        Number.isFinite(bp.theta)
+          ? { x: bp.x, y: bp.y, theta: bp.theta }
+          : includeBase
+            ? { x: 0, y: 0, theta: 0 }
+            : undefined;
+      const rawAction = rec.action;
+      const action: MotionTaskStep["action"] =
+        rawAction === "grasp" || rawAction === "release" || rawAction === "dwell"
+          ? rawAction
+          : "move";
+      const rawSpace = rec.space;
+      const space: MotionTaskStep["space"] = rawSpace === "cartesian" ? "cartesian" : "joint";
+      restored.push({
+        id:
+          typeof rec.id === "string" && rec.id.trim()
+            ? rec.id.trim().slice(0, 64)
+            : `step-${i + 1}`,
+        name:
+          typeof rec.name === "string" && rec.name.trim()
+            ? rec.name.trim().slice(0, 48)
+            : `Waypoint ${i + 1}`,
+        joints,
+        ...(basePose2D ? { basePose2D } : {}),
+        action,
+        gripperApertureM:
+          typeof rec.gripperApertureM === "number" && Number.isFinite(rec.gripperApertureM)
+            ? Math.max(0, Math.min(maxGrip, rec.gripperApertureM))
+            : maxGrip,
+        dwellS:
+          typeof rec.dwellS === "number" && Number.isFinite(rec.dwellS)
+            ? Math.max(0, Math.min(30, rec.dwellS))
+            : 0,
+        blendRadiusM:
+          typeof rec.blendRadiusM === "number" && Number.isFinite(rec.blendRadiusM)
+            ? Math.max(0, Math.min(0.25, rec.blendRadiusM))
+            : 0,
+        speedScale:
+          typeof rec.speedScale === "number" && Number.isFinite(rec.speedScale)
+            ? Math.max(0.1, Math.min(1, rec.speedScale))
+            : 0.85,
+        space,
+        targetObjectId: typeof rec.targetObjectId === "string" ? rec.targetObjectId : null,
+      });
+    }
+    return restored.length > 0 ? restored : [fallbackFirstStep];
+  } catch {
+    return [fallbackFirstStep];
+  }
+}
+
+export function persistSavedWaypoints(
+  machineKey: string,
+  steps: readonly MotionTaskStep[],
+): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(
+      `${WAYPOINTS_STORAGE_PREFIX}${machineKey}`,
+      JSON.stringify(steps.slice(0, 64)),
+    );
+  } catch {
+    // Ignore storage quota errors in restricted browsers.
+  }
+}
+
+/**
  * Merges incoming named poses pushed by Python SDK (`cell.add_pose`, `cell.save_pose`, `cell.delete_pose`).
  * Studio-originated poses are authoritative locally so polling never wipes user edits.
  */
@@ -167,6 +295,7 @@ export function mergeIncomingNamedPoses(
   chain: KinematicChainSpec,
   archetype: RobotArchetype,
   lastCommand?: string | null,
+  lastSource?: string | null,
 ): { readonly poses: readonly SavedPoseRecord[]; readonly changed: boolean } {
   if (!incoming) return { poses: current, changed: false };
 
@@ -176,12 +305,19 @@ export function mergeIncomingNamedPoses(
   );
   let changed = false;
 
-  // Handle Python-initiated deletions (`pose.delete:<slot>:<name>`)
-  if (lastCommand && lastCommand.startsWith("pose.delete:")) {
-    const incomingSlots = new Set(incoming.map((e) => e.slot));
-    for (const [slot] of [...customBySlot.entries()]) {
-      if (!incomingSlots.has(slot)) {
-        customBySlot.delete(slot);
+  // Handle ONLY explicit Python-SDK-initiated deletions (`pose.delete:<slot>:<name>`).
+  // Never wipe unrelated local Studio poses when polling or remounting!
+  if (
+    lastCommand &&
+    lastCommand.startsWith("pose.delete:") &&
+    lastSource !== "studio"
+  ) {
+    const slotToken = lastCommand.slice("pose.delete:".length).split(":")[0];
+    const deletedSlot = Number.parseInt(slotToken ?? "", 10);
+    if (Number.isInteger(deletedSlot) && deletedSlot >= 2 && customBySlot.has(deletedSlot)) {
+      const incomingHasSlot = incoming.some((e) => e.slot === deletedSlot);
+      if (!incomingHasSlot) {
+        customBySlot.delete(deletedSlot);
         changed = true;
       }
     }

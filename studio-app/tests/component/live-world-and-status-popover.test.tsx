@@ -264,13 +264,16 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     );
 
     expect(trigger).toHaveTextContent("ONLINE");
+    expect(trigger).toHaveTextContent("12 ms");
+    expect(trigger).toHaveTextContent("SDK");
     const liveDialog = screen.getByRole("dialog", { name: "Machine live connection status" });
     expect(liveDialog).toHaveTextContent("Live · 12 ms");
     expect(liveDialog).toHaveTextContent("Host v0.9.0");
     expect(liveDialog).toHaveTextContent("HIYELX Forge · 500 Hz");
     expect(liveDialog).toHaveTextContent("127.0.0.1:8765");
     expect(liveDialog).toHaveTextContent("world.set:held-box-1");
-    expect(liveDialog).toHaveTextContent("World (2 obj)");
+    expect(liveDialog).toHaveTextContent("2 obj");
+    expect(liveDialog).toHaveTextContent("Python SDK");
 
     fireEvent.click(within(liveDialog).getByRole("button", { name: "Copy api-key.json" }));
     expect(writeText).toHaveBeenCalledTimes(1);

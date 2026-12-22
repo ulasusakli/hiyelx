@@ -11,7 +11,6 @@ import {
   Save,
   Settings,
   Sliders,
-  Stethoscope,
   User,
 } from "lucide-react";
 import {
@@ -131,10 +130,13 @@ import {
 } from "../../../../features/configuration/simulationEngines.ts";
 import { DeploymentsView } from "../../../../features/deploy/DeploymentsView.tsx";
 import { DevEnvView } from "../../../../features/dev-env/DevEnvView.tsx";
-import { DiagnosticsView } from "../../../../features/diagnostics/DiagnosticsView.tsx";
 import { FragmentsView } from "../../../../features/fragments/FragmentsView.tsx";
 import { KinematicsLabView } from "../../../../features/kinematics/KinematicsLabView.tsx";
-import { MonitorView, type StreamConnectionStatus } from "../../../../features/monitor/MonitorView.tsx";
+import {
+  MonitorView,
+  type LiveMachineTelemetrySample,
+  type StreamConnectionStatus,
+} from "../../../../features/monitor/MonitorView.tsx";
 import {
   FirstRunOnboardingView,
   type FirstRunOnboardingPayload,
@@ -191,7 +193,6 @@ const OBSERVE_SUBTABS: readonly {
 }[] = [
   { id: "replay", label: "Replay", icon: History },
   { id: "monitor", label: "Monitor", icon: Activity },
-  { id: "diagnostics", label: "Diagnostics", icon: Stethoscope },
 ];
 
 function configModeForView(view: StudioViewId): MachineConfigMode {
@@ -426,21 +427,28 @@ function StudioWorkbench() {
   const gapDetectorRef = useRef(new SequenceGapDetector());
   const apiClientRef = useRef<StudioApiClient | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
-  const seqRef = useRef(0);
   const [telemetryFrames, setTelemetryFrames] = useState<readonly TelemetryFrame[]>([]);
   const [diagnosticLogs, setDiagnosticLogs] = useState<readonly StructuredLogRecord[]>([]);
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>("disconnected");
-  const [droppedFrames, setDroppedFrames] = useState(0);
-  const [missingSequences, setMissingSequences] = useState(0);
   const [connectedOrigin, setConnectedOrigin] = useState<string | null>(null);
   const [hostHealth, setHostHealth] = useState<HostConnectionHealth>(INITIAL_HOST_HEALTH);
+  const hostHealthRef = useRef<HostConnectionHealth>(hostHealth);
+  hostHealthRef.current = hostHealth;
   const [activeCapabilityToken, setActiveCapabilityToken] = useState<string | null>(null);
   const [liveExternalState, setLiveExternalState] = useState<LiveMachineState | null>(null);
+  const [liveMachineSamples, setLiveMachineSamples] = useState<readonly LiveMachineTelemetrySample[]>([]);
+  const liveSampleSeqRef = useRef(0);
+  const lastLiveSampleRef = useRef<{
+    readonly timestampMs: number;
+    readonly jointsDeg: Readonly<Record<string, number>>;
+  } | null>(null);
+  const lastAutoDiagCmdRevRef = useRef(-1);
   const [liveSessions, setLiveSessions] = useState<readonly string[]>([]);
-  const [selectedLiveSession, setSelectedLiveSession] = useState<string | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
+  const [localReplayTimelines, setLocalReplayTimelines] = useState<readonly ReplayTimeline[]>([]);
+  const [pendingObserveRunId, setPendingObserveRunId] = useState<string | null>(null);
   const [forgeKernelStatus, setForgeKernelStatus] = useState<ForgeKernelStatus | null>(null);
 
   // Auto-connect when launched directly by `hiyelx studio --web` at 127.0.0.1:<port>/app/#capability=...
@@ -557,7 +565,6 @@ function StudioWorkbench() {
           setActiveCapabilityToken(null);
           setLiveExternalState(null);
           setLiveSessions([]);
-          setSelectedLiveSession(null);
           setStreamStatus("disconnected");
           setHostHealth((prev) => ({
             ...prev,
@@ -586,10 +593,113 @@ function StudioWorkbench() {
       window.clearInterval(timer);
     };
   }, [connectedOrigin]);
+  // Feed live machine updates into Observe -> Monitor multi-joint ring buffer & Auto-Diagnostics
+  useEffect(() => {
+    if (!liveExternalState) return;
+    const nowMs = Date.now();
+    const jointsDeg: Record<string, number> = {};
+    for (const [jn, deg] of Object.entries(liveExternalState.joint_positions_deg ?? {})) {
+      if (Number.isFinite(deg)) jointsDeg[jn] = Number(deg.toFixed(2));
+    }
+    const prev = lastLiveSampleRef.current;
+    const dtSec = prev ? Math.max(0.04, (nowMs - prev.timestampMs) / 1000) : 0;
+    const jointVelDegPerSec: Record<string, number> = {};
+    for (const [jn, deg] of Object.entries(jointsDeg)) {
+      if (prev && dtSec > 0 && prev.jointsDeg[jn] !== undefined) {
+        jointVelDegPerSec[jn] = Number(((deg - prev.jointsDeg[jn]!) / dtSec).toFixed(1));
+      } else {
+        jointVelDegPerSec[jn] = 0;
+      }
+    }
+    lastLiveSampleRef.current = { timestampMs: nowMs, jointsDeg };
+    liveSampleSeqRef.current += 1;
+
+    const gripVals = Object.values(liveExternalState.gripper_apertures_m ?? {});
+    const gripperMm =
+      gripVals.length > 0 && Number.isFinite(gripVals[0])
+        ? Number((gripVals[0]! * 1000).toFixed(1))
+        : null;
+    const bp = liveExternalState.base_pose_2d;
+    const basePose2D =
+      bp && Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)
+        ? { x: bp.x, y: bp.y, thetaDeg: Number(((bp.theta * 180) / Math.PI).toFixed(1)) }
+        : null;
+
+    const sample: LiveMachineTelemetrySample = {
+      seq: liveSampleSeqRef.current,
+      timestampMs: nowMs,
+      revision: liveExternalState.revision,
+      commandRevision: liveExternalState.command_revision,
+      source: liveExternalState.last_source,
+      lastCommand: liveExternalState.last_command ?? null,
+      safeStopped: liveExternalState.safe_stopped,
+      jointsDeg,
+      jointVelDegPerSec,
+      gripperMm,
+      basePose2D,
+      latencyMs: hostHealthRef.current.latencyMs,
+    };
+    setLiveMachineSamples((curr) => [...curr.slice(-179), sample]);
+
+    // Auto-capture live commands & Safe-Stop / Collision / Fault events into Monitor's embedded logs
+    const cmdText = liveExternalState.last_command ?? "";
+    const lowerCmd = cmdText.toLowerCase();
+    const isFaultEvent =
+      liveExternalState.safe_stopped ||
+      lowerCmd.includes("collision") ||
+      lowerCmd.includes("fault") ||
+      lowerCmd.includes("error");
+    if (
+      liveExternalState.command_revision > 0 &&
+      liveExternalState.command_revision !== lastAutoDiagCmdRevRef.current &&
+      (isFaultEvent || (cmdText.length > 0 && !cmdText.startsWith("control.jog:")))
+    ) {
+      lastAutoDiagCmdRevRef.current = liveExternalState.command_revision;
+      if (isFaultEvent) {
+        const reasonText =
+          cmdText || (liveExternalState.safe_stopped ? "safe_stop_engaged" : "runtime_fault");
+        const diagnosis = classifyFault(reasonText);
+        const record: StructuredLogRecord = {
+          schema_version: "1",
+          sequence_number: Math.max(1, liveExternalState.command_revision),
+          timestamp_utc: liveExternalState.updated_at_utc || new Date(nowMs).toISOString(),
+          level: diagnosis.severity === "error" ? "ERROR" : "WARNING",
+          source: `${liveExternalState.machine_id}.${liveExternalState.last_source}`,
+          correlation_id: `live-rev-${liveExternalState.command_revision}`,
+          fault_code: diagnosis.faultCode,
+          message: liveExternalState.safe_stopped
+            ? `Safe-stop active during '${reasonText}' (rev ${liveExternalState.revision})`
+            : `Live machine fault: ${reasonText} (rev ${liveExternalState.revision})`,
+        };
+        setDiagnosticLogs((curr) => [record, ...curr].slice(0, 200));
+      } else {
+        const record: StructuredLogRecord = {
+          schema_version: "1",
+          sequence_number: Math.max(1, liveExternalState.command_revision),
+          timestamp_utc: liveExternalState.updated_at_utc || new Date(nowMs).toISOString(),
+          level: "INFO",
+          source: `${liveExternalState.machine_id}.${liveExternalState.last_source}`,
+          correlation_id: `live-rev-${liveExternalState.command_revision}`,
+          fault_code: null,
+          message: `Executed '${cmdText}' (rev ${liveExternalState.revision})`,
+        };
+        setDiagnosticLogs((curr) => [record, ...curr].slice(0, 200));
+      }
+    }
+  }, [liveExternalState]);
+
   const currentGraphYaml = useMemo(() => serializeRobotGraphYaml(graph), [graph]);
   const isDirty = workingRobotYaml !== savedRobotYaml || currentGraphYaml !== savedGraphYaml;
   const canSave = validation.ok && dagValidation.ok && isDirty;
   const activeSection = sectionForView(activeView);
+
+  // Automatically refresh persisted & live recorded runs whenever entering Observe while online
+  useEffect(() => {
+    if (activeSection === "observe" && connectedOrigin && apiClientRef.current) {
+      void handleRefreshHistoryRuns();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSection, connectedOrigin]);
   const inHub = activeView === "projects";
   const inFleetConsole =
     activeView === "projects" ||
@@ -2288,60 +2398,6 @@ function StudioWorkbench() {
     );
   }
 
-  function handleInjectDiagnosticSample(withFault: boolean) {
-    seqRef.current += 1;
-    const seq = seqRef.current;
-    const corrId = `${manifest.project.id}-seq-${seq}`;
-    const timestampUtc = new Date().toISOString();
-    const healthSummary = withFault ? "deadline exceeded during motor command" : null;
-    const frame: TelemetryFrame = {
-      schema_version: "1",
-      session: manifest.project.id,
-      sequence_number: seq,
-      timestamp_monotonic_ms: seq * 500,
-      timestamp_utc: timestampUtc,
-      sampling_rate_hz: 2.0,
-      buffer_limit: telemetryBufferRef.current.capacity,
-      dropped_frames: telemetryBufferRef.current.droppedCount,
-      correlation_id: corrId,
-      runtime_state: "running",
-      resources: [
-        {
-          identity: "drive_motor",
-          kind: "motor",
-          lifecycle_state: "running",
-          health_status: withFault ? "degraded" : "healthy",
-          health_summary: healthSummary,
-          state: {
-            angular_position_radians: Number((seq * 0.35).toFixed(3)),
-            angular_velocity_radians_per_second: withFault ? 0.0 : 0.7,
-            simulation_time_seconds: seq * 0.5,
-            revision: seq,
-          },
-        },
-      ],
-    };
-    telemetryBufferRef.current.push(frame);
-    gapDetectorRef.current.observe(seq);
-    setTelemetryFrames(telemetryBufferRef.current.toArray());
-    setDroppedFrames(telemetryBufferRef.current.droppedCount);
-    setMissingSequences(gapDetectorRef.current.missingCount);
-    setStreamStatus(withFault ? "stale" : "live");
-
-    const diagnosis = healthSummary ? classifyFault(healthSummary) : null;
-    const logEntry: StructuredLogRecord = {
-      schema_version: "1",
-      sequence_number: seq,
-      timestamp_utc: timestampUtc,
-      level: withFault ? "ERROR" : "INFO",
-      source: "drive_motor",
-      correlation_id: corrId,
-      fault_code: diagnosis?.faultCode ?? null,
-      message: healthSummary ?? `Telemetry sample #${seq} validated cleanly.`,
-    };
-    setDiagnosticLogs((prev) => [logEntry, ...prev].slice(0, 200));
-  }
-
   function startLiveSessionStream(client: StudioApiClient, sessionId: string) {
     streamAbortRef.current?.abort();
     const abortController = new AbortController();
@@ -2349,9 +2405,6 @@ function StudioWorkbench() {
     telemetryBufferRef.current.clear();
     gapDetectorRef.current.reset();
     setTelemetryFrames([]);
-    setDroppedFrames(0);
-    setMissingSequences(0);
-    setSelectedLiveSession(sessionId);
     setConnectionError(null);
 
     void client.subscribeSessionStream(
@@ -2362,8 +2415,6 @@ function StudioWorkbench() {
           telemetryBufferRef.current.push(frame);
           gapDetectorRef.current.observe(frame.sequence_number);
           setTelemetryFrames(telemetryBufferRef.current.toArray());
-          setDroppedFrames(telemetryBufferRef.current.droppedCount);
-          setMissingSequences(gapDetectorRef.current.missingCount);
         },
         onDiagnostic: (record) => {
           setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
@@ -2427,7 +2478,6 @@ function StudioWorkbench() {
       if (firstSession !== undefined) {
         startLiveSessionStream(client, firstSession);
       } else {
-        setSelectedLiveSession(null);
         setStreamStatus("disconnected");
       }
       try {
@@ -2519,12 +2569,6 @@ function StudioWorkbench() {
     }
   }
 
-  function handleSelectLiveSession(sessionId: string) {
-    const client = apiClientRef.current;
-    if (client === null || !sessionId) return;
-    startLiveSessionStream(client, sessionId);
-  }
-
   // Sync active Working Environment obstacles & keep-out zones live into StudioHost collision planner
   useEffect(() => {
     const client = apiClientRef.current;
@@ -2583,8 +2627,10 @@ function StudioWorkbench() {
     setConnectedOrigin(null);
     setActiveCapabilityToken(null);
     setLiveExternalState(null);
+    setLiveMachineSamples([]);
+    lastLiveSampleRef.current = null;
+    lastAutoDiagCmdRevRef.current = -1;
     setLiveSessions([]);
-    setSelectedLiveSession(null);
     setForgeKernelStatus(null);
     setLiveHistoryRuns([]);
     setLiveReplayTimeline(null);
@@ -2596,11 +2642,9 @@ function StudioWorkbench() {
   function handleClearTelemetry() {
     telemetryBufferRef.current.clear();
     gapDetectorRef.current.reset();
-    seqRef.current = 0;
     setTelemetryFrames([]);
-    setDroppedFrames(0);
-    setMissingSequences(0);
-    setStreamStatus("disconnected");
+    setLiveMachineSamples([]);
+    lastLiveSampleRef.current = null;
   }
 
   const commands: readonly PaletteCommand[] = [
@@ -2678,21 +2722,15 @@ function StudioWorkbench() {
     },
     {
       id: "view-replay",
-      label: "Switch to History Replay Player (Observe)",
+      label: "Switch to 3D Run Replay (Observe)",
       group: "Observe",
       onRun: () => setActiveView("replay"),
     },
     {
       id: "view-monitor",
-      label: "Switch to Live Telemetry Monitor",
+      label: "Switch to Live Telemetry, Logs & Faults (Observe)",
       group: "Observe",
       onRun: () => setActiveView("monitor"),
-    },
-    {
-      id: "view-diagnostics",
-      label: "Switch to Diagnostics & Fault Explorer",
-      group: "Observe",
-      onRun: () => setActiveView("diagnostics"),
     },
     {
       id: "view-applications",
@@ -2995,40 +3033,72 @@ function StudioWorkbench() {
         </div>
       </header>
 
-      {/* Secondary Sub-Tab Strip (ONLY for Observe — Configure uses its clean Right Icon Rail!) */}
+      {/* Secondary Sub-Tab Strip (ONLY for Observe — 2 clean tabs: Replay · Monitor) */}
       {!inFleetConsole && activeSection === "observe" && (
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-200/70 bg-white px-5">
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#e2e5e9] bg-white px-5">
           <nav aria-label="Workspace tools" className="flex items-center gap-1">
             {OBSERVE_SUBTABS.map((tab) => {
               const Icon = tab.icon;
-              const active = activeView === tab.id;
+              const active =
+                activeView === tab.id || (tab.id === "monitor" && activeView === "diagnostics");
+              const observeFaultCount = diagnosticLogs.filter(
+                (l) => l.fault_code !== null || l.level === "ERROR",
+              ).length;
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  aria-label={tab.label}
                   aria-current={active ? "page" : undefined}
                   onClick={() => setActiveView(tab.id)}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                     active
-                      ? "bg-blue-50 text-blue-700"
-                      : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                      ? "bg-[#111317] text-white shadow-2xs"
+                      : "text-slate-600 hover:bg-[#f4f5f6] hover:text-[#111317]"
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   {tab.label}
+                  {tab.id === "monitor" &&
+                    (streamStatus === "live" ||
+                      (connectedOrigin !== null && hostHealth.status === "online")) && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                  {tab.id === "monitor" && observeFaultCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={`rounded-full px-1.5 py-0.2 font-mono text-[9px] font-semibold tabular-nums ${
+                        active ? "bg-rose-500 text-white" : "bg-rose-100 text-rose-700"
+                      }`}
+                    >
+                      {observeFaultCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="flex items-center gap-2 font-mono text-[10.5px] text-slate-400">
-            <span>Profile: {activeProfile}</span>
+          <div className="flex items-center gap-2.5 font-mono text-[10px] text-slate-500">
+            <span className="hidden sm:inline">Profile: {activeProfile}</span>
             {validation.ok && (
               <>
-                <span>·</span>
-                <span>{resolveHiyelxSimEngine(validation.config.physics_engine).brandName}</span>
+                <span className="hidden text-slate-300 sm:inline">·</span>
+                <span className="hidden sm:inline">
+                  {resolveHiyelxSimEngine(validation.config.physics_engine).brandName}
+                </span>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => setActiveView("kinematics")}
+              className="rounded-md border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-sans text-[11px] font-medium text-slate-700 transition hover:border-[#111317] hover:text-[#111317]"
+            >
+              Operate →
+            </button>
           </div>
         </div>
       )}
@@ -3227,6 +3297,7 @@ function StudioWorkbench() {
             robotConfig={validation.ok ? validation.config : null}
             robotYaml={workingRobotYaml}
             customDesigns={customDesigns}
+            machineId={activeMachineRecord.id}
             machineName={activeMachineRecord.name}
             apiClient={apiClientRef.current}
             liveExternalState={liveExternalState}
@@ -3239,11 +3310,15 @@ function StudioWorkbench() {
             configRevision={savedConfigRevision}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
+            onRecordLocalRun={(timeline) => {
+              setLocalReplayTimelines((prev) => [timeline, ...prev].slice(0, 20));
+            }}
             onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
             onOpenBuilderDesigns={handleOpenBuilderDesigns}
             onOpenBuilderComponents={handleOpenBuilderComponents}
             onOpenConnect={handleOpenPythonConnect}
-            onOpenObserve={() => {
+            onOpenObserve={(runId) => {
+              setPendingObserveRunId(runId ?? null);
               void handleRefreshHistoryRuns();
               setActiveView("replay");
             }}
@@ -3318,10 +3393,19 @@ function StudioWorkbench() {
 
         {activeView === "replay" && (
           <ReplayTimelineView
+            machineId={activeMachineRecord.id}
+            machineSlug={activeMachineRecord.slug}
+            machineName={activeMachineRecord.name}
+            robotConfig={validation.ok ? validation.config : null}
+            customDesigns={customDesigns}
+            sharedScene={sharedScene}
             connectedOrigin={connectedOrigin}
             liveRuns={liveHistoryRuns}
             liveTimeline={liveReplayTimeline}
+            localTimelines={localReplayTimelines}
+            initialSelectedRunId={pendingObserveRunId}
             onSelectRun={(runId) => {
+              setPendingObserveRunId(runId);
               void handleSelectHistoryRun(runId);
             }}
             onRefreshRuns={() => {
@@ -3329,7 +3413,7 @@ function StudioWorkbench() {
             }}
             onCorrelateFault={(record) => {
               setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
-              setActiveView("diagnostics");
+              setActiveView("monitor");
             }}
             onReplayInForge={(handoff) => {
               setRealToSimHandoff(handoff);
@@ -3338,6 +3422,7 @@ function StudioWorkbench() {
               }
               setActiveView("simulation");
             }}
+            onOpenOperate={() => setActiveView("kinematics")}
           />
         )}
 
@@ -3377,28 +3462,22 @@ function StudioWorkbench() {
           />
         )}
 
-        {activeView === "monitor" && (
+        {(activeView === "monitor" || activeView === "diagnostics") && (
           <MonitorView
+            machineName={activeMachineRecord.name}
             status={streamStatus}
             frames={telemetryFrames}
-            bufferCapacity={telemetryBufferRef.current.capacity}
-            droppedFrames={droppedFrames}
-            missingSequenceCount={missingSequences}
             connectedOrigin={connectedOrigin}
-            liveSessions={liveSessions}
-            selectedLiveSession={selectedLiveSession}
-            connectionError={connectionError}
-            onConnectLaunchUrl={(url) => {
-              void handleConnectLaunchUrl(url);
-            }}
-            onSelectLiveSession={handleSelectLiveSession}
-            onDisconnect={handleDisconnectLiveHost}
-            onInjectDiagnosticSample={handleInjectDiagnosticSample}
-            onClearBuffer={handleClearTelemetry}
+            hostHealth={hostHealth}
+            liveExternalState={liveExternalState}
+            liveMachineSamples={liveMachineSamples}
+            logs={diagnosticLogs}
+            onClearTelemetry={handleClearTelemetry}
+            onClearLogs={() => setDiagnosticLogs([])}
+            onOpenConnect={handleOpenPythonConnect}
+            onOpenOperate={() => setActiveView("kinematics")}
           />
         )}
-
-        {activeView === "diagnostics" && <DiagnosticsView logs={diagnosticLogs} />}
       </main>
 
       <NewMachineModal

@@ -81,7 +81,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     // Replay History is removed from Fleet sidebar clutter and accessed via Command Palette or Observe -> Replay
     expect(screen.queryByRole("button", { name: /Replay History/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
-    fireEvent.click(screen.getByRole("button", { name: /Switch to History Replay Player/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch to 3D Run Replay/ }));
     expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
   });
 
@@ -219,45 +219,42 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("streams telemetry samples into Monitor and correlates fault cards in Diagnostics", () => {
+  it("records a real machine-scoped 3D run from Operate into Observe -> Replay and displays unified Monitor (Live Telemetry + Embedded Logs & Faults)", () => {
     enterDiscobolusMachine();
+
+    // 1. Plan a real Smart Routine in Operate -> automatically recorded for this machine
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
+    fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
+    fireEvent.click(
+      within(screen.getByLabelText("Archetype smart routines")).getByRole("button", {
+        name: /Smart Pick & Place/i,
+      }),
+    );
+    expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
+
+    // 2. Open Observe -> Replay shows ONLY this machine's recorded 3D run (no foreign arm-6dof-sim)
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));
+    expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "3D Run Replay Stage" })).toBeInTheDocument();
+    expect(screen.queryByText("arm-6dof-sim")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Chronological run events")).toHaveTextContent("motion_start");
+
+    // 3. Unified Monitor combines live telemetry + embedded Logs & Fault Inspector
     fireEvent.click(screen.getByRole("button", { name: "Monitor" }));
     expect(screen.getByLabelText("Live Telemetry Monitor")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Sample Frame (Test)" }));
-    fireEvent.click(screen.getByRole("button", { name: "Simulate Deadline Fault" }));
-    expect(screen.getByText("2 / 120")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(screen.getByLabelText("Diagnostics and Debugging")).toBeInTheDocument();
-    expect(screen.getByText("OPERATION_DEADLINE_EXCEEDED")).toBeInTheDocument();
-    expect(screen.getByText("Runtime operation deadline exceeded")).toBeInTheDocument();
+    expect(screen.getByLabelText("Monitor Logs and Fault Inspector")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Sample Frame/i })).not.toBeInTheDocument();
   });
 
-  it("rejects non-loopback launch URLs in Monitor live connection panel", () => {
-    enterDiscobolusMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
-    fireEvent.click(screen.getByRole("button", { name: "Monitor" }));
-
-    const input = screen.getByLabelText("Local Studio Host launch URL") as HTMLInputElement;
-    fireEvent.change(input, {
-      target: { value: "http://0.0.0.0:43123/live#capability=" + "A".repeat(43) },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Connect 127.0.0.1" }));
-
-    expect(input.value).toBe("");
-    expect(screen.getByRole("alert")).toHaveTextContent(/invalid_origin/);
-  });
-
-  it("streamlines Observe sub-tabs to Replay · Monitor · Diagnostics while keeping Application Studio and DevEnv accessible via Command Palette", () => {
+  it("streamlines Observe sub-tabs to 2 tabs (Replay · Monitor) while keeping Application Studio and DevEnv accessible via Command Palette", () => {
     enterDiscobolusMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     const observeNav = screen.getByLabelText("Workspace tools");
     expect(within(observeNav).getByRole("button", { name: "Replay" })).toBeInTheDocument();
     expect(within(observeNav).getByRole("button", { name: "Monitor" })).toBeInTheDocument();
-    expect(within(observeNav).getByRole("button", { name: "Diagnostics" })).toBeInTheDocument();
+    expect(within(observeNav).queryByRole("button", { name: "Diagnostics" })).not.toBeInTheDocument();
     expect(within(observeNav).queryByRole("button", { name: "Applications" })).not.toBeInTheDocument();
     expect(within(observeNav).queryByRole("button", { name: "DevEnv" })).not.toBeInTheDocument();
 
@@ -292,21 +289,26 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.queryByLabelText("Select kinematic model")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Active robot machine")).toHaveTextContent(/HIYELX Discobolus A6/i);
 
-    // Streamlined 3-tab right drawer: Live, Control, Praxis (HIYELX SI) — Scene lives solely in Configure
-    expect(screen.getByRole("tab", { name: "Live" })).toBeInTheDocument();
+    // Streamlined 3-tab right drawer: Control (default primary), Live, Praxis (HIYELX SI) — Scene lives solely in Configure
     expect(screen.getByRole("tab", { name: "Control" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Live" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Praxis" })).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Scene" })).not.toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: /Cortex/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Send to 3D Simulation/ })).not.toBeInTheDocument();
 
-    // Default Live tab shows honest Offline card, full joint+gripper telemetry, structured IDE Command Stream, and NO Saved Poses clutter
+    // Default Control tab exposes Manual Jog, Quick Locations, and Motion Sequence immediately
+    expect(screen.getByLabelText("Saved robot poses")).toBeInTheDocument();
+    expect(screen.getByLabelText("Motion waypoints")).toBeInTheDocument();
+
+    // Switch to Live tab -> clean minimal offline strip, full joint+gripper telemetry, Execution Trace, and NO Saved Poses clutter
+    fireEvent.click(screen.getByRole("tab", { name: "Live" }));
     expect(screen.getByLabelText("Live IDE command stream")).toBeInTheDocument();
     expect(screen.getByLabelText("Live robot telemetry")).toBeInTheDocument();
     expect(screen.queryByLabelText("Saved robot poses")).not.toBeInTheDocument();
     expect(screen.getByText("StudioHost Offline")).toBeInTheDocument();
 
-    // Switch to Control tab -> Joints jog -> Record Waypoint -> Cartesian nudge -> Plan 50 Hz Trajectory
+    // Switch back to Control tab -> Joints jog -> Record Waypoint -> Cartesian nudge -> Run Sequence
     fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Joints" }));
     const j1Slider = screen.getByLabelText("joint_1") as HTMLInputElement;
@@ -315,13 +317,14 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cartesian" }));
     fireEvent.click(screen.getByRole("button", { name: "Gizmo x plus" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Plan 50 Hz Trajectory" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run 50 Hz motion sequence" }));
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
 
-    // Compact Planner Settings & SDK / Episode Export popover on bottom bar
+    // Upgraded Motion & Safety Settings popover on bottom bar
     fireEvent.click(screen.getByRole("button", { name: "Planner settings and export" }));
     expect(screen.getByLabelText("Planner Settings and Export Popover")).toBeInTheDocument();
     expect(screen.getByLabelText("Motion velocity profile")).toBeInTheDocument();
+    expect(screen.getByLabelText("Safety clearance margin")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Copy Python SDK/ })).toBeEnabled();
     expect(screen.getByRole("button", { name: /Episode JSON/ })).toBeEnabled();
   });
@@ -375,25 +378,10 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("TORQUE_SATURATION");
 
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));
-    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
-    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
-  });
-
-  it("replays persisted history.sqlite3 runs, jumps to fault frames, and correlates to Diagnostics", () => {
-    enterDiscobolusMachine();
-
-    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
-    expect(screen.getByLabelText("History SQLite Replay Timeline Player")).toBeInTheDocument();
-    expect(screen.getByText("arm-6dof-sim")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Jump to Fault/ }));
-    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
-    expect(screen.getByText("shoulder_servo")).toBeInTheDocument();
-    expect(screen.getByText("failed")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Inspect in Diagnostics" }));
-    expect(screen.getByLabelText("Diagnostics and Debugging")).toBeInTheDocument();
-    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Monitor" }));
+    expect(screen.getByLabelText("Monitor Logs and Fault Inspector")).toHaveTextContent(
+      "TORQUE_SATURATION",
+    );
   });
 
   it("executes archetype-aware Smart Routines in Control, compiles HIYELX Praxis (SI) tasks into Python code, and bridges offline Operate back to Connect", () => {
@@ -420,9 +408,13 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
       "class HiyelxDiscobolusA6Program(HiyelxProgram)",
     );
 
-    // 3. Live tab Go to Connect CTA jumps directly to the Connect onboarding workspace
+    // 3. Live tab compact Connect link jumps directly to the Connect onboarding workspace
     fireEvent.click(screen.getByRole("tab", { name: "Live" }));
-    fireEvent.click(screen.getByRole("button", { name: /Go to Connect/i }));
+    fireEvent.click(
+      within(screen.getByLabelText("Operate live connection summary")).getByRole("button", {
+        name: /Connect/i,
+      }),
+    );
     expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();
   });
 
@@ -490,38 +482,37 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     fireEvent.click(lockRpy);
     expect(lockRpy.checked).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: /Record Waypoint/ }));
-    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Waypoints (2)");
+    expect(screen.getByLabelText("Motion waypoints")).toHaveTextContent("Motion Sequence (2)");
 
-    // Always-visible Safe Stop triggers alert on Live tab & Resume clears it
+    // Always-visible Safe Stop triggers alert across tabs & Resume clears it
     fireEvent.click(screen.getByRole("tab", { name: "Live" }));
     fireEvent.click(screen.getByRole("button", { name: "Safe Stop" }));
     expect(screen.getByRole("alert")).toHaveTextContent("SAFE-STOP ACTIVE");
-    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume from Safe Stop" }));
     expect(screen.queryByText("SAFE-STOP ACTIVE")).not.toBeInTheDocument();
   });
 
-  it("closes Real-to-Sim loop (Observe -> Replay in Forge -> Reproduce Incident) and runs Sim-to-Real DR Suite + Synthetic Dataset export", () => {
+  it("closes Operate -> 3D Replay -> Replay in Forge loop and runs Sim-to-Real DR Suite + Synthetic Dataset export", () => {
     enterDiscobolusMachine();
 
-    // 1. Observe: jump to persisted TORQUE_SATURATION fault frame and send to HIYELX Forge
-    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
-    fireEvent.click(screen.getByRole("button", { name: /Jump to Fault/ }));
-    expect(screen.getByText("TORQUE_SATURATION")).toBeInTheDocument();
+    // 1. Plan a real Smart Routine in Operate -> automatically recorded for this machine in Observe -> Replay
+    fireEvent.click(screen.getByRole("button", { name: "Operate" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Control" }));
+    fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
+    fireEvent.click(
+      within(screen.getByLabelText("Archetype smart routines")).getByRole("button", {
+        name: /Smart Pick & Place/i,
+      }),
+    );
 
+    // 2. Observe -> Replay: open this machine's recorded 3D run and send to HIYELX Forge
+    fireEvent.click(screen.getByRole("button", { name: "Observe" }));
+    expect(screen.getByRole("img", { name: "3D Run Replay Stage" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Replay in Forge/ }));
 
-    // 2. Simulate opens with Real-to-Sim incident reproduction banner
+    // 3. Simulate opens with Real-to-Sim handoff banner and runs 5-seed DR CI + Synthetic Data
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
-    const incidentCard = screen.getByLabelText("Real-to-Sim incident reproduction");
-    expect(incidentCard).toHaveTextContent("shoulder_servo");
-    expect(incidentCard).toHaveTextContent("torque_saturation");
-
-    // 3. Reproduce the field incident directly in Forge -> SAFE-STOP ACTIVE
-    fireEvent.click(screen.getByRole("button", { name: /Reproduce Incident in Forge/ }));
-    expect(screen.getByText("SAFE-STOP ACTIVE")).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("TORQUE_SATURATION");
-
-    // 4. Reset scene, run 5-seed Domain Randomization CI suite, and generate synthetic dataset
+    expect(screen.getByLabelText("Real-to-Sim incident reproduction")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Reset Scene/ }));
     fireEvent.click(screen.getByRole("button", { name: /Run DR Suite/ }));
     expect(screen.getByLabelText("Domain randomization CI summary")).toHaveTextContent(

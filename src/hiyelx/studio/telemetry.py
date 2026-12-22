@@ -148,6 +148,20 @@ class BoundedTelemetryRingBuffer[T]:
 def classify_fault(reason: str) -> FaultDiagnosis:
     """Map sanitized Runtime health/error strings to actionable best-effort diagnostics."""
     normalized = reason.strip().lower()
+    if "motion_collision" in normalized or "motion collision" in normalized:
+        return FaultDiagnosis(
+            fault_code="MOTION_COLLISION",
+            severity="error",
+            title="Planned motion collided with a safety obstacle or robot link",
+            likely_causes=(
+                "A synced Working Environment obstacle or keep-out zone intersected the path.",
+                "Robot link or attached payload violated minimum self-collision clearance.",
+            ),
+            recommended_checks=(
+                "Inspect obstacle placement in Configure -> Environment and verify clearance.",
+                "Add a higher approach/retract waypoint or enable BiRRT* detour before retrying.",
+            ),
+        )
     if "obstacle_collision" in normalized or "obstacle collision" in normalized:
         return FaultDiagnosis(
             fault_code="OBSTACLE_COLLISION",
@@ -157,8 +171,38 @@ def classify_fault(reason: str) -> FaultDiagnosis:
                 "End-effector or link entered minimum safety clearance around a scene obstacle.",
             ),
             recommended_checks=(
-                "Re-plan path in Kinematics Lab with obstacle clearance enabled.",
+                "Re-plan path in Operate with obstacle clearance enabled.",
                 "Adjust scene obstacle placement or reduce approach speed.",
+            ),
+        )
+    if "joint_limit" in normalized or "joint limit" in normalized:
+        return FaultDiagnosis(
+            fault_code="JOINT_LIMIT_EXCEEDED",
+            severity="error",
+            title="Commanded angle exceeded configured joint soft limits",
+            likely_causes=(
+                "Target pose or Python SDK JointPose command fell outside lower/upper rad bounds.",
+            ),
+            recommended_checks=(
+                "Inspect joint limit utilization bars in Operate -> Live Telemetry.",
+                "Clamp target angles or verify robot.yaml calibration offsets.",
+            ),
+        )
+    if (
+        "ik_unreachable" in normalized
+        or "out of reach" in normalized
+        or "unreachable" in normalized
+    ):
+        return FaultDiagnosis(
+            fault_code="IK_UNREACHABLE",
+            severity="warning",
+            title="Cartesian target pose is outside kinematic workspace reach",
+            likely_causes=(
+                "Commanded Pose3D exceeds maximum link reach or requires a singular wrist pose.",
+            ),
+            recommended_checks=(
+                "Enable the Reach dome overlay in Operate to verify workspace bounds.",
+                "Unlock RPY orientation or adjust the target Pose3D closer to the robot base.",
             ),
         )
     if "torque_saturation" in normalized or "torque saturation" in normalized:
@@ -256,6 +300,26 @@ def classify_fault(reason: str) -> FaultDiagnosis:
             recommended_checks=(
                 "Verify physical hardware is in a safe state using external hardware E-stop.",
                 "Inspect fault events before powering or commanding actuators again.",
+            ),
+        )
+    if (
+        "safe_stop_engaged" in normalized
+        or "safe_stop:" in normalized
+        or "safe stop" in normalized
+        or "e-stop" in normalized
+        or "estop" in normalized
+    ):
+        return FaultDiagnosis(
+            fault_code="SAFE_STOP_ENGAGED",
+            severity="error",
+            title="Software safe_stop() engaged; motion commands latched off",
+            likely_causes=(
+                "Operator triggered Safe Stop (Space / E-Stop) in Operate or via Python SDK.",
+                "A PolicyShield or runtime guard halted motion to prevent unsafe actuation.",
+            ),
+            recommended_checks=(
+                "Inspect the preceding frame in Observe -> Replay to confirm the stop trigger.",
+                "Clear workspace hazards before resuming in Operate.",
             ),
         )
     if "session_not_running" in normalized or "session stopped" in normalized:

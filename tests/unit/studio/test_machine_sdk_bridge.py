@@ -8,7 +8,9 @@ import math
 import socket
 import stat
 from pathlib import Path
+from typing import Any, cast
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -20,6 +22,12 @@ from hiyelx import (
 )
 from hiyelx.studio.host import CAPABILITY_HEADER, StudioHost, StudioHostConfigurationError
 from hiyelx.studio.launcher import STUDIO_ASSET_NAMES, launch_studio
+
+
+def _fetch_host_json(url: str, token: str) -> dict[str, Any]:
+    req = Request(url, headers={CAPABILITY_HEADER: token})
+    with urlopen(req, timeout=5.0) as resp:  # noqa: S310
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def _create_asset_root(tmp_path: Path) -> Path:
@@ -523,3 +531,44 @@ components:
             assert stopped.safe_stopped is True
             assert stopped.last_command is not None
             assert stopped.last_command.startswith("safe_stop:pick_and_place error:")
+
+            # Recorded live runs carry machine_id and 3D pose/gripper/world snapshots for Replay.
+            await machine.clear_safe_stop()
+            await machine.send_raw_command(
+                {
+                    "action": "record_run_event",
+                    "event": "start",
+                    "program_name": "discobolus-demo",
+                }
+            )
+            await machine.arm("arm-1").move_joints({"joint_1": 25.0}, units="deg", label="step-1")
+            await machine.gripper("tool_gripper").close()
+            await machine.send_raw_command(
+                {
+                    "action": "record_run_event",
+                    "event": "finish",
+                    "program_name": "discobolus-demo",
+                    "status": "completed",
+                }
+            )
+            token = _extract_token(host.launch_url)
+            runs_doc = await asyncio.to_thread(
+                _fetch_host_json, f"{host.origin}/api/v1/history/runs", token
+            )
+            runs_list = cast(list[dict[str, Any]], runs_doc["runs"])
+            demo_run = next(r for r in runs_list if r["session_id"] == "discobolus-demo")
+            assert demo_run["machine_id"] == "discobolus-a6-01"
+            replay_doc = await asyncio.to_thread(
+                _fetch_host_json,
+                f"{host.origin}/api/v1/history/runs/{demo_run['run_id']}/replay",
+                token,
+            )
+            frames = cast(list[dict[str, Any]], replay_doc["frames"])
+            assert len(frames) >= 3
+            assert any(
+                isinstance(f.get("joint_positions_rad"), dict)
+                and abs(float(cast(dict[str, float], f["joint_positions_rad"]).get("joint_1", 0.0)))
+                > 0.3
+                for f in frames
+            )
+            assert any(f.get("gripper_aperture_m") == 0.0 for f in frames)
