@@ -21,8 +21,9 @@ export interface SavedPoseRecord {
 }
 
 const RAD_TO_DEG = 180 / Math.PI;
-const STORAGE_PREFIX = "hiyelx.savedPoses.v2:";
-const WAYPOINTS_STORAGE_PREFIX = "hiyelx.waypoints.v1:";
+export const SAVED_POSES_STORAGE_PREFIX = "hiyelx.savedPoses.v2:";
+export const WAYPOINTS_STORAGE_PREFIX = "hiyelx.waypoints.v1:";
+const STORAGE_PREFIX = SAVED_POSES_STORAGE_PREFIX;
 
 export function isUnlimitedPosePlan(planTier: WorkspacePlanTier): boolean {
   return planTier === "pro" || planTier === "enterprise";

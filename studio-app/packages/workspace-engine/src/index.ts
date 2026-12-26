@@ -2728,60 +2728,129 @@ export function generateMachinePythonSdkCode(options: {
   const jobs = getPartJobs(activePart);
   const compIds = components.slice(0, 4).map((c) => `"${c.id}"`).join(", ");
   const armComp = components.find((c) => c.model === "sim.arm" || c.model.includes("arm"));
+  const servoComps = components.filter(
+    (c) =>
+      c.model === "sim.servo" ||
+      c.model.startsWith("motor.") ||
+      c.model.includes("servo"),
+  );
+  const hasArm = Boolean(armComp || servoComps.length >= 2);
   const gripperComp = components.find(
     (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
   );
-  const targetFrame = gripperComp?.frame?.parent ? gripperComp.id : (armComp?.id ?? null);
+  const baseComp = components.find(
+    (c) =>
+      c.model === "sim.mobile_base" ||
+      c.model === "sim.wheel_motor" ||
+      c.id.includes("base") ||
+      c.id.includes("wheel"),
+  );
+  const targetFrame = gripperComp?.frame?.parent
+    ? gripperComp.id
+    : (armComp?.id ?? "tool0");
+  const isPureAmr = Boolean(baseComp && !hasArm);
+  const isMobileManipulator = Boolean(baseComp && hasArm);
 
-  const motionLines =
-    armComp !== undefined
-      ? [
-          `        arm = machine.arm("${armComp.id}")`,
-          `        print("Joint positions (deg):", await arm.joint_positions())`,
-          `        frames = await machine.motion.frames()`,
-          `        print("Controllable frames:", frames)`,
-          ...(targetFrame
-            ? [
-                `        await machine.motion.move_to(0.42, 0.0, 0.35, frame="${targetFrame}")`,
-              ]
-            : []),
-          ...(gripperComp
-            ? [
-                `        gripper = machine.gripper("${gripperComp.id}")`,
-                `        await gripper.close()`,
-                `        await gripper.open()`,
-              ]
-            : []),
-        ]
-      : [
-          `        # Connect live to Studio 3D Scene: await Machine.connect("http://127.0.0.1:8765", api_key_file="api-key.json")`,
-          `        print("Controllable frames:", await machine.motion.frames())`,
-        ];
+  const classBase =
+    options.machine.name
+      .replace(/[^a-zA-Z0-9]+/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+      .join("") || "Machine";
+  const className = `${/^[0-9]/.test(classBase) ? `Robot${classBase}` : classBase}Program`;
+
+  const imports = [
+    "HiyelxProgram",
+    "MotionSpeed",
+    ...(isPureAmr || isMobileManipulator ? ["Pose2D"] : []),
+    ...(hasArm ? ["Pose3D"] : []),
+    "RobotCell",
+  ];
+
+  const classAttrs = [
+    `    name = "${options.machine.slug}-sdk"`,
+    "    default_speed = MotionSpeed.NOMINAL",
+    ...(armComp ? [`    arm_id = "${armComp.id}"`] : hasArm ? ['    arm_id = "arm-1"'] : []),
+    ...(gripperComp ? [`    gripper_id = "${gripperComp.id}"`] : []),
+    ...(baseComp ? [`    base_id = "${baseComp.id}"`] : []),
+    ...(hasArm ? [`    target_frame = "${targetFrame}"`] : []),
+  ];
+
+  const runLines: string[] = [
+    '        async with cell.step("inspect-machine"):',
+    "            state = await cell.state()",
+    '            print(f"Machine online: {state.machine_name} (rev={state.revision})")',
+    '            print("Resources:", [r.id for r in state.resources])',
+    ...(compIds
+      ? [`            # Active HAL components: [${compIds}]`]
+      : ["            # Add hardware components & frames in Configure -> Builder"]),
+  ];
+
+  if (isPureAmr) {
+    runLines.push(
+      "",
+      '        async with cell.step("patrol-check"):',
+      "            await cell.drive_to(Pose2D(x=0.75, y=0.25, heading_deg=0.0), speed=MotionSpeed.NOMINAL)",
+      "            await cell.dwell(0.25)",
+    );
+  } else if (hasArm) {
+    if (isMobileManipulator) {
+      runLines.push(
+        "",
+        '        async with cell.step("approach-station"):',
+        "            await cell.drive_to(Pose2D(x=0.45, y=0.0, heading_deg=0.0), speed=MotionSpeed.NOMINAL)",
+      );
+    }
+    runLines.push(
+      "",
+      '        async with cell.step("check-motion"):',
+      '            await cell.go_to_pose("Zero", speed=MotionSpeed.PRECISION)',
+      "            await cell.move_to(Pose3D(x=0.32, y=0.0, z=0.34), speed=MotionSpeed.NOMINAL)",
+      ...(gripperComp
+        ? [
+            "            await cell.close_gripper()",
+            "            await cell.open_gripper()",
+          ]
+        : []),
+    );
+  } else {
+    runLines.push(
+      "",
+      '        async with cell.step("saved-poses"):',
+      "            for pose in await cell.poses.list():",
+      '                print(f"  {pose.name} -> {pose.joints_deg}")',
+    );
+  }
+
+  const teardownLines = isPureAmr
+    ? ["        await cell.base.stop()"]
+    : ['        await cell.go_to_pose("Zero", speed=MotionSpeed.NOMINAL)'];
 
   return [
-    `"""HIYELX Local-First Python SDK Script — ${options.machine.name} (${options.projectName})`,
+    `"""HIYELX Standard Python SDK Program — ${options.machine.name} (${options.projectName})`,
     `Workspace: ${options.workspaceSlug} | Part: ${activePart.id} (${activePart.role})`,
-    `Powered locally by RuntimeManager + HiyelxMotionService (zero cloud required)."""`,
-    "",
-    "import asyncio",
-    "from pathlib import Path",
-    "",
-    "from hiyelx import Machine",
+    `Powered locally by RuntimeManager + HiyelxMotionService (reads api-key.json automatically)."""`,
     "",
     `# Run in VS Code, Cursor, or terminal (${components.length} components · ${services.length} services · ${triggers.length} triggers · ${jobs.length} jobs)`,
-    `CONFIG_PATH = Path("robot/robot.yaml")`,
+    "# Live Studio 3D Scene: uv run python sdk/machine_sdk.py",
+    "# Offline robot.yaml:   uv run python sdk/machine_sdk.py --offline robot/robot.yaml",
+    `from hiyelx import ${imports.join(", ")}`,
     "",
-    "async def main() -> None:",
-    "    # Swap CONFIG_PATH for 'http://127.0.0.1:<port>' + api_key_file='api-key.json' to drive Studio 3D Scene live.",
-    "    async with await Machine.connect(CONFIG_PATH) as machine:",
-    `        print(f"Machine online: ${options.machine.slug} | resources={await machine.resources()}")`,
-    compIds
-      ? `        # Active HAL components: [${compIds}]`
-      : "        # Add hardware components & frames in Configure -> Builder",
-    ...motionLines,
+    "",
+    `class ${className}(HiyelxProgram):`,
+    ...classAttrs,
+    "",
+    "    async def run(self, cell: RobotCell) -> None:",
+    ...runLines,
+    "",
+    "    async def teardown(self, cell: RobotCell) -> None:",
+    ...teardownLines,
+    "",
     "",
     'if __name__ == "__main__":',
-    "    asyncio.run(main())",
+    `    ${className}.execute()`,
   ].join("\n");
 }
 

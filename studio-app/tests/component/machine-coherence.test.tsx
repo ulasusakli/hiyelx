@@ -44,7 +44,7 @@ describe("v1.21 End-to-End Blank Machine Honesty & Design-First Mount Governance
 
     // 3. Switch to Physics Twin Stage via Command Palette -> MUST NOT show phantom robot either!
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
-    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Observe · Forge Physics Verification Twin/ }));
     const simEmpty = screen.getByLabelText("Unconfigured machine simulation empty state");
     expect(simEmpty).toBeInTheDocument();
     expect(simEmpty).toHaveTextContent("Bespoke Optical Rig #09");

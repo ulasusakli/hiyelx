@@ -6,7 +6,6 @@ import {
   Box,
   Download,
   History,
-  Moon,
   Pause,
   Play,
   RefreshCw,
@@ -15,7 +14,6 @@ import {
   ShieldAlert,
   SkipBack,
   SkipForward,
-  Sun,
   Terminal,
 } from "lucide-react";
 import type {
@@ -51,6 +49,8 @@ import {
   WebGLRobotStage,
   type StageCameraPreset,
 } from "../simulation/WebGLRobotStage.tsx";
+import { StageViewportToolbar } from "../simulation/StageViewportToolbar.tsx";
+import { useStudioUiStore } from "../shell/uiStore.ts";
 
 function mapFaultCodeToSimKind(faultCode: string | null): RealToSimFaultKind | null {
   if (!faultCode) return null;
@@ -123,6 +123,7 @@ function resolveFrameJoints(
 
 export function ReplayTimelineView({
   machineId,
+  machineProjectId,
   machineSlug,
   machineName,
   robotConfig = null,
@@ -140,6 +141,7 @@ export function ReplayTimelineView({
   onOpenOperate,
 }: {
   readonly machineId?: string;
+  readonly machineProjectId?: string;
   readonly machineSlug?: string;
   readonly machineName?: string;
   readonly robotConfig?: RobotConfig | null;
@@ -158,8 +160,15 @@ export function ReplayTimelineView({
 }) {
   const displayMachineName = machineName || robotConfig?.robot.name || "This Machine";
   const machineTokens = useMemo(
-    () => [machineId, machineSlug, robotConfig?.robot.id, robotConfig?.robot.name, machineName],
-    [machineId, machineSlug, robotConfig?.robot.id, robotConfig?.robot.name, machineName],
+    () => [
+      machineId,
+      machineProjectId,
+      machineSlug,
+      robotConfig?.robot.id,
+      robotConfig?.robot.name,
+      machineName,
+    ],
+    [machineId, machineProjectId, machineSlug, robotConfig?.robot.id, robotConfig?.robot.name, machineName],
   );
 
   // Strict machine scoping: show ONLY runs belonging to the active machine (zero foreign/sample runs)
@@ -192,7 +201,8 @@ export function ReplayTimelineView({
   const [frameIndex, setFrameIndex] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
   const [speedMult, setSpeedMult] = useState<(typeof SPEED_OPTIONS)[number]>(1.0);
-  const [stageTheme, setStageTheme] = useState<"light" | "dark">("light");
+  const stageTheme = useStudioUiStore((state) => state.stageTheme);
+  const toggleStageTheme = useStudioUiStore((state) => state.toggleStageTheme);
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>("iso");
   const [rightTab, setRightTab] = useState<ReplayRightTab>("logs");
   const [logErrorsOnly, setLogErrorsOnly] = useState(false);
@@ -681,54 +691,28 @@ export function ReplayTimelineView({
             )}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[#d6dae0] bg-white/95 p-1 shadow-xs backdrop-blur-md">
-            {(
-              [
-                { id: "iso" as const, label: "Iso" },
-                { id: "front" as const, label: "Front" },
-                { id: "side" as const, label: "Side" },
-                { id: "top" as const, label: "Top" },
-              ] as const
-            ).map((cam) => (
-              <button
-                key={cam.id}
-                type="button"
-                aria-pressed={cameraPreset === cam.id}
-                onClick={() => setCameraPreset(cam.id)}
-                className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
-                  cameraPreset === cam.id
-                    ? "bg-[#111317] text-white"
-                    : "text-slate-600 hover:bg-[#f4f5f6]"
-                }`}
-              >
-                {cam.label}
-              </button>
-            ))}
-            <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
-            <button
-              type="button"
-              aria-label="Toggle 3D replay theme"
-              onClick={() => setStageTheme((t) => (t === "light" ? "dark" : "light"))}
-              className="grid h-6 w-6 place-items-center rounded-lg text-slate-500 hover:bg-[#f4f5f6] hover:text-[#111317]"
-            >
-              {stageTheme === "light" ? (
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-            {activeTimeline && (
-              <button
-                type="button"
-                aria-label="Export run replay as JSON"
-                title="Export 3D run + logs as JSON"
-                onClick={handleExportRunJson}
-                className="grid h-6 w-6 place-items-center rounded-lg text-slate-500 hover:bg-[#f4f5f6] hover:text-[#111317]"
-              >
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <StageViewportToolbar
+            compact
+            cameraPreset={cameraPreset}
+            onSelectCameraPreset={setCameraPreset}
+            stageTheme={stageTheme}
+            onToggleStageTheme={toggleStageTheme}
+            themeAriaLabel="Toggle 3D replay theme"
+            ariaLabel="Replay 3D viewport camera and theme controls"
+            trailing={
+              activeTimeline ? (
+                <button
+                  type="button"
+                  aria-label="Export run replay as JSON"
+                  title="Export 3D run + logs as JSON"
+                  onClick={handleExportRunJson}
+                  className="grid h-6 w-6 place-items-center rounded-lg text-slate-500 hover:bg-[#f4f5f6] hover:text-[#111317]"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : undefined
+            }
+          />
         </div>
 
         {/* 3D WebGL Stage */}

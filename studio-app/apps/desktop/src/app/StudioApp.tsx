@@ -24,6 +24,7 @@ import {
 } from "@hiyelx/api-client";
 import {
   buildKinematicChainFromRobotConfig,
+  resolveChainArchetype,
   resolveMachineFrameTree,
 } from "@hiyelx/kinematics-engine";
 import {
@@ -159,12 +160,22 @@ import {
   type HostConnectionHealth,
 } from "../../../../features/shell/hostHealth.ts";
 import { MachineStatusPopover } from "../../../../features/shell/MachineStatusPopover.tsx";
+import {
+  executeOrderedStudioHostSync,
+  loadEnvironmentsByMachine,
+  loadLocalReplayTimelinesByMachine,
+  purgeMachineLocalStorage,
+  recordLocalReplayTimelineForMachine,
+  removeMachineKeysFromMap,
+  resolveMachineEnvironment,
+  saveEnvironmentsByMachine,
+  saveLocalReplayTimelinesByMachine,
+  type StudioHostSyncTracker,
+} from "../../../../features/shell/machineStateStore.ts";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import {
-  createDefaultSharedScene,
   findEnvironmentTemplate,
-  toWorkspaceObstacles,
   type RealToSimHandoff,
   type SharedMotionHandoff,
   type SharedSimulationScene,
@@ -202,11 +213,11 @@ function configModeForView(view: StudioViewId): MachineConfigMode {
 
 function sectionForView(view: StudioViewId): PrimaryWorkspaceSection {
   if (view === "connect") return "connect";
-  if (view === "kinematics" || view === "simulation") return "operate";
+  if (view === "kinematics") return "operate";
   if (
     view === "replay" ||
     view === "monitor" ||
-    view === "diagnostics" ||
+    view === "simulation" ||
     view === "applications" ||
     view === "dev-env"
   ) {
@@ -219,56 +230,6 @@ function nodeKindForCategory(category: BuiltInModelSpec["category"]): StudioNode
   if (category === "actuator") return "actuator";
   if (category === "service") return "runtime_component";
   return "sensor";
-}
-
-const ENVIRONMENTS_STORAGE_KEY = "hiyelx.studio.environments.v2";
-
-function createDefaultEnvironmentsByProject(): Readonly<Record<string, SharedSimulationScene>> {
-  return {
-    "hiyelx-discobolus-a6":
-      findEnvironmentTemplate("env-tpl-industrial-sort")?.buildScene(0.78) ??
-      createDefaultSharedScene(0.78),
-    "hiyelx-kouros-s5":
-      findEnvironmentTemplate("env-tpl-industrial-sort")?.buildScene(0.46) ??
-      createDefaultSharedScene(0.46),
-    "hiyelx-laocoon-b8":
-      findEnvironmentTemplate("env-tpl-bimanual-workbench")?.buildScene(0.56) ??
-      createDefaultSharedScene(0.56),
-    "hiyelx-nike-r2":
-      findEnvironmentTemplate("env-tpl-amr-arena")?.buildScene(1.2) ??
-      createDefaultSharedScene(1.2),
-    "hiyelx-apollo-g2":
-      findEnvironmentTemplate("env-tpl-optical-range")?.buildScene(0.42) ??
-      createDefaultSharedScene(0.42),
-  };
-}
-
-function loadEnvironmentsByProject(): Readonly<Record<string, SharedSimulationScene>> {
-  const defaults = createDefaultEnvironmentsByProject();
-  try {
-    if (typeof window === "undefined") return defaults;
-    const raw = window.localStorage.getItem(ENVIRONMENTS_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return defaults;
-    return {
-      ...defaults,
-      ...(parsed as Record<string, SharedSimulationScene>),
-    };
-  } catch {
-    return defaults;
-  }
-}
-
-function saveEnvironmentsByProject(
-  scenes: Readonly<Record<string, SharedSimulationScene>>,
-): void {
-  try {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(ENVIRONMENTS_STORAGE_KEY, JSON.stringify(scenes));
-  } catch {
-    // Ignore storage quota / private mode failures cleanly.
-  }
 }
 
 function StudioWorkbench() {
@@ -301,30 +262,60 @@ function StudioWorkbench() {
     return createStarterWorkflow(parsed.ok ? parsed.config : null);
   });
 
-  // Per-Machine Working Environment v2 (Semantic Zones, Multi-Shape Obstacles, Workpieces, Conveyors)
-  // Persisted locally per machine id so each machine owns its independent environment.
-  const [environmentsByProject, setEnvironmentsByProject] = useState<
+  // Persistent Workspace, Profile, Flat Locations (= Teams), Multi-Part & Fragments state
+  const runtimeEnv = useMemo(() => resolveStudioRuntimeEnv(), []);
+  const [workspaceState, setWorkspaceState] = useState<WorkspacePlatformState>(() =>
+    loadWorkspacePlatformState(runtimeEnv),
+  );
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
+  const [newMachineModalOpen, setNewMachineModalOpen] = useState(false);
+  const [newMachineDefaultLocationId, setNewMachineDefaultLocationId] = useState<string>("");
+  const [settingsTab, setSettingsTab] = useState<WorkspaceSettingsTab>("general");
+
+  // Single canonical workspace physics engine & machine identity shared across ALL modules
+  const activeWorkspace = useMemo(
+    () =>
+      workspaceState.workspaces.find((ws) => ws.id === workspaceState.activeWorkspaceId) ??
+      workspaceState.workspaces[0]!,
+    [workspaceState.activeWorkspaceId, workspaceState.workspaces],
+  );
+  const workspacePhysicsEngine: PhysicsEngine =
+    activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
+  const activeMachineRecord = useMemo(
+    () => ensureMachineRecordForProject(activeProjectId, workspaceState),
+    [activeProjectId, workspaceState],
+  );
+  const activeMachineId = activeMachineRecord.id;
+  const activeMachineIdRef = useRef<string>(activeMachineId);
+  activeMachineIdRef.current = activeMachineId;
+
+  const activeLocation = useMemo(
+    () => workspaceState.locations.find((loc) => loc.id === activeMachineRecord.locationId) ?? null,
+    [activeMachineRecord.locationId, workspaceState.locations],
+  );
+  const activeLocationBreadcrumb = useMemo(() => {
+    const chain = getLocationPath(activeMachineRecord.locationId, workspaceState.locations);
+    return chain.length > 0 ? chain.map((l) => l.name).join(" › ") : "Core Robotics Team";
+  }, [activeMachineRecord.locationId, workspaceState.locations]);
+
+  // Per-Machine Working Environment v2 (keyed by canonical activeMachineId, with legacy projectId fallback)
+  const [environmentsByMachine, setEnvironmentsByMachine] = useState<
     Readonly<Record<string, SharedSimulationScene>>
-  >(() => loadEnvironmentsByProject());
-  const sharedScene: SharedSimulationScene = useMemo(() => {
-    const existing = environmentsByProject[activeProjectId];
-    if (existing) return existing;
-    if (
-      manifest.project.template === "blank" ||
-      manifest.project.template === "blank-robot" ||
-      manifest.project.template === "custom"
-    ) {
-      return (
-        findEnvironmentTemplate("env-tpl-clean-bench")?.buildScene() ??
-        createDefaultSharedScene()
-      );
-    }
-    return createDefaultSharedScene();
-  }, [activeProjectId, environmentsByProject, manifest.project.template]);
+  >(() => loadEnvironmentsByMachine());
+  const sharedScene: SharedSimulationScene = useMemo(
+    () =>
+      resolveMachineEnvironment(environmentsByMachine, {
+        machineId: activeMachineId,
+        projectId: activeProjectId,
+        template: manifest.project.template,
+      }),
+    [activeMachineId, activeProjectId, environmentsByMachine, manifest.project.template],
+  );
   function setSharedScene(next: SharedSimulationScene) {
-    setEnvironmentsByProject((prev) => ({
+    setEnvironmentsByMachine((prev) => ({
       ...prev,
-      [activeProjectId]: next,
+      [activeMachineId]: next,
     }));
   }
 
@@ -337,14 +328,15 @@ function StudioWorkbench() {
   }
 
   // Per-Machine Motion Handoffs so switching machines preserves each machine's planned program
-  const [motionHandoffsByProject, setMotionHandoffsByProject] = useState<
+  const [motionHandoffsByMachine, setMotionHandoffsByMachine] = useState<
     Readonly<Record<string, SharedMotionHandoff | null>>
   >({});
-  const motionHandoff = motionHandoffsByProject[activeProjectId] ?? null;
+  const motionHandoff =
+    motionHandoffsByMachine[activeMachineId] ?? motionHandoffsByMachine[activeProjectId] ?? null;
   function setMotionHandoffForActive(handoff: SharedMotionHandoff | null) {
-    setMotionHandoffsByProject((prev) => ({
+    setMotionHandoffsByMachine((prev) => ({
       ...prev,
-      [activeProjectId]: handoff,
+      [activeMachineId]: handoff,
     }));
   }
   const [realToSimHandoff, setRealToSimHandoff] = useState<RealToSimHandoff | null>(null);
@@ -394,18 +386,7 @@ function StudioWorkbench() {
   const [undoStack, setUndoStack] = useState<readonly BuilderHistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<readonly BuilderHistorySnapshot[]>([]);
 
-  // Persistent Workspace, Profile, Flat Locations (= Teams), Multi-Part & Fragments state
-  const runtimeEnv = useMemo(() => resolveStudioRuntimeEnv(), []);
-  const [workspaceState, setWorkspaceState] = useState<WorkspacePlatformState>(() =>
-    loadWorkspacePlatformState(runtimeEnv),
-  );
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
-  const [newMachineModalOpen, setNewMachineModalOpen] = useState(false);
-  const [newMachineDefaultLocationId, setNewMachineDefaultLocationId] = useState<string>("");
-  const [settingsTab, setSettingsTab] = useState<WorkspaceSettingsTab>("general");
-
-  // Persist project library & workspace state whenever they change.
+  // Persist project library, workspace state, environments, custom designs & local replays
   useEffect(() => {
     saveProjectLibrary(projects);
   }, [projects]);
@@ -415,20 +396,22 @@ function StudioWorkbench() {
   }, [workspaceState]);
 
   useEffect(() => {
-    saveEnvironmentsByProject(environmentsByProject);
-  }, [environmentsByProject]);
+    saveEnvironmentsByMachine(environmentsByMachine);
+  }, [environmentsByMachine]);
 
   useEffect(() => {
     saveCustomRobotDesigns(customDesigns);
   }, [customDesigns]);
 
-  // Bounded telemetry ring buffer + live 127.0.0.1 SSE connection state.
+  // Bounded telemetry ring buffer + live 127.0.0.1 SSE connection state (strictly isolated per machine!)
   const telemetryBufferRef = useRef(new TelemetryRingBuffer<TelemetryFrame>(120));
   const gapDetectorRef = useRef(new SequenceGapDetector());
   const apiClientRef = useRef<StudioApiClient | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const [telemetryFrames, setTelemetryFrames] = useState<readonly TelemetryFrame[]>([]);
-  const [diagnosticLogs, setDiagnosticLogs] = useState<readonly StructuredLogRecord[]>([]);
+  const [diagnosticLogsByMachine, setDiagnosticLogsByMachine] = useState<
+    Readonly<Record<string, readonly StructuredLogRecord[]>>
+  >({});
   const [streamStatus, setStreamStatus] = useState<StreamConnectionStatus>("disconnected");
   const [connectedOrigin, setConnectedOrigin] = useState<string | null>(null);
   const [hostHealth, setHostHealth] = useState<HostConnectionHealth>(INITIAL_HOST_HEALTH);
@@ -436,20 +419,59 @@ function StudioWorkbench() {
   hostHealthRef.current = hostHealth;
   const [activeCapabilityToken, setActiveCapabilityToken] = useState<string | null>(null);
   const [liveExternalState, setLiveExternalState] = useState<LiveMachineState | null>(null);
-  const [liveMachineSamples, setLiveMachineSamples] = useState<readonly LiveMachineTelemetrySample[]>([]);
+  const [liveMachineSamplesByMachine, setLiveMachineSamplesByMachine] = useState<
+    Readonly<Record<string, readonly LiveMachineTelemetrySample[]>>
+  >({});
   const liveSampleSeqRef = useRef(0);
   const lastLiveSampleRef = useRef<{
     readonly timestampMs: number;
     readonly jointsDeg: Readonly<Record<string, number>>;
   } | null>(null);
   const lastAutoDiagCmdRevRef = useRef(-1);
+  const hostSyncTrackerRef = useRef<StudioHostSyncTracker>({
+    configKey: null,
+    envKey: null,
+    posesKey: null,
+  });
+  const lastSyncedMachineIdRef = useRef<string | null>(null);
   const [liveSessions, setLiveSessions] = useState<readonly string[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
-  const [localReplayTimelines, setLocalReplayTimelines] = useState<readonly ReplayTimeline[]>([]);
+  const [localReplayTimelinesByMachine, setLocalReplayTimelinesByMachine] = useState<
+    Readonly<Record<string, readonly ReplayTimeline[]>>
+  >(() => loadLocalReplayTimelinesByMachine());
   const [pendingObserveRunId, setPendingObserveRunId] = useState<string | null>(null);
   const [forgeKernelStatus, setForgeKernelStatus] = useState<ForgeKernelStatus | null>(null);
+
+  const activeDiagnosticLogs = diagnosticLogsByMachine[activeMachineId] ?? [];
+  const activeLiveMachineSamples = liveMachineSamplesByMachine[activeMachineId] ?? [];
+  const activeLocalReplayTimelines = localReplayTimelinesByMachine[activeMachineId] ?? [];
+
+  function appendDiagnosticLog(record: StructuredLogRecord, machineId = activeMachineIdRef.current) {
+    setDiagnosticLogsByMachine((prev) => ({
+      ...prev,
+      [machineId]: [record, ...(prev[machineId] ?? [])].slice(0, 200),
+    }));
+  }
+
+  function clearActiveDiagnosticLogs() {
+    setDiagnosticLogsByMachine((prev) => ({
+      ...prev,
+      [activeMachineId]: [],
+    }));
+  }
+
+  useEffect(() => {
+    saveLocalReplayTimelinesByMachine(localReplayTimelinesByMachine);
+  }, [localReplayTimelinesByMachine]);
+
+  // Reset per-sample velocity derivatives & auto-diag revision cursor when switching machines
+  useEffect(() => {
+    lastLiveSampleRef.current = null;
+    lastAutoDiagCmdRevRef.current = -1;
+    setPendingObserveRunId(null);
+  }, [activeMachineId]);
 
   // Auto-connect when launched directly by `hiyelx studio --web` at 127.0.0.1:<port>/app/#capability=...
   useEffect(() => {
@@ -484,38 +506,86 @@ function StudioWorkbench() {
   const setCommandPaletteOpen = useStudioUiStore((s) => s.setCommandPaletteOpen);
 
   const validation = useMemo(() => validateRobotConfigYaml(workingRobotYaml), [workingRobotYaml]);
+  const savedValidation = useMemo(() => validateRobotConfigYaml(savedRobotYaml), [savedRobotYaml]);
   const dagValidation = useMemo(() => validateDependencyDag(graph), [graph]);
+  // Preserve 3D preview continuity across Operate / Connect / Observe even while the user
+  // is mid-edit with a temporary YAML error by falling back to the last valid saved config.
+  const effectiveRobotConfig: RobotConfig | null = validation.ok
+    ? validation.config
+    : savedValidation.ok
+      ? savedValidation.config
+      : null;
+  const previewFallbackToSaved = !validation.ok && savedValidation.ok;
 
-  // Sync active machine resources & joint names to local StudioHost so external Python SDK scripts
-  // (`from hiyelx import Machine`) immediately discover live components and drive the 3D Scene.
+  // Single authoritative, ordered, debounced StudioHost sync pipeline:
+  //   1. sync_config (canonical activeMachineId) -> 2. sync_environment -> 3. sync_named_poses
+  // Runs immediately (0ms) on fresh connect or machine switch; debounced (120ms) on rapid YAML edits.
   useEffect(() => {
     const client = apiClientRef.current;
-    if (!client || !connectedOrigin || !validation.ok) return;
+    if (!client || !connectedOrigin || !validation.ok || !dagValidation.ok) {
+      if (!connectedOrigin) {
+        hostSyncTrackerRef.current = { configKey: null, envKey: null, posesKey: null };
+        lastSyncedMachineIdRef.current = null;
+      }
+      return;
+    }
     const config = validation.config;
     const resolvedDesign = resolveRobotDesignForConfig(config, customDesigns);
     const activeChain = buildKinematicChainFromRobotConfig(config, resolvedDesign);
-    const jointNames = activeChain
-      ? activeChain.joints.map((j) => j.name)
-      : undefined;
-    const resources = config.components.map((c) => ({
-      id: c.id,
-      model: c.model,
-      category: c.category ?? "actuator",
-      parent: c.frame?.parent ?? "world",
-    }));
-    void client
-      .sendMachineCommand({
-        action: "sync_config",
-        machine_id: activeProjectId,
-        machine_name: config.robot.name || manifest.project.name,
-        robot_yaml: workingRobotYaml,
-        resources,
-        ...(jointNames && jointNames.length > 0 ? { joint_names: jointNames } : {}),
-      })
-      .catch(() => {
-        // Older hosts without the v1.23 machine bridge stay functional.
-      });
-  }, [activeProjectId, connectedOrigin, customDesigns, manifest.project.name, validation, workingRobotYaml]);
+    const archetype = activeChain ? resolveChainArchetype(activeChain) : "arm";
+    const legacyPoseKeys = [config.robot.id, activeMachineRecord.name, activeProjectId].filter(
+      (k): k is string => Boolean(k && k.trim()),
+    );
+
+    const switchedMachineOrFresh =
+      lastSyncedMachineIdRef.current !== activeMachineId ||
+      hostSyncTrackerRef.current.configKey === null;
+    const delayMs = switchedMachineOrFresh ? 0 : 120;
+    let cancelled = false;
+
+    const runSync = () => {
+      if (cancelled) return;
+      lastSyncedMachineIdRef.current = activeMachineId;
+      void executeOrderedStudioHostSync(
+        {
+          client,
+          machineId: activeMachineId,
+          machineName: activeMachineRecord.name || config.robot.name || manifest.project.name,
+          robotYaml: workingRobotYaml,
+          robotConfig: config,
+          chain: activeChain,
+          archetype,
+          sharedScene,
+          legacyPoseKeys,
+        },
+        hostSyncTrackerRef.current,
+        () => cancelled,
+      );
+    };
+
+    if (delayMs === 0) {
+      runSync();
+      return () => {
+        cancelled = true;
+      };
+    }
+    const timer = window.setTimeout(runSync, delayMs);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeMachineId,
+    activeMachineRecord.name,
+    activeProjectId,
+    connectedOrigin,
+    customDesigns,
+    dagValidation.ok,
+    manifest.project.name,
+    sharedScene,
+    validation,
+    workingRobotYaml,
+  ]);
 
   // High-frequency single-flight loopback sync (25 Hz / 40 ms) so streamed Python SDK trajectories
   // glide smoothly in Operate, while throttling health pill updates to 500 ms to avoid idle churn.
@@ -561,6 +631,8 @@ function StudioWorkbench() {
           streamAbortRef.current?.abort();
           streamAbortRef.current = null;
           apiClientRef.current = null;
+          hostSyncTrackerRef.current = { configKey: null, envKey: null, posesKey: null };
+          lastSyncedMachineIdRef.current = null;
           setConnectedOrigin(null);
           setActiveCapabilityToken(null);
           setLiveExternalState(null);
@@ -639,9 +711,13 @@ function StudioWorkbench() {
       basePose2D,
       latencyMs: hostHealthRef.current.latencyMs,
     };
-    setLiveMachineSamples((curr) => [...curr.slice(-179), sample]);
+    const targetMachineId = activeMachineIdRef.current;
+    setLiveMachineSamplesByMachine((prevMap) => ({
+      ...prevMap,
+      [targetMachineId]: [...(prevMap[targetMachineId] ?? []).slice(-179), sample],
+    }));
 
-    // Auto-capture live commands & Safe-Stop / Collision / Fault events into Monitor's embedded logs
+    // Auto-capture live commands & Safe-Stop / Collision / Fault events into this machine's Monitor logs
     const cmdText = liveExternalState.last_command ?? "";
     const lowerCmd = cmdText.toLowerCase();
     const isFaultEvent =
@@ -664,26 +740,26 @@ function StudioWorkbench() {
           sequence_number: Math.max(1, liveExternalState.command_revision),
           timestamp_utc: liveExternalState.updated_at_utc || new Date(nowMs).toISOString(),
           level: diagnosis.severity === "error" ? "ERROR" : "WARNING",
-          source: `${liveExternalState.machine_id}.${liveExternalState.last_source}`,
+          source: `${targetMachineId}.${liveExternalState.last_source}`,
           correlation_id: `live-rev-${liveExternalState.command_revision}`,
           fault_code: diagnosis.faultCode,
           message: liveExternalState.safe_stopped
             ? `Safe-stop active during '${reasonText}' (rev ${liveExternalState.revision})`
             : `Live machine fault: ${reasonText} (rev ${liveExternalState.revision})`,
         };
-        setDiagnosticLogs((curr) => [record, ...curr].slice(0, 200));
+        appendDiagnosticLog(record, targetMachineId);
       } else {
         const record: StructuredLogRecord = {
           schema_version: "1",
           sequence_number: Math.max(1, liveExternalState.command_revision),
           timestamp_utc: liveExternalState.updated_at_utc || new Date(nowMs).toISOString(),
           level: "INFO",
-          source: `${liveExternalState.machine_id}.${liveExternalState.last_source}`,
+          source: `${targetMachineId}.${liveExternalState.last_source}`,
           correlation_id: `live-rev-${liveExternalState.command_revision}`,
           fault_code: null,
           message: `Executed '${cmdText}' (rev ${liveExternalState.revision})`,
         };
-        setDiagnosticLogs((curr) => [record, ...curr].slice(0, 200));
+        appendDiagnosticLog(record, targetMachineId);
       }
     }
   }, [liveExternalState]);
@@ -707,28 +783,6 @@ function StudioWorkbench() {
     activeView === "deploy" ||
     activeView === "workspace-settings" ||
     activeView === "account-settings";
-
-  const activeWorkspace = useMemo(
-    () =>
-      workspaceState.workspaces.find((ws) => ws.id === workspaceState.activeWorkspaceId) ??
-      workspaceState.workspaces[0]!,
-    [workspaceState.activeWorkspaceId, workspaceState.workspaces],
-  );
-
-  const activeMachineRecord = useMemo(
-    () => ensureMachineRecordForProject(activeProjectId, workspaceState),
-    [activeProjectId, workspaceState],
-  );
-
-  const activeLocation = useMemo(
-    () => workspaceState.locations.find((loc) => loc.id === activeMachineRecord.locationId) ?? null,
-    [activeMachineRecord.locationId, workspaceState.locations],
-  );
-
-  const activeLocationBreadcrumb = useMemo(() => {
-    const chain = getLocationPath(activeMachineRecord.locationId, workspaceState.locations);
-    return chain.length > 0 ? chain.map((l) => l.name).join(" › ") : "Core Robotics Team";
-  }, [activeMachineRecord.locationId, workspaceState.locations]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -997,16 +1051,18 @@ function StudioWorkbench() {
       ...prev,
       workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? next : ws)),
     }));
-    if (workspaceId === workspaceState.activeWorkspaceId && validation.ok) {
-      const nextEngine: PhysicsEngine =
-        next.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
-      if ((validation.config.physics_engine ?? "kinematic") !== nextEngine) {
-        applyConfigUpdate({
-          ...validation.config,
-          physics_engine: nextEngine,
-        });
-      }
-    }
+  }
+
+  function handleChangeWorkspacePhysicsEngine(engine: PhysicsEngine) {
+    const normalized: "kinematic" | "mujoco" = engine === "mujoco" ? "mujoco" : "kinematic";
+    setWorkspaceState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) =>
+        ws.id === prev.activeWorkspaceId
+          ? { ...ws, defaultPhysicsEngine: normalized }
+          : ws,
+      ),
+    }));
   }
 
   function handleDeleteWorkspace(workspaceId: string) {
@@ -1072,16 +1128,6 @@ function StudioWorkbench() {
           physicsEngine: inheritedEngine,
         });
 
-    if (selectedTemplate) {
-      const envTpl = findEnvironmentTemplate(selectedTemplate.recommendedEnvTemplateId);
-      if (envTpl) {
-        setEnvironmentsByProject((prev) => ({
-          ...prev,
-          [primaryProject.id]: envTpl.buildScene(),
-        }));
-      }
-    }
-
     const machineArchetype =
       selectedTemplate?.category === "mobile"
         ? "mobile"
@@ -1089,26 +1135,35 @@ function StudioWorkbench() {
           ? "manipulator"
           : "custom";
 
-    setProjects((prev) => [primaryProject, ...prev]);
-    setWorkspaceState((prev) => {
-      const machine = createMachineRecord({
-        machineName: input.machineName,
-        workspaceId: input.workspaceId,
-        locationId: input.locationId,
-        archetype: machineArchetype,
-        computeTarget: "local-runtime",
-        primaryProjectId: primaryProject.id,
-        existingMachines: prev.machines,
-      });
-      return {
-        ...prev,
-        activeWorkspaceId: input.workspaceId,
-        machines: {
-          ...prev.machines,
-          [machine.id]: machine,
-        },
-      };
+    const machine = createMachineRecord({
+      machineName: input.machineName,
+      workspaceId: input.workspaceId,
+      locationId: input.locationId,
+      archetype: machineArchetype,
+      computeTarget: "local-runtime",
+      primaryProjectId: primaryProject.id,
+      existingMachines: workspaceState.machines,
     });
+
+    if (selectedTemplate) {
+      const envTpl = findEnvironmentTemplate(selectedTemplate.recommendedEnvTemplateId);
+      if (envTpl) {
+        setEnvironmentsByMachine((prev) => ({
+          ...prev,
+          [machine.id]: envTpl.buildScene(),
+        }));
+      }
+    }
+
+    setProjects((prev) => [primaryProject, ...prev]);
+    setWorkspaceState((prev) => ({
+      ...prev,
+      activeWorkspaceId: input.workspaceId,
+      machines: {
+        ...prev.machines,
+        [machine.id]: machine,
+      },
+    }));
     hydrateWorkspace(primaryProject, "configurator");
   }
 
@@ -1282,18 +1337,22 @@ function StudioWorkbench() {
         machines: nextMachines,
       };
     });
-    setEnvironmentsByProject((prev) => {
-      if (!(target.projectId in prev)) return prev;
-      const next = { ...prev };
-      delete next[target.projectId];
-      return next;
-    });
-    setMotionHandoffsByProject((prev) => {
-      if (!(target.projectId in prev)) return prev;
-      const next = { ...prev };
-      delete next[target.projectId];
-      return next;
-    });
+    setEnvironmentsByMachine((prev) =>
+      removeMachineKeysFromMap(prev, machineId, target.projectId),
+    );
+    setMotionHandoffsByMachine((prev) =>
+      removeMachineKeysFromMap(prev, machineId, target.projectId),
+    );
+    setLocalReplayTimelinesByMachine((prev) =>
+      removeMachineKeysFromMap(prev, machineId, target.projectId),
+    );
+    setDiagnosticLogsByMachine((prev) =>
+      removeMachineKeysFromMap(prev, machineId, target.projectId),
+    );
+    setLiveMachineSamplesByMachine((prev) =>
+      removeMachineKeysFromMap(prev, machineId, target.projectId),
+    );
+    purgeMachineLocalStorage({ machineId, projectId: target.projectId });
   }
 
   function handleAddPart(part: MachinePart) {
@@ -1780,7 +1839,7 @@ function StudioWorkbench() {
     }
 
     const recEnv = findEnvironmentTemplate(template.recommendedEnvTemplateId);
-    if (recEnv && !environmentsByProject[activeProjectId]) {
+    if (recEnv && !environmentsByMachine[activeMachineId] && !environmentsByMachine[activeProjectId]) {
       setSharedScene(recEnv.buildScene());
     }
   }
@@ -1933,11 +1992,21 @@ function StudioWorkbench() {
 
   function handleOpenProject(
     projectId: string,
-    targetView: "configurator" | "builder" | "kinematics" | "simulation" = "configurator",
+    targetView:
+      | "configurator"
+      | "builder"
+      | "kinematics"
+      | "simulation"
+      | "replay"
+      | "monitor" = "configurator",
   ) {
     const found = projects.find((item) => item.id === projectId);
     if (!found) return;
     registerProjectMachine(found.id);
+    if (found.id === activeProjectId && found.robotYaml === savedRobotYaml) {
+      setActiveView(targetView);
+      return;
+    }
     hydrateWorkspace(found, targetView);
   }
 
@@ -2372,6 +2441,13 @@ function StudioWorkbench() {
     });
   }
 
+  function handleDiscardUnsavedDraft() {
+    setWorkingRobotYaml(savedRobotYaml);
+    setGraph(parseRobotGraphYaml(savedGraphYaml));
+    setUndoStack([]);
+    setRedoStack([]);
+  }
+
   function handleSave() {
     if (!canSave) return;
     setSavedRobotYaml(workingRobotYaml);
@@ -2417,7 +2493,7 @@ function StudioWorkbench() {
           setTelemetryFrames(telemetryBufferRef.current.toArray());
         },
         onDiagnostic: (record) => {
-          setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+          appendDiagnosticLog(record, activeMachineIdRef.current);
         },
         onError: (err) => {
           setConnectionError(`${err.code}: ${err.message}`);
@@ -2569,28 +2645,6 @@ function StudioWorkbench() {
     }
   }
 
-  // Sync active Working Environment obstacles & keep-out zones live into StudioHost collision planner
-  useEffect(() => {
-    const client = apiClientRef.current;
-    if (!connectedOrigin || client === null) return;
-    const obstacles = toWorkspaceObstacles(sharedScene).map((obs) => ({
-      id: obs.id,
-      name: obs.name,
-      shape: obs.shape ?? "box",
-      position_m: [obs.position[0], obs.position[1], obs.position[2]] as const,
-      ...(obs.sizeXyz
-        ? { size_m: [obs.sizeXyz[0], obs.sizeXyz[1], obs.sizeXyz[2]] as const }
-        : {}),
-      radius_m: obs.radiusM,
-    }));
-    void client
-      .sendMachineCommand({
-        action: "sync_environment",
-        obstacles,
-      })
-      .catch(() => {});
-  }, [connectedOrigin, sharedScene]);
-
   async function handleRefreshHistoryRuns() {
     const client = apiClientRef.current;
     if (client === null) return;
@@ -2624,10 +2678,15 @@ function StudioWorkbench() {
     streamAbortRef.current?.abort();
     streamAbortRef.current = null;
     apiClientRef.current = null;
+    hostSyncTrackerRef.current = { configKey: null, envKey: null, posesKey: null };
+    lastSyncedMachineIdRef.current = null;
     setConnectedOrigin(null);
     setActiveCapabilityToken(null);
     setLiveExternalState(null);
-    setLiveMachineSamples([]);
+    setLiveMachineSamplesByMachine((prev) => ({
+      ...prev,
+      [activeMachineId]: [],
+    }));
     lastLiveSampleRef.current = null;
     lastAutoDiagCmdRevRef.current = -1;
     setLiveSessions([]);
@@ -2643,7 +2702,10 @@ function StudioWorkbench() {
     telemetryBufferRef.current.clear();
     gapDetectorRef.current.reset();
     setTelemetryFrames([]);
-    setLiveMachineSamples([]);
+    setLiveMachineSamplesByMachine((prev) => ({
+      ...prev,
+      [activeMachineId]: [],
+    }));
     lastLiveSampleRef.current = null;
   }
 
@@ -2686,15 +2748,9 @@ function StudioWorkbench() {
     },
     {
       id: "view-configurator",
-      label: "Machine Configuration · Overview",
+      label: "Configure · Host & Parts / Builder",
       group: "Configure",
       onRun: () => setActiveView("configurator"),
-    },
-    {
-      id: "view-builder",
-      label: "Machine Configuration · Robot Builder",
-      group: "Configure",
-      onRun: () => setActiveView("builder"),
     },
     {
       id: "view-config",
@@ -2715,12 +2771,6 @@ function StudioWorkbench() {
       onRun: () => setActiveView("kinematics"),
     },
     {
-      id: "view-simulation",
-      label: "Switch to Operate · Physics Twin Stage",
-      group: "Navigation",
-      onRun: () => setActiveView("simulation"),
-    },
-    {
       id: "view-replay",
       label: "Switch to 3D Run Replay (Observe)",
       group: "Observe",
@@ -2728,9 +2778,15 @@ function StudioWorkbench() {
     },
     {
       id: "view-monitor",
-      label: "Switch to Live Telemetry, Logs & Faults (Observe)",
+      label: "Observe · Live Telemetry, Logs & Faults",
       group: "Observe",
       onRun: () => setActiveView("monitor"),
+    },
+    {
+      id: "view-simulation",
+      label: "Observe · Forge Physics Verification Twin",
+      group: "Observe",
+      onRun: () => setActiveView("simulation"),
     },
     {
       id: "view-applications",
@@ -2745,6 +2801,42 @@ function StudioWorkbench() {
       onRun: () => setActiveView("dev-env"),
     },
   ];
+
+  const machineRunCountsById = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const machine of Object.values(workspaceState.machines)) {
+      const seenRunIds = new Set<string>();
+      const localRuns = localReplayTimelinesByMachine[machine.id] ?? [];
+      for (const tl of localRuns) {
+        seenRunIds.add(tl.run.run_id);
+      }
+      const matchTokens = new Set(
+        [machine.id, machine.slug, machine.projectId]
+          .filter((t) => Boolean(t && t.trim()))
+          .map((t) => t.toLowerCase()),
+      );
+      for (const run of liveHistoryRuns) {
+        if (matchTokens.has((run.machine_id ?? "").toLowerCase())) {
+          seenRunIds.add(run.run_id);
+        }
+      }
+      if (seenRunIds.size > 0) {
+        counts[machine.id] = seenRunIds.size;
+      }
+    }
+    return counts;
+  }, [liveHistoryRuns, localReplayTimelinesByMachine, workspaceState.machines]);
+
+  const machineFaultCountsById = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [machineId, logs] of Object.entries(diagnosticLogsByMachine)) {
+      const faults = logs.filter((l) => l.fault_code !== null || l.level === "ERROR").length;
+      if (faults > 0) {
+        counts[machineId] = faults;
+      }
+    }
+    return counts;
+  }, [diagnosticLogsByMachine]);
 
   if (!workspaceState.session.authenticated) {
     return (
@@ -2769,11 +2861,9 @@ function StudioWorkbench() {
   }
 
   const userProfile = workspaceState.session.profile;
-  const headerPhysicsEngine: PhysicsEngine =
-    activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
-  const headerResourceCount = validation.ok ? validation.config.components.length : 0;
-  const headerFrameCount = validation.ok
-    ? resolveMachineFrameTree(validation.config).nodes.length
+  const headerResourceCount = effectiveRobotConfig ? effectiveRobotConfig.components.length : 0;
+  const headerFrameCount = effectiveRobotConfig
+    ? resolveMachineFrameTree(effectiveRobotConfig).nodes.length
     : 0;
 
   return (
@@ -2834,7 +2924,7 @@ function StudioWorkbench() {
                 hostHealth={hostHealth}
                 capabilityToken={activeCapabilityToken}
                 connectionError={connectionError}
-                physicsEngine={headerPhysicsEngine}
+                physicsEngine={workspacePhysicsEngine}
                 resourceCount={headerResourceCount}
                 frameCount={headerFrameCount}
                 liveExternalState={liveExternalState}
@@ -3033,65 +3123,84 @@ function StudioWorkbench() {
         </div>
       </header>
 
-      {/* Secondary Sub-Tab Strip (ONLY for Observe — 2 clean tabs: Replay · Monitor) */}
+      {/* Secondary Sub-Tab Strip (Observe — 2 clean tabs: Replay · Monitor + contextual pill for Forge/Advanced) */}
       {!inFleetConsole && activeSection === "observe" && (
         <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#e2e5e9] bg-white px-5">
-          <nav aria-label="Workspace tools" className="flex items-center gap-1">
-            {OBSERVE_SUBTABS.map((tab) => {
-              const Icon = tab.icon;
-              const active =
-                activeView === tab.id || (tab.id === "monitor" && activeView === "diagnostics");
-              const observeFaultCount = diagnosticLogs.filter(
-                (l) => l.fault_code !== null || l.level === "ERROR",
-              ).length;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  aria-label={tab.label}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => setActiveView(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-[#111317] text-white shadow-2xs"
-                      : "text-slate-600 hover:bg-[#f4f5f6] hover:text-[#111317]"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  {tab.label}
-                  {tab.id === "monitor" &&
-                    (streamStatus === "live" ||
-                      (connectedOrigin !== null && hostHealth.status === "online")) && (
+          <div className="flex items-center gap-2">
+            <nav aria-label="Workspace tools" className="flex items-center gap-1">
+              {OBSERVE_SUBTABS.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeView === tab.id;
+                const observeFaultCount = activeDiagnosticLogs.filter(
+                  (l) => l.fault_code !== null || l.level === "ERROR",
+                ).length;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={tab.label}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setActiveView(tab.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                      active
+                        ? "bg-[#111317] text-white shadow-2xs"
+                        : "text-slate-600 hover:bg-[#f4f5f6] hover:text-[#111317]"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    {tab.label}
+                    {tab.id === "monitor" &&
+                      (streamStatus === "live" ||
+                        (connectedOrigin !== null && hostHealth.status === "online")) && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                    {tab.id === "monitor" && observeFaultCount > 0 && (
                       <span
-                        className="h-1.5 w-1.5 rounded-full bg-emerald-400"
                         aria-hidden="true"
-                      />
+                        className={`rounded-full px-1.5 py-0.2 font-mono text-[9px] font-semibold tabular-nums ${
+                          active ? "bg-rose-500 text-white" : "bg-rose-100 text-rose-700"
+                        }`}
+                      >
+                        {observeFaultCount}
+                      </span>
                     )}
-                  {tab.id === "monitor" && observeFaultCount > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className={`rounded-full px-1.5 py-0.2 font-mono text-[9px] font-semibold tabular-nums ${
-                        active ? "bg-rose-500 text-white" : "bg-rose-100 text-rose-700"
-                      }`}
-                    >
-                      {observeFaultCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {(activeView === "simulation" ||
+              activeView === "applications" ||
+              activeView === "dev-env") && (
+              <span
+                aria-label="Active Observe tool context"
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800"
+              >
+                {activeView === "simulation"
+                  ? "Forge Verification"
+                  : activeView === "applications"
+                    ? "Application Studio"
+                    : "Dev Terminal"}
+              </span>
+            )}
+          </div>
 
           <div className="flex items-center gap-2.5 font-mono text-[10px] text-slate-500">
             <span className="hidden sm:inline">Profile: {activeProfile}</span>
-            {validation.ok && (
-              <>
-                <span className="hidden text-slate-300 sm:inline">·</span>
-                <span className="hidden sm:inline">
-                  {resolveHiyelxSimEngine(validation.config.physics_engine).brandName}
-                </span>
-              </>
-            )}
+            <span className="hidden text-slate-300 sm:inline">·</span>
+            <button
+              type="button"
+              title="Configured in Workspace Settings (single source of truth for all machines)"
+              onClick={() => handleOpenWorkspaceSettings("general")}
+              className="hidden rounded border border-transparent px-1 py-0.5 text-slate-600 transition hover:border-[#e2e5e9] hover:bg-[#fafafa] hover:text-[#111317] sm:inline"
+            >
+              {activeView === "simulation"
+                ? `${resolveHiyelxSimEngine(workspacePhysicsEngine).brandName} · ${workspacePhysicsEngine === "mujoco" ? "500 Hz" : "50 Hz"}`
+                : resolveHiyelxSimEngine(workspacePhysicsEngine).brandName}
+            </button>
             <button
               type="button"
               onClick={() => setActiveView("kinematics")}
@@ -3103,16 +3212,82 @@ function StudioWorkbench() {
         </div>
       )}
 
+      {/* Unsaved-Draft Preview Coherence Strip across Connect, Operate & Observe */}
+      {!inFleetConsole && activeSection !== "configure" && isDirty && (
+        <div
+          role="status"
+          aria-label="Unsaved configuration preview banner"
+          className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-5 py-1.5 text-[11px] ${
+            !validation.ok || !dagValidation.ok
+              ? "border-rose-200 bg-rose-50/90 text-rose-900"
+              : "border-amber-200 bg-amber-50/90 text-amber-950"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                !validation.ok || !dagValidation.ok ? "bg-rose-500" : "bg-amber-500"
+              }`}
+              aria-hidden="true"
+            />
+            {!validation.ok || !dagValidation.ok ? (
+              <span>
+                <strong className="font-semibold">Unsaved robot.yaml has validation errors</strong>
+                {previewFallbackToSaved
+                  ? " · Previewing last valid saved configuration in 3D until resolved."
+                  : " · Resolve YAML diagnostics in Configure before saving."}
+              </span>
+            ) : (
+              <span>
+                <strong className="font-semibold">Unsaved robot.yaml draft</strong> · Previewing
+                live configuration edits across Operate &amp; Observe.
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {!validation.ok || !dagValidation.ok ? (
+              <button
+                type="button"
+                onClick={() => setActiveView("config")}
+                className="rounded-md border border-rose-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-rose-800 transition hover:bg-rose-100"
+              >
+                Fix in Configure
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSave}
+                onClick={handleSave}
+                className="rounded-md bg-[#111317] px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:bg-slate-800 disabled:opacity-40"
+              >
+                Save draft
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleDiscardUnsavedDraft}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700 transition hover:border-slate-500 hover:text-[#111317]"
+            >
+              {!validation.ok || !dagValidation.ok ? "Revert to saved" : "Discard draft"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Full-Width Main Content Area */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {activeView === "projects" && (
           <ProjectsHubView
             projects={projects}
             activeProjectId={activeProjectId}
+            activeMachineId={activeMachineId}
             deployMode={runtimeEnv.mode}
             connectedOrigin={connectedOrigin}
             hostHealth={hostHealth}
             liveSessions={liveSessions}
+            machineRunCountsById={machineRunCountsById}
+            machineFaultCountsById={machineFaultCountsById}
+            dirtyMachineId={isDirty ? activeMachineId : null}
             workspaces={workspaceState.workspaces}
             activeWorkspace={activeWorkspace}
             locations={workspaceState.locations}
@@ -3286,7 +3461,6 @@ function StudioWorkbench() {
             onChangeComputeTarget={handleChangeComputeTarget}
             onOpenWorkspaceSettings={() => handleOpenWorkspaceSettings("general")}
             onOpenMotion={() => setActiveView("kinematics")}
-            onOpenSimulation={() => setActiveView("simulation")}
             onOpenConnect={handleOpenPythonConnect}
           />
         )}
@@ -3294,24 +3468,25 @@ function StudioWorkbench() {
         {activeView === "kinematics" && (
           <KinematicsLabView
             initialTemplate={manifest.project.template}
-            robotConfig={validation.ok ? validation.config : null}
-            robotYaml={workingRobotYaml}
+            robotConfig={effectiveRobotConfig}
+            robotYaml={validation.ok ? workingRobotYaml : savedRobotYaml}
             customDesigns={customDesigns}
-            machineId={activeMachineRecord.id}
+            machineId={activeMachineId}
             machineName={activeMachineRecord.name}
             apiClient={apiClientRef.current}
+            hostSyncManagedByParent
             liveExternalState={liveExternalState}
             connectedOrigin={connectedOrigin}
             hostHealth={hostHealth}
-            workspacePhysicsEngine={
-              activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
-            }
+            workspacePhysicsEngine={workspacePhysicsEngine}
             workspacePlanTier={activeWorkspace.planTier}
             configRevision={savedConfigRevision}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
             onRecordLocalRun={(timeline) => {
-              setLocalReplayTimelines((prev) => [timeline, ...prev].slice(0, 20));
+              setLocalReplayTimelinesByMachine((prev) =>
+                recordLocalReplayTimelineForMachine(prev, activeMachineId, timeline),
+              );
             }}
             onOpenBuilderEnvironment={handleOpenBuilderEnvironment}
             onOpenBuilderDesigns={handleOpenBuilderDesigns}
@@ -3330,12 +3505,12 @@ function StudioWorkbench() {
         {activeView === "simulation" && (
           <SimulationStageView
             projectTemplate={manifest.project.template}
-            robotConfig={validation.ok ? validation.config : null}
-            robotYaml={workingRobotYaml}
+            robotConfig={effectiveRobotConfig}
+            robotYaml={validation.ok ? workingRobotYaml : savedRobotYaml}
             customDesigns={customDesigns}
             machineName={activeMachineRecord.name}
             configRevision={savedConfigRevision}
-            physicsEngine={validation.ok ? validation.config.physics_engine : "kinematic"}
+            physicsEngine={workspacePhysicsEngine}
             apiClient={apiClientRef.current}
             liveExternalState={liveExternalState}
             forgeKernelStatus={forgeKernelStatus}
@@ -3349,12 +3524,9 @@ function StudioWorkbench() {
             onOpenBuilderDesigns={handleOpenBuilderDesigns}
             onOpenBuilderComponents={handleOpenBuilderComponents}
             onEditComponentFrame={handleOpenBuilderComponent}
-            onChangePhysicsEngine={(engine: PhysicsEngine) => {
-              if (!validation.ok) return;
-              applyConfigUpdate({ ...validation.config, physics_engine: engine });
-            }}
+            onChangePhysicsEngine={handleChangeWorkspacePhysicsEngine}
             onEmitFaultLog={(record) => {
-              setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+              appendDiagnosticLog(record, activeMachineId);
             }}
           />
         )}
@@ -3367,11 +3539,9 @@ function StudioWorkbench() {
             <div className="mx-auto max-w-[1120px] px-6 py-5">
               <PythonConnectPanel
                 machine={activeMachineRecord}
-                robotConfig={validation.ok ? validation.config : null}
+                robotConfig={effectiveRobotConfig}
                 environmentScene={sharedScene}
-                workspacePhysicsEngine={
-                  activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic"
-                }
+                workspacePhysicsEngine={workspacePhysicsEngine}
                 connectedOrigin={connectedOrigin}
                 hostHealth={hostHealth}
                 connectionError={connectionError}
@@ -3393,16 +3563,17 @@ function StudioWorkbench() {
 
         {activeView === "replay" && (
           <ReplayTimelineView
-            machineId={activeMachineRecord.id}
+            machineId={activeMachineId}
+            machineProjectId={activeProjectId}
             machineSlug={activeMachineRecord.slug}
             machineName={activeMachineRecord.name}
-            robotConfig={validation.ok ? validation.config : null}
+            robotConfig={effectiveRobotConfig}
             customDesigns={customDesigns}
             sharedScene={sharedScene}
             connectedOrigin={connectedOrigin}
             liveRuns={liveHistoryRuns}
             liveTimeline={liveReplayTimeline}
-            localTimelines={localReplayTimelines}
+            localTimelines={activeLocalReplayTimelines}
             initialSelectedRunId={pendingObserveRunId}
             onSelectRun={(runId) => {
               setPendingObserveRunId(runId);
@@ -3412,14 +3583,12 @@ function StudioWorkbench() {
               void handleRefreshHistoryRuns();
             }}
             onCorrelateFault={(record) => {
-              setDiagnosticLogs((prev) => [record, ...prev].slice(0, 200));
+              appendDiagnosticLog(record, activeMachineId);
               setActiveView("monitor");
             }}
             onReplayInForge={(handoff) => {
               setRealToSimHandoff(handoff);
-              if (validation.ok && validation.config.physics_engine !== "mujoco") {
-                applyConfigUpdate({ ...validation.config, physics_engine: "mujoco" });
-              }
+              handleChangeWorkspacePhysicsEngine("mujoco");
               setActiveView("simulation");
             }}
             onOpenOperate={() => setActiveView("kinematics")}
@@ -3429,7 +3598,7 @@ function StudioWorkbench() {
         {activeView === "applications" && (
           <ApplicationStudioView
             workflow={workflow}
-            robotConfig={validation.ok ? validation.config : null}
+            robotConfig={effectiveRobotConfig}
             onChangeWorkflow={setWorkflow}
           />
         )}
@@ -3462,7 +3631,7 @@ function StudioWorkbench() {
           />
         )}
 
-        {(activeView === "monitor" || activeView === "diagnostics") && (
+        {activeView === "monitor" && (
           <MonitorView
             machineName={activeMachineRecord.name}
             status={streamStatus}
@@ -3470,10 +3639,10 @@ function StudioWorkbench() {
             connectedOrigin={connectedOrigin}
             hostHealth={hostHealth}
             liveExternalState={liveExternalState}
-            liveMachineSamples={liveMachineSamples}
-            logs={diagnosticLogs}
+            liveMachineSamples={activeLiveMachineSamples}
+            logs={activeDiagnosticLogs}
             onClearTelemetry={handleClearTelemetry}
-            onClearLogs={() => setDiagnosticLogs([])}
+            onClearLogs={clearActiveDiagnosticLogs}
             onOpenConnect={handleOpenPythonConnect}
             onOpenOperate={() => setActiveView("kinematics")}
           />

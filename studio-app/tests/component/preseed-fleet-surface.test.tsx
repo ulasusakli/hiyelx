@@ -134,14 +134,14 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     fireEvent.click(screen.getByRole("button", { name: /Watch Live in Operate/i }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
 
-    // Code mode SDK snippet
+    // Code mode unified HiyelxProgram SDK snippet
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Configure" }));
     fireEvent.click(screen.getByRole("tab", { name: "Code" }));
     fireEvent.click(screen.getByRole("button", { name: /machine_sdk\.py/ }));
     const preview = screen.getByLabelText("Machine configuration code preview");
-    expect(preview).toHaveTextContent("from hiyelx import Machine");
-    expect(preview).toHaveTextContent("await Machine.connect(CONFIG_PATH)");
-    expect(preview).toHaveTextContent("machine.motion.frames()");
+    expect(preview).toHaveTextContent("from hiyelx import HiyelxProgram");
+    expect(preview).toHaveTextContent("await cell.move_to(Pose3D(");
+    expect(preview).toHaveTextContent("HiyelxDiscobolusA6Cell01Program.execute()");
 
     // Observe bar & harmonized 2-tab Replay / Monitor (Logs & Faults embedded in Monitor)
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Observe" }));

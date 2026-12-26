@@ -128,7 +128,7 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
     editorLanguage: "python",
     editable: false,
     description:
-      "Local-first Python SDK snippet (from hiyelx import Machine) ready for VS Code, Cursor, or PyCharm.",
+      "Unified HiyelxProgram / RobotCell starter script (reads api-key.json automatically) ready for VS Code, Cursor, or PyCharm.",
   },
   diff: {
     id: "diff",
@@ -232,19 +232,19 @@ const CODE_GUIDE_LESSONS: Readonly<Record<GuideTopic, readonly GuideLessonCard[]
   python: [
     {
       id: "py-connect",
-      title: "1. Connect from Your Local IDE",
+      title: "1. Standard HiyelxProgram (Live & Offline)",
       effect:
-        "Every component ID in robot.yaml becomes accessible over local StudioHost (127.0.0.1). Run in VS Code, Cursor, or PyCharm and watch Operate move live.",
+        "Every component ID and Saved Pose becomes accessible via api-key.json over local StudioHost (127.0.0.1). Run in VS Code or terminal and watch Operate & Observe update live.",
       language: "python",
-      code: `import asyncio\nfrom hiyelx import Machine\n\nasync def main():\n    async with await Machine.connect("http://127.0.0.1:8765", api_key="...") as m:\n        print(await m.ping())\n\nasyncio.run(main())`,
+      code: `from hiyelx import HiyelxProgram, MotionSpeed, RobotCell\n\nclass HelloRobotProgram(HiyelxProgram):\n    name = "hello-robot"\n    default_speed = MotionSpeed.NOMINAL\n\n    async def run(self, cell: RobotCell) -> None:\n        state = await cell.state()\n        print(state.machine_name, [r.id for r in state.resources])\n        await cell.go_to_pose("Zero")\n\nif __name__ == "__main__":\n    HelloRobotProgram.execute()`,
     },
     {
       id: "py-move",
-      title: "2. Command an Actuator & Read State",
+      title: "2. Command Motion & Read Verified Joint State",
       effect:
-        "Sends validated target positions through the HAL boundary — identical code runs against local simulation and future edge hardware.",
+        "Streams collision-checked 50 Hz trajectories through the HAL boundary — identical code runs against local simulation and future edge hardware.",
       language: "python",
-      code: `arm = m.arm("arm-1")\nawait arm.move_joints([0.0, -0.4, 0.7, 0.0, 0.3, 0.0])\nstate = await arm.get_state()\nprint(state.joint_positions)`,
+      code: `from hiyelx import JointPose, MotionSpeed, Pose3D\n\nawait cell.move_to(Pose3D(x=0.32, y=0.0, z=0.34), speed=MotionSpeed.NOMINAL)\nawait cell.move_joints(JointPose.degrees(0, -25, 48, 0, 28, 0))\nprint("Joints (deg):", await cell.arm.joint_positions())`,
     },
   ],
 };

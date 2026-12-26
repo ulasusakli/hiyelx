@@ -41,6 +41,8 @@ import type {
   StudioApiClient,
 } from "@hiyelx/api-client";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
+import { useStudioUiStore } from "../shell/uiStore.ts";
+import { StageViewportToolbar } from "./StageViewportToolbar.tsx";
 import {
   analyzePose,
   buildKinematicChainFromRobotConfig,
@@ -1120,6 +1122,8 @@ function SimulationStageWorkspace({
   const [layersPopoverOpen, setLayersPopoverOpen] = useState<boolean>(false);
 
   const [camera, setCamera] = useState<StageCameraPreset>("iso");
+  const stageTheme = useStudioUiStore((state) => state.stageTheme);
+  const toggleStageTheme = useStudioUiStore((state) => state.toggleStageTheme);
   const [orbitYawDeg, setOrbitYawDeg] = useState<number>(0);
   const [showDome, setShowDome] = useState<boolean>(true);
   const [showTrail, setShowTrail] = useState<boolean>(true);
@@ -1767,12 +1771,15 @@ function SimulationStageWorkspace({
   return (
     <section
       aria-label="Live 3D Simulation and Verification Stage"
-      className="relative flex min-h-[600px] flex-1 flex-col overflow-hidden bg-[#0b0f17] text-xs text-slate-900 select-none"
+      className={`relative flex min-h-[600px] flex-1 flex-col overflow-hidden text-xs text-slate-900 select-none ${
+        stageTheme === "light" ? "bg-[#f4f6f9]" : "bg-[#0b0f17]"
+      }`}
     >
       {/* 100% FULL-SCREEN REAL PBR WEBGL THREE.JS ROBOTICS STAGE */}
       <div className="relative flex flex-1 overflow-hidden">
         <WebGLRobotStage
           ariaLabel="Live 3D Simulation Robot Viewport"
+          theme={stageTheme}
           chain={chain}
           companionLimbs={companionLimbs}
           basePose2D={activeBasePose2D}
@@ -1833,6 +1840,16 @@ function SimulationStageWorkspace({
               Edit Motion Plan
             </button>
           )}
+
+          <StageViewportToolbar
+            compact
+            cameraPreset={camera}
+            onSelectCameraPreset={setCamera}
+            stageTheme={stageTheme}
+            onToggleStageTheme={toggleStageTheme}
+            themeAriaLabel="Toggle 3D forge stage theme"
+            ariaLabel="Forge 3D viewport camera and theme controls"
+          />
 
           {motionHandoff && scenarioId === "motion_handoff" && (
             <span className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/95 px-3 py-1 font-mono text-[10.5px] font-semibold text-emerald-700 shadow-xs backdrop-blur-xl">

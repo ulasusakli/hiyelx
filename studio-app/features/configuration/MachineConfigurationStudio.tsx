@@ -415,7 +415,6 @@ export function MachineConfigurationStudio({
   readonly onChangeComputeTarget?: (target: MachineComputeTarget) => void;
   readonly onOpenWorkspaceSettings?: () => void;
   readonly onOpenMotion?: () => void;
-  readonly onOpenSimulation?: () => void;
   readonly onOpenConnect?: () => void;
 }) {
   void localApiKeyHint;

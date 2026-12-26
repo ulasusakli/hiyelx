@@ -110,21 +110,25 @@ export function ForgePhysicsPanel({
 
   return (
     <div className="space-y-3.5">
-      {/* 1. Physics Engine Selector */}
+      {/* 1. Workspace Physics Engine Selector (Synced with Workspace Settings) */}
       <div className="flex flex-col gap-1.5">
-        <label htmlFor="sim-physics-engine" className="text-[11px] font-semibold text-slate-700">
-          Physics Engine
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="sim-physics-engine" className="text-[11px] font-semibold text-slate-700">
+            Workspace Physics Engine
+          </label>
+          <span className="font-mono text-[9.5px] text-slate-400">
+            Synced with Workspace Settings
+          </span>
+        </div>
         <select
           id="sim-physics-engine"
           aria-label="Simulation physics engine"
-          value={physicsEngine}
+          value={physicsEngine === "mujoco" ? "mujoco" : "kinematic"}
           onChange={(event) => onChangePhysicsEngine(event.target.value as PhysicsEngine)}
           className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11.5px] font-medium text-slate-900 outline-none hover:border-slate-300"
         >
           <option value="kinematic">HIYELX Pulse · Fast Kinematic (50 Hz)</option>
-          <option value="mujoco">HIYELX Forge · MuJoCo 3D Physics (hiyelx[mujoco])</option>
-          <option value="pybullet">HIYELX Physics · PyBullet (hiyelx[pybullet])</option>
+          <option value="mujoco">HIYELX Forge · MuJoCo 3D Physics (500 Hz)</option>
         </select>
       </div>
 

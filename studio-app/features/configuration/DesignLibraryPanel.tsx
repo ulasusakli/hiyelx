@@ -1244,9 +1244,8 @@ export function DesignLibraryPanel({
                       onChange={(e) => setPhysicsEngine(e.target.value as PhysicsEngine)}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-mono text-[10.5px] text-slate-900"
                     >
-                      <option value="mujoco">mujoco (HIYELX Forge)</option>
-                      <option value="kinematic">kinematic (HIYELX Pulse)</option>
-                      <option value="pybullet">pybullet</option>
+                      <option value="mujoco">HIYELX Forge (500 Hz Dynamics)</option>
+                      <option value="kinematic">HIYELX Pulse (50 Hz Kinematic)</option>
                     </select>
                   </label>
                 </div>

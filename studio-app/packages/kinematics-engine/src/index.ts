@@ -4792,6 +4792,293 @@ export function generateMotionPythonCode(
   ].join("\n");
 }
 
+import { resolveChainArchetype as resolveArchetypeForCodegen } from "./routines.ts";
+
+export interface HiyelxProgramWorkpieceSpec {
+  readonly id: string;
+  readonly position: readonly [number, number, number];
+  readonly sizeM: number;
+  readonly sizeXyz?: readonly [number, number, number];
+  readonly color: string;
+  readonly label?: string;
+  readonly shape?: "box" | "cube" | "cylinder" | "sphere";
+}
+
+export interface HiyelxProgramCodegenInput {
+  readonly machineName: string;
+  readonly chain: KinematicChainSpec;
+  readonly steps: readonly MotionTaskStep[];
+  readonly archetype?: RobotArchetype;
+  readonly targetFrameId?: string;
+  readonly armId?: string;
+  readonly gripperId?: string;
+  readonly baseId?: string;
+  readonly space?: PlanningSpace;
+  readonly maxSpeed?: number;
+  readonly programName?: string;
+  readonly intentSummary?: string;
+  readonly workpieces?: readonly HiyelxProgramWorkpieceSpec[];
+  readonly savedPoseNames?: readonly string[];
+  readonly preferCartesian?: boolean;
+}
+
+function toPythonPascalName(raw: string): string {
+  const parts = raw
+    .replace(/[^a-zA-Z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "HiyelxCellProgram";
+  const joined = parts
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase())
+    .join("");
+  const safe = /^[0-9]/.test(joined) ? `Robot${joined}` : joined;
+  return safe.endsWith("Program") ? safe : `${safe}Program`;
+}
+
+function toPythonStepSlug(raw: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 36) || "motion-step"
+  );
+}
+
+function resolveMotionSpeedEnum(speedScale: number): string {
+  if (speedScale >= 0.85) return "MotionSpeed.CRUISE";
+  if (speedScale <= 0.45) return "MotionSpeed.PRECISION";
+  return "MotionSpeed.NOMINAL";
+}
+
+/**
+ * Canonical HIYELX v1.4 Python SDK code generator (`HiyelxProgram` + `RobotCell` + `api-key.json`).
+ * Shared across Operate (`Copy Python SDK`), HIYELX Praxis (SI), and Studio sequence exports.
+ * Strictly emits verified `RobotCell` methods (`drive_to`, `move_to`, `move_joints`, `go_to_pose`,
+ * `spawn`, `grasp`, `release`, `open_gripper`, `close_gripper`, `dwell`, `base.stop`).
+ */
+export function generateHiyelxProgramCode(input: HiyelxProgramCodegenInput): string {
+  const radToDeg = 180 / Math.PI;
+  const archetype = input.archetype ?? resolveArchetypeForCodegen(input.chain);
+  const className = toPythonPascalName(input.machineName);
+  const programSlug = toPythonStepSlug(input.programName || `${input.machineName}-program`);
+  const defaultSpeedEnum = resolveMotionSpeedEnum(input.maxSpeed ?? 0.68);
+  const targetFrameId = input.targetFrameId || "tool0";
+  const armId = input.armId || "arm-1";
+  const gripperId = input.gripperId || "gripper-1";
+  const baseId = input.baseId || "mobile-base";
+  const customPoseNames = (input.savedPoseNames ?? []).filter(
+    (n) => n.trim().length > 0 && n.trim().toLowerCase() !== "zero",
+  );
+  const savedPoseComment =
+    customPoseNames.length > 0
+      ? `# Saved Quick Locations available via await cell.go_to_pose("<name>"): ${customPoseNames.join(", ")}`
+      : null;
+
+  // 1. Differential-Drive AMR (2D Pose2D navigation via verified `cell.drive_to`)
+  if (archetype === "amr_diff") {
+    const waypoints = input.steps
+      .filter((s) => s.basePose2D)
+      .slice(0, 16)
+      .map((s, idx) => ({
+        name: toPythonStepSlug(s.name || `waypoint-${idx + 1}`),
+        x: Number(s.basePose2D!.x.toFixed(3)),
+        y: Number(s.basePose2D!.y.toFixed(3)),
+        headingDeg: Number((s.basePose2D!.theta * radToDeg).toFixed(1)),
+        speedEnum: resolveMotionSpeedEnum(s.speedScale),
+        dwellS: s.dwellS,
+      }));
+
+    const bodyLines =
+      waypoints.length > 0
+        ? waypoints.flatMap((wp) => {
+            const lines = [
+              `        async with cell.step("${wp.name}"):`,
+              `            await cell.drive_to(Pose2D(x=${wp.x}, y=${wp.y}, heading_deg=${wp.headingDeg}), speed=${wp.speedEnum})`,
+            ];
+            if (wp.dwellS > 0) {
+              lines.push(`            await cell.dwell(${wp.dwellS.toFixed(2)})`);
+            }
+            return lines;
+          })
+        : [
+            '        async with cell.step("patrol-waypoint"):',
+            `            await cell.drive_to(Pose2D(x=0.75, y=0.35, heading_deg=0.0), speed=${defaultSpeedEnum})`,
+          ];
+
+    return [
+      `"""HIYELX Standard Program for ${input.machineName}.`,
+      ...(input.intentSummary ? [`Intent: ${input.intentSummary}`] : []),
+      'Run locally with `uv run python <script>.py` (reads api-key.json automatically)."""',
+      ...(savedPoseComment ? [savedPoseComment] : []),
+      "from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, RobotCell",
+      "",
+      "",
+      `class ${className}(HiyelxProgram):`,
+      `    name = "${programSlug}"`,
+      `    default_speed = ${defaultSpeedEnum}`,
+      `    base_id = "${baseId}"`,
+      "",
+      "    async def run(self, cell: RobotCell) -> None:",
+      ...bodyLines,
+      "",
+      "    async def teardown(self, cell: RobotCell) -> None:",
+      "        await cell.base.stop()",
+      "",
+      "",
+      'if __name__ == "__main__":',
+      `    ${className}.execute()`,
+      "",
+    ].join("\n");
+  }
+
+  // 2. Manipulator / Bimanual / Mobile Manipulator / Gimbal
+  const motionSteps = input.steps.slice(0, 18);
+  const referencedObjIds = new Set(
+    motionSteps.map((s) => s.targetObjectId).filter((id): id is string => Boolean(id)),
+  );
+  const workpiecesToSpawn = (input.workpieces ?? []).filter(
+    (wp) => referencedObjIds.size > 0 && referencedObjIds.has(wp.id),
+  );
+  const usesWorkpiece = workpiecesToSpawn.length > 0;
+  const usesBase =
+    archetype === "mobile_manipulator" && motionSteps.some((s) => Boolean(s.basePose2D));
+  const useCartesianByDefault = input.preferCartesian ?? input.space === "cartesian";
+
+  let usesPose3D = usesWorkpiece;
+  let usesJointPose = false;
+
+  const wpConsts = workpiecesToSpawn.map((wp) => {
+    const varName = wp.id.replace(/[^a-z0-9]+/gi, "_").toUpperCase();
+    const [sx, sy, sz] = wp.sizeXyz
+      ? wp.sizeXyz.map((v) => Number(v.toFixed(3)))
+      : [Number(wp.sizeM.toFixed(3)), Number(wp.sizeM.toFixed(3)), Number(wp.sizeM.toFixed(3))];
+    const shapeArg =
+      wp.shape && wp.shape !== "box" && wp.shape !== "cube" ? `, shape="${wp.shape}"` : "";
+    const labelArg = wp.label ? `, label="${wp.label}"` : "";
+    return `${varName} = Workpiece(id="${wp.id}", size_m=(${sx}, ${sy}, ${sz}), color="${wp.color}"${shapeArg}${labelArg})`;
+  });
+
+  const setupLines: string[] = [];
+  for (const wp of workpiecesToSpawn) {
+    const varName = wp.id.replace(/[^a-z0-9]+/gi, "_").toUpperCase();
+    const [wx, wy, wz] = wp.position;
+    setupLines.push(
+      `        await cell.spawn(${varName}, at=Pose3D(x=${wx.toFixed(3)}, y=${wy.toFixed(3)}, z=${wz.toFixed(3)}))`,
+    );
+  }
+  if (input.chain.gripper) {
+    setupLines.push("        await cell.open_gripper()");
+  }
+
+  const stepLines: string[] = [];
+  motionSteps.forEach((step, idx) => {
+    const stepSlug = toPythonStepSlug(step.name || `waypoint-${idx + 1}`);
+    const speedEnum = resolveMotionSpeedEnum(step.speedScale * (input.maxSpeed ?? 1.0));
+    const stepUsesCartesian =
+      useCartesianByDefault || step.space === "cartesian" || Boolean(step.targetObjectId);
+    const fk = solveFk(input.chain, step.joints);
+
+    stepLines.push(`        async with cell.step("${stepSlug}"):`);
+    if (usesBase && step.basePose2D) {
+      const bp = step.basePose2D;
+      stepLines.push(
+        `            await cell.drive_to(Pose2D(x=${bp.x.toFixed(3)}, y=${bp.y.toFixed(3)}, heading_deg=${(bp.theta * radToDeg).toFixed(1)}), speed=${speedEnum})`,
+      );
+    }
+
+    if (stepUsesCartesian || input.chain.joints.length === 0) {
+      usesPose3D = true;
+      stepLines.push(
+        `            await cell.move_to(Pose3D(x=${fk.x.toFixed(3)}, y=${fk.y.toFixed(3)}, z=${fk.z.toFixed(3)}), speed=${speedEnum})`,
+      );
+    } else {
+      usesJointPose = true;
+      const degs = input.chain.joints
+        .map((j) => ((step.joints[j.name] ?? 0) * radToDeg).toFixed(1))
+        .join(", ");
+      stepLines.push(
+        `            await cell.move_joints(JointPose.degrees(${degs}), speed=${speedEnum})`,
+      );
+    }
+
+    const wpRef = step.targetObjectId
+      ? step.targetObjectId.replace(/[^a-z0-9]+/gi, "_").toUpperCase()
+      : null;
+    if (step.action === "grasp") {
+      if (wpRef && referencedObjIds.has(step.targetObjectId!)) {
+        stepLines.push(`            await cell.grasp(${wpRef})`);
+      } else if (input.chain.gripper) {
+        stepLines.push("            await cell.close_gripper()");
+      }
+    } else if (step.action === "release") {
+      if (wpRef && referencedObjIds.has(step.targetObjectId!)) {
+        usesPose3D = true;
+        stepLines.push(
+          `            await cell.release(${wpRef}, at=Pose3D(x=${fk.x.toFixed(3)}, y=${fk.y.toFixed(3)}, z=${fk.z.toFixed(3)}))`,
+        );
+      } else if (input.chain.gripper) {
+        stepLines.push("            await cell.open_gripper()");
+      }
+    }
+    if (step.dwellS > 0) {
+      stepLines.push(`            await cell.dwell(${step.dwellS.toFixed(2)})`);
+    }
+  });
+
+  if (stepLines.length === 0) {
+    stepLines.push('        async with cell.step("move-to-zero"):');
+    stepLines.push(`            await cell.go_to_pose("Zero", speed=${defaultSpeedEnum})`);
+  }
+
+  const imports = [
+    "HiyelxProgram",
+    ...(usesJointPose ? ["JointPose"] : []),
+    "MotionSpeed",
+    ...(usesBase ? ["Pose2D"] : []),
+    ...(usesPose3D ? ["Pose3D"] : []),
+    "RobotCell",
+    ...(usesWorkpiece ? ["Workpiece"] : []),
+  ];
+
+  const classAttrs = [
+    `    name = "${programSlug}"`,
+    `    default_speed = ${defaultSpeedEnum}`,
+    `    arm_id = "${armId}"`,
+    ...(input.chain.gripper ? [`    gripper_id = "${gripperId}"`] : []),
+    ...(usesBase ? [`    base_id = "${baseId}"`] : []),
+    `    target_frame = "${targetFrameId}"`,
+  ];
+
+  return [
+    `"""HIYELX Standard Program for ${input.machineName}.`,
+    ...(input.intentSummary ? [`Intent: ${input.intentSummary}`] : []),
+    'Run locally with `uv run python <script>.py` (reads api-key.json automatically)."""',
+    ...(savedPoseComment ? [savedPoseComment] : []),
+    `from hiyelx import ${imports.join(", ")}`,
+    ...(wpConsts.length > 0 ? ["", ...wpConsts] : []),
+    "",
+    "",
+    `class ${className}(HiyelxProgram):`,
+    ...classAttrs,
+    "",
+    ...(setupLines.length > 0
+      ? ["    async def setup(self, cell: RobotCell) -> None:", ...setupLines, ""]
+      : []),
+    "    async def run(self, cell: RobotCell) -> None:",
+    ...stepLines,
+    "",
+    "    async def teardown(self, cell: RobotCell) -> None:",
+    `        await cell.go_to_pose("Zero", speed=${defaultSpeedEnum})`,
+    "",
+    "",
+    'if __name__ == "__main__":',
+    `    ${className}.execute()`,
+    "",
+  ].join("\n");
+}
+
 export * from "./routines.ts";
 export * from "./cortex.ts";
 export * from "./frameTree.ts";

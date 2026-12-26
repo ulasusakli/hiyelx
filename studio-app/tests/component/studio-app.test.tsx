@@ -333,7 +333,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
     enterDiscobolusMachine();
 
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
-    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Observe · Forge Physics Verification Twin/ }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Run" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Physics" })).toBeInTheDocument();
@@ -434,7 +434,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
 
     // Open Physics Twin Stage via Command Palette
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
-    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Observe · Forge Physics Verification Twin/ }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
 
     // Quick physics stress-test action: Drop Test Box increments objects count
@@ -452,7 +452,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
 
     // Return to Physics Twin Stage via Command Palette and navigate back to Operate
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
-    fireEvent.click(screen.getByRole("button", { name: /Switch to Operate · Physics Twin Stage/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Observe · Forge Physics Verification Twin/ }));
     fireEvent.click(screen.getByRole("button", { name: /Edit Motion Plan/ }));
     expect(screen.getByLabelText("Kinematics and Motion Laboratory")).toBeInTheDocument();
   });

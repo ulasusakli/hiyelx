@@ -13,14 +13,13 @@ export type StudioViewId =
   | "simulation"
   | "connect"
   | "replay"
-  | "data-flow"
-  | "explorer"
   | "config"
   | "diff"
   | "applications"
   | "dev-env"
-  | "monitor"
-  | "diagnostics";
+  | "monitor";
+
+export type StageThemeMode = "light" | "dark";
 
 /**
  * Transient UI state ONLY (ADR 0002 v1.1 Decision 6).
@@ -32,11 +31,14 @@ interface StudioUiState {
   readonly selectedNodeId: string | null;
   readonly activeEdgeKind: StudioEdgeKind;
   readonly commandPaletteOpen: boolean;
+  readonly stageTheme: StageThemeMode;
   setActiveView: (view: StudioViewId) => void;
   setActiveProfile: (profile: string) => void;
   setSelectedNodeId: (nodeId: string | null) => void;
   setActiveEdgeKind: (kind: StudioEdgeKind) => void;
   setCommandPaletteOpen: (open: boolean) => void;
+  setStageTheme: (theme: StageThemeMode) => void;
+  toggleStageTheme: () => void;
 }
 
 export const useStudioUiStore = create<StudioUiState>((set) => ({
@@ -45,9 +47,13 @@ export const useStudioUiStore = create<StudioUiState>((set) => ({
   selectedNodeId: null,
   activeEdgeKind: "dependency",
   commandPaletteOpen: false,
+  stageTheme: "light",
   setActiveView: (activeView) => set({ activeView }),
   setActiveProfile: (activeProfile) => set({ activeProfile }),
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),
   setActiveEdgeKind: (activeEdgeKind) => set({ activeEdgeKind }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  setStageTheme: (stageTheme) => set({ stageTheme }),
+  toggleStageTheme: () =>
+    set((state) => ({ stageTheme: state.stageTheme === "light" ? "dark" : "light" })),
 }));

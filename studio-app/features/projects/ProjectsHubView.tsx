@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   AlertCircle,
   ArrowUpRight,
   Building2,
@@ -7,6 +8,7 @@ import {
   Copy,
   Cpu,
   Download,
+  History,
   Layers,
   MoreHorizontal,
   Pencil,
@@ -33,6 +35,7 @@ import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
+import { resolveHiyelxSimEngine } from "../configuration/simulationEngines.ts";
 import {
   classifyProjectCategory,
   extractProjectSummary,
@@ -52,23 +55,28 @@ const COMPUTE_LABELS: Readonly<Record<MachineComputeTarget, string>> = {
 function getMachineRuntimeStatus(
   machine: MachineFleetRecord,
   activeProjectId: string,
+  activeMachineId: string | null,
   liveSessions: readonly string[],
   connectedOrigin: string | null,
   hostHealth: HostConnectionHealth | null,
 ): { readonly active: boolean; readonly label: string; readonly tone: "online" | "busy" | "offline" } {
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
+  const isActiveTarget =
+    (activeMachineId !== null && machine.id === activeMachineId) ||
+    machine.projectId === activeProjectId;
   if (hostState === "online") {
     const matchedLive = liveSessions.some(
       (s) => s === machine.slug || s === machine.projectId || s === machine.id,
     );
-    if (matchedLive || machine.projectId === activeProjectId) {
-      return { active: true, label: "ONLINE · 127.0.0.1", tone: "online" };
+    if (matchedLive || isActiveTarget) {
+      const latencyLabel =
+        hostHealth?.latencyMs !== null && hostHealth?.latencyMs !== undefined
+          ? `ONLINE · ${hostHealth.latencyMs} ms`
+          : "ONLINE · 127.0.0.1";
+      return { active: true, label: latencyLabel, tone: "online" };
     }
   }
-  if (
-    (hostState === "connecting" || hostState === "reconnecting") &&
-    machine.projectId === activeProjectId
-  ) {
+  if ((hostState === "connecting" || hostState === "reconnecting") && isActiveTarget) {
     return {
       active: false,
       label: hostState === "connecting" ? "CONNECTING" : "RECONNECTING",
@@ -81,10 +89,14 @@ function getMachineRuntimeStatus(
 export function ProjectsHubView({
   projects,
   activeProjectId,
+  activeMachineId = null,
   deployMode,
   connectedOrigin = null,
   hostHealth = null,
   liveSessions = [],
+  machineRunCountsById = {},
+  machineFaultCountsById = {},
+  dirtyMachineId = null,
   workspaces,
   activeWorkspace,
   locations,
@@ -105,10 +117,14 @@ export function ProjectsHubView({
 }: {
   readonly projects: readonly StoredStudioProject[];
   readonly activeProjectId: string;
+  readonly activeMachineId?: string | null;
   readonly deployMode: StudioDeployMode;
   readonly connectedOrigin?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
   readonly liveSessions?: readonly string[];
+  readonly machineRunCountsById?: Readonly<Record<string, number>>;
+  readonly machineFaultCountsById?: Readonly<Record<string, number>>;
+  readonly dirtyMachineId?: string | null;
   readonly workspaces: readonly Workspace[];
   readonly activeWorkspace: Workspace;
   readonly locations: readonly LocationNode[];
@@ -121,7 +137,7 @@ export function ProjectsHubView({
   readonly onDeleteMachine: (machineId: string) => void;
   readonly onOpenProject: (
     projectId: string,
-    targetView?: "configurator" | "builder" | "kinematics" | "simulation",
+    targetView?: "configurator" | "builder" | "kinematics" | "simulation" | "replay" | "monitor",
   ) => void;
   readonly onCreateFromStarter: (template: StarterTemplate) => void;
   readonly onDuplicateProject: (projectId: string) => void;
@@ -159,6 +175,10 @@ export function ProjectsHubView({
     [activeWorkspace.id, locations],
   );
 
+  const workspaceEngineLabel = resolveHiyelxSimEngine(
+    activeWorkspace.defaultPhysicsEngine,
+  ).brandName;
+
   const workspaceMachines = useMemo(
     () =>
       Object.values(machines)
@@ -169,12 +189,22 @@ export function ProjectsHubView({
           runtimeStatus: getMachineRuntimeStatus(
             machine,
             activeProjectId,
+            activeMachineId,
             liveSessions,
             connectedOrigin,
             hostHealth,
           ),
         })),
-    [activeProjectId, activeWorkspace.id, connectedOrigin, hostHealth, liveSessions, machines, projectById],
+    [
+      activeMachineId,
+      activeProjectId,
+      activeWorkspace.id,
+      connectedOrigin,
+      hostHealth,
+      liveSessions,
+      machines,
+      projectById,
+    ],
   );
 
   const activeLocation = wsLocations.find((l) => l.id === selectedLocationId) ?? null;
@@ -680,6 +710,9 @@ export function ProjectsHubView({
                     const computeLabel =
                       COMPUTE_LABELS[normalizeComputeTarget(machine.computeTarget)];
                     const isBound = Boolean(summary && summary.componentCount > 0);
+                    const runCount = machineRunCountsById[machine.id] ?? 0;
+                    const faultCount = machineFaultCountsById[machine.id] ?? 0;
+                    const hasUnsavedDraft = dirtyMachineId === machine.id;
 
                     function openThisMachine() {
                       if (isRenaming) return;
@@ -723,6 +756,11 @@ export function ProjectsHubView({
                               <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 font-semibold text-rose-700">
                                 <AlertCircle className="h-2.5 w-2.5" aria-hidden="true" />
                                 CONFIG ERROR
+                              </span>
+                            )}
+                            {hasUnsavedDraft && (
+                              <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800 ring-1 ring-amber-200">
+                                DRAFT
                               </span>
                             )}
                           </div>
@@ -800,7 +838,7 @@ export function ProjectsHubView({
                                 Engine
                               </p>
                               <p className="mt-0.5 truncate text-[10.5px] font-medium text-[#111317]">
-                                {summary?.engineLabel ?? "HIYELX Pulse"}
+                                {workspaceEngineLabel}
                               </p>
                             </div>
                             <div className="px-2.5 py-2">
@@ -837,7 +875,36 @@ export function ProjectsHubView({
                             </select>
                           </div>
 
-                          <div className="relative">
+                          <div className="flex items-center gap-1.5">
+                            {runCount > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Open ${machine.name} recorded runs (${runCount})`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onOpenProject(machine.projectId, "replay");
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#e2e5e9] bg-[#fafafa] px-2 py-1 font-mono text-[10px] font-medium text-slate-700 transition hover:border-[#111317] hover:bg-white hover:text-[#111317]"
+                              >
+                                <History className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                                {runCount} {runCount === 1 ? "run" : "runs"}
+                              </button>
+                            )}
+                            {faultCount > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Open ${machine.name} faults (${faultCount})`}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  onOpenProject(machine.projectId, "monitor");
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-1 font-mono text-[10px] font-semibold text-rose-700 transition hover:border-rose-400 hover:bg-rose-100"
+                              >
+                                <Activity className="h-3 w-3" aria-hidden="true" />
+                                {faultCount} {faultCount === 1 ? "fault" : "faults"}
+                              </button>
+                            )}
+                            <div className="relative">
                             <button
                               type="button"
                               aria-label={`Actions for ${machine.name}`}
@@ -918,6 +985,7 @@ export function ProjectsHubView({
                                 </button>
                               </div>
                             )}
+                          </div>
                           </div>
                         </div>
                       </article>

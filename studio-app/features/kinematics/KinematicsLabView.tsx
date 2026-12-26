@@ -8,7 +8,6 @@ import {
   Film,
   Keyboard,
   Link2,
-  Moon,
   PanelRightClose,
   PanelRightOpen,
   Pause,
@@ -17,7 +16,6 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
-  Sun,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -35,6 +33,8 @@ import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
+import { useStudioUiStore } from "../shell/uiStore.ts";
+import { StageViewportToolbar } from "../simulation/StageViewportToolbar.tsx";
 import {
   DEFAULT_CONTROL_TUNING,
   analyzePose,
@@ -45,7 +45,7 @@ import {
   computeCrossBranchClearance,
   computeObstacleClearanceMm,
   extractKinematicGroupsFromRobotConfig,
-  generateMotionPythonCode,
+  generateHiyelxProgramCode,
   generateSmartRoutine,
   getChainMaxReachM,
   getDefaultJointPositions,
@@ -170,6 +170,11 @@ export interface KinematicsLabViewProps {
   readonly robotYaml?: string;
   readonly customDesigns?: readonly LibraryDesignDetail[];
   readonly apiClient?: StudioApiClient | null;
+  /**
+   * When true, the parent shell (`StudioApp`) owns ordered `sync_config` -> `sync_environment`
+   * -> `sync_named_poses` host synchronization, preventing duplicate burst calls.
+   */
+  readonly hostSyncManagedByParent?: boolean;
   readonly liveExternalState?: LiveMachineState | null;
   readonly connectedOrigin?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
@@ -295,6 +300,7 @@ function KinematicsLabWorkspace({
   robotConfig = null,
   robotYaml = "",
   apiClient = null,
+  hostSyncManagedByParent = false,
   liveExternalState = null,
   connectedOrigin = null,
   hostHealth = null,
@@ -401,10 +407,11 @@ function KinematicsLabWorkspace({
   const scene = externalScene ?? fallbackScene;
   const sceneZones = useMemo(() => getSceneZones(scene), [scene]);
 
-  // Clean 2-Pane Operate Layout State (Full-Bleed Light 3D Stage + 3-Tab Right Drawer, Control primary)
+  // Clean 2-Pane Operate Layout State (Full-Bleed 3D Stage + 3-Tab Right Drawer, Control primary)
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
-  const [stageTheme, setStageTheme] = useState<"light" | "dark">("light");
+  const stageTheme = useStudioUiStore((state) => state.stageTheme);
+  const toggleStageTheme = useStudioUiStore((state) => state.toggleStageTheme);
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(true);
   const [inspectorTab, setInspectorTab] = useState<OperateDrawerTab>("control");
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
@@ -466,17 +473,19 @@ function KinematicsLabWorkspace({
   }, [archetype, jointNamesKey, poseStorageKey]);
 
   // Sync Studio's saved poses to StudioHost whenever connected, switching machines, or host finishes config sync
+  // (skipped when StudioApp owns the ordered host sync pipeline to prevent duplicate/racing calls)
   useEffect(() => {
-    if (!isOnline || !apiClient) return;
+    if (hostSyncManagedByParent || !isOnline || !apiClient) return;
     void apiClient
       .sendMachineCommand({
         action: "sync_named_poses",
         poses: serializePosesForHost(savedPosesRef.current),
       })
       .catch(() => {});
-  }, [apiClient, isOnline, poseStorageKey, liveExternalState?.machine_id]);
+  }, [apiClient, hostSyncManagedByParent, isOnline, poseStorageKey, liveExternalState?.machine_id]);
 
   // Sync active Working Environment obstacles & keep-out zones into StudioHost collision planner
+  // (skipped when StudioApp owns the ordered host sync pipeline)
   const envObstaclesPayloadKey = useMemo(
     () =>
       JSON.stringify(
@@ -492,7 +501,7 @@ function KinematicsLabWorkspace({
     [scene],
   );
   useEffect(() => {
-    if (!isOnline || !apiClient) return;
+    if (hostSyncManagedByParent || !isOnline || !apiClient) return;
     const obstacles = toWorkspaceObstacles(scene).map((obs) => ({
       id: obs.id,
       name: obs.name,
@@ -510,7 +519,7 @@ function KinematicsLabWorkspace({
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiClient, isOnline, envObstaclesPayloadKey]);
+  }, [apiClient, hostSyncManagedByParent, isOnline, envObstaclesPayloadKey]);
 
   // Throttled (~15 Hz trailing) 2-way live sync from Operate -> Control back to StudioHost
   const liveSyncTimerRef = useRef<number | null>(null);
@@ -1965,18 +1974,56 @@ function KinematicsLabWorkspace({
   }
 
   const generatedPython = useMemo(() => {
-    const fallbackPose = steps[0]?.joints ?? getDefaultJointPositions(chain);
-    return generateMotionPythonCode(
-      chain,
-      steps.length >= 2 ? steps.map((s) => s.joints) : [fallbackPose, fallbackPose],
-      profile,
-      maxSpeed,
-      space,
-      DEFAULT_CONTROL_TUNING,
-      plannerObstacles,
-      plannerSeed,
+    const armComp = robotConfig?.components.find(
+      (c) => c.model === "sim.arm" || c.model.startsWith("arm."),
     );
-  }, [chain, maxSpeed, plannerObstacles, plannerSeed, profile, space, steps]);
+    const gripComp = robotConfig?.components.find(
+      (c) => c.model === "sim.gripper" || c.model.includes("gripper"),
+    );
+    const baseComp = robotConfig?.components.find(
+      (c) =>
+        c.model === "sim.mobile_base" ||
+        c.model === "sim.wheel_motor" ||
+        c.id.includes("base"),
+    );
+    return generateHiyelxProgramCode({
+      machineName: robotConfig?.robot.name || machineName || chain.label,
+      chain: planningChain,
+      steps,
+      archetype,
+      targetFrameId: activeTargetFrame.id,
+      ...(armComp ? { armId: armComp.id } : {}),
+      ...(gripComp ? { gripperId: gripComp.id } : {}),
+      ...(baseComp ? { baseId: baseComp.id } : {}),
+      space,
+      maxSpeed,
+      programName: runName || `${machineName || chain.id}-sequence`,
+      savedPoseNames: savedPoses.map((p) => p.name),
+      workpieces: scene.workpieces.map((wp) => ({
+        id: wp.id,
+        position: wp.position,
+        sizeM: wp.sizeM,
+        ...(wp.sizeXyz ? { sizeXyz: wp.sizeXyz } : {}),
+        color: wp.color,
+        label: wp.name,
+        shape: wp.shape,
+      })),
+    });
+  }, [
+    activeTargetFrame.id,
+    archetype,
+    chain.id,
+    chain.label,
+    machineName,
+    maxSpeed,
+    planningChain,
+    robotConfig,
+    runName,
+    savedPoses,
+    scene.workpieces,
+    space,
+    steps,
+  ]);
 
   // Deduplicate static Working Environment workpieces when Python SDK takes live ownership of the same ID
   const visibleSceneWorkpieces = useMemo(() => {
@@ -2134,154 +2181,126 @@ function KinematicsLabWorkspace({
             )}
           </div>
 
-          {/* Right Viewport Controls */}
-          <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-[#d6dae0] bg-white/95 p-1 shadow-xs backdrop-blur-md">
-            <button
-              type="button"
-              aria-pressed={showFrames}
-              onClick={() => setShowFrames((v) => !v)}
-              className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
-                showFrames ? "bg-[#111317] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
-              }`}
-            >
-              TF
-            </button>
-            {archetype !== "amr_diff" && (
+          {/* Right Viewport Controls (Unified StageViewportToolbar) */}
+          <StageViewportToolbar
+            cameraPreset={cameraPreset}
+            onSelectCameraPreset={(camId) => {
+              setCameraPreset(camId);
+              setCameraResetTick((t) => t + 1);
+            }}
+            stageTheme={stageTheme}
+            onToggleStageTheme={toggleStageTheme}
+            themeAriaLabel="Toggle 3D stage theme"
+            ariaLabel="Operate 3D viewport camera and theme controls"
+            leading={
               <>
                 <button
                   type="button"
-                  aria-pressed={showDome}
-                  onClick={() => setShowDome((v) => !v)}
+                  aria-pressed={showFrames}
+                  onClick={() => setShowFrames((v) => !v)}
                   className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
-                    showDome ? "bg-[#111317] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
+                    showFrames ? "bg-[#111317] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
                   }`}
                 >
-                  Reach
+                  TF
                 </button>
+                {archetype !== "amr_diff" && (
+                  <>
+                    <button
+                      type="button"
+                      aria-pressed={showDome}
+                      onClick={() => setShowDome((v) => !v)}
+                      className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
+                        showDome ? "bg-[#111317] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
+                      }`}
+                    >
+                      Reach
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={showGhost}
+                      onClick={() => setShowGhost((v) => !v)}
+                      className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
+                        showGhost ? "bg-[#2563eb] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
+                      }`}
+                    >
+                      Ghost
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
-                  aria-pressed={showGhost}
-                  onClick={() => setShowGhost((v) => !v)}
+                  aria-pressed={showTrail}
+                  title="Toggle live 60 FPS motion path trail (Shortcut: T)"
+                  onClick={() => setShowTrail((v) => !v)}
                   className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
-                    showGhost ? "bg-[#2563eb] text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
+                    showTrail ? "bg-sky-600 text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
                   }`}
                 >
-                  Ghost
+                  Trail
                 </button>
               </>
-            )}
-            <button
-              type="button"
-              aria-pressed={showTrail}
-              title="Toggle live 60 FPS motion path trail (Shortcut: T)"
-              onClick={() => setShowTrail((v) => !v)}
-              className={`rounded-lg px-2 py-1 font-mono text-[10px] font-medium transition-colors duration-150 ${
-                showTrail ? "bg-sky-600 text-white" : "text-slate-600 hover:bg-[#f4f5f6]"
-              }`}
-            >
-              Trail
-            </button>
-
-            <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
-
-            {(
-              [
-                { id: "iso" as const, label: "Iso" },
-                { id: "front" as const, label: "Front" },
-                { id: "side" as const, label: "Side" },
-                { id: "top" as const, label: "Top" },
-              ] as const
-            ).map((cam) => (
-              <button
-                key={cam.id}
-                type="button"
-                aria-pressed={cameraPreset === cam.id}
-                onClick={() => {
-                  setCameraPreset(cam.id);
-                  setCameraResetTick((t) => t + 1);
-                }}
-                className={`rounded-lg px-2 py-1 text-[10.5px] font-medium transition-colors duration-150 ${
-                  cameraPreset === cam.id
-                    ? "bg-[#111317] text-white"
-                    : "text-slate-600 hover:bg-[#f4f5f6] hover:text-[#111317]"
-                }`}
-              >
-                {cam.label}
-              </button>
-            ))}
-
-            <div className="mx-0.5 h-4 w-px bg-[#e2e5e9]" />
-
-            <div className="relative">
-              <button
-                type="button"
-                aria-label="Operate keyboard shortcuts"
-                aria-expanded={shortcutsOpen}
-                title="Keyboard shortcuts (Space, 0, 1–3, T, R)"
-                onClick={() => setShortcutsOpen((v) => !v)}
-                className={`grid h-7 w-7 place-items-center rounded-lg transition-colors duration-150 ${
-                  shortcutsOpen
-                    ? "bg-[#111317] text-white"
-                    : "text-slate-500 hover:bg-[#f4f5f6] hover:text-[#111317]"
-                }`}
-              >
-                <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-              {shortcutsOpen && (
-                <div
-                  aria-label="Keyboard shortcuts legend"
-                  className="absolute top-full right-0 z-30 mt-1.5 w-56 space-y-1.5 rounded-xl border border-[#d6dae0] bg-white p-3 text-[10.5px] text-[#111317] shadow-xl"
-                >
-                  <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-                    Keyboard Shortcuts
-                  </p>
-                  {(
-                    [
-                      ["Space", "Safe Stop / Resume"],
-                      ["0", "Move to Zero"],
-                      ["1 – 3", "Move to Saved Pose"],
-                      ["T", "Toggle Motion Trail"],
-                      ["R", "Reset Camera (Iso)"],
-                    ] as const
-                  ).map(([key, desc]) => (
-                    <div key={key} className="flex items-center justify-between gap-2">
-                      <span className="text-slate-600">{desc}</span>
-                      <kbd className="rounded border border-[#d6dae0] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#111317]">
-                        {key}
-                      </kbd>
+            }
+            trailing={
+              <>
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-label="Operate keyboard shortcuts"
+                    aria-expanded={shortcutsOpen}
+                    title="Keyboard shortcuts (Space, 0, 1–3, T, R)"
+                    onClick={() => setShortcutsOpen((v) => !v)}
+                    className={`grid h-7 w-7 place-items-center rounded-lg transition-colors duration-150 ${
+                      shortcutsOpen
+                        ? "bg-[#111317] text-white"
+                        : "text-slate-500 hover:bg-[#f4f5f6] hover:text-[#111317]"
+                    }`}
+                  >
+                    <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  {shortcutsOpen && (
+                    <div
+                      aria-label="Keyboard shortcuts legend"
+                      className="absolute top-full right-0 z-30 mt-1.5 w-56 space-y-1.5 rounded-xl border border-[#d6dae0] bg-white p-3 text-[10.5px] text-[#111317] shadow-xl"
+                    >
+                      <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+                        Keyboard Shortcuts
+                      </p>
+                      {(
+                        [
+                          ["Space", "Safe Stop / Resume"],
+                          ["0", "Move to Zero"],
+                          ["1 – 3", "Move to Saved Pose"],
+                          ["T", "Toggle Motion Trail"],
+                          ["R", "Reset Camera (Iso)"],
+                        ] as const
+                      ).map(([key, desc]) => (
+                        <div key={key} className="flex items-center justify-between gap-2">
+                          <span className="text-slate-600">{desc}</span>
+                          <kbd className="rounded border border-[#d6dae0] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[#111317]">
+                            {key}
+                          </kbd>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
-              )}
-            </div>
 
-            <button
-              type="button"
-              aria-label="Toggle 3D stage theme"
-              title={stageTheme === "light" ? "Switch to dark stage" : "Switch to light stage"}
-              onClick={() => setStageTheme((t) => (t === "light" ? "dark" : "light"))}
-              className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition-colors duration-150 hover:bg-[#f4f5f6] hover:text-[#111317]"
-            >
-              {stageTheme === "light" ? (
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              aria-label={inspectorOpen ? "Collapse motion panel" : "Expand motion panel"}
-              onClick={() => setInspectorOpen((v) => !v)}
-              className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition-colors duration-150 hover:bg-[#f4f5f6] hover:text-[#111317]"
-            >
-              {inspectorOpen ? (
-                <PanelRightClose className="h-4 w-4" aria-hidden="true" />
-              ) : (
-                <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
-              )}
-            </button>
-          </div>
+                <button
+                  type="button"
+                  aria-label={inspectorOpen ? "Collapse motion panel" : "Expand motion panel"}
+                  onClick={() => setInspectorOpen((v) => !v)}
+                  className="grid h-7 w-7 place-items-center rounded-lg text-slate-500 transition-colors duration-150 hover:bg-[#f4f5f6] hover:text-[#111317]"
+                >
+                  {inspectorOpen ? (
+                    <PanelRightClose className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </>
+            }
+          />
         </div>
 
         {/* Floating Top-Left World Frame & Object Tree Overlay */}
