@@ -239,13 +239,12 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.queryByLabelText("Configuration mode rail")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Machine Multi-Part Tree Bar")).not.toBeInTheDocument();
 
-    // Topology tab opens Hardware & Local Host Topology without duplicate PythonConnectPanel
+    // Topology tab opens Hardware & Local Host Topology without duplicate PythonConnectPanel or dead Cloud relay
     fireEvent.click(within(modeSwitcher).getByRole("tab", { name: "Topology" }));
     expect(screen.getByLabelText("Machine Connection Flowchart")).toBeInTheDocument();
     expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
     expect(screen.queryByLabelText("Connect Python to Your Machine")).not.toBeInTheDocument();
-    expect(screen.getByText("HIYELX Cloud")).toBeInTheDocument();
-    expect(screen.getByText("Not Active")).toBeInTheDocument();
+    expect(screen.queryByText("HIYELX Cloud")).not.toBeInTheDocument();
     expect(screen.getByText("Direct Local Link")).toBeInTheDocument();
   });
 
@@ -256,7 +255,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("tab", { name: "Topology" }));
     expect(screen.getByLabelText("Connection Topology Canvas")).toBeInTheDocument();
     expect(screen.getByLabelText("Connection preflight status")).toHaveTextContent(
-      /hiyelx\.yaml v3 Valid/,
+      /robot\.yaml Valid/,
     );
     expect(screen.getByLabelText("Connection preflight status")).toHaveTextContent(
       /Local-First · safe_stop\(\) Ready/,
@@ -266,13 +265,11 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.queryByRole("radiogroup", { name: "HIYELX Simulation Engine" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Inherited Workspace Simulation Engine")).toHaveTextContent("HIYELX Pulse");
 
-    // Compute Host selector: Local Runtime active, Edge Hardware locked in Pre-Seed
-    const computeGroup = screen.getByRole("group", { name: "Compute Host" });
-    const localBtn = within(computeGroup).getByRole("button", { name: /Local Runtime/ });
-    const edgeBtn = within(computeGroup).getByRole("button", { name: /Edge Hardware/ });
-    expect(localBtn).toHaveAttribute("aria-pressed", "true");
-    expect(edgeBtn).toBeDisabled();
-    expect(edgeBtn).toHaveTextContent("Locked · Pre-Seed");
+    // Honest Local-First Compute Host badge (zero disabled Edge Hardware teaser button)
+    const computeCard = screen.getByLabelText("Compute Host");
+    expect(computeCard).toHaveTextContent("Local Runtime");
+    expect(computeCard).toHaveTextContent("127.0.0.1");
+    expect(screen.queryByRole("button", { name: /Edge Hardware/ })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Local Host Address")).toHaveValue("127.0.0.1");
     expect(screen.getByText("Local StudioHost CLI")).toBeInTheDocument();
 
@@ -282,11 +279,6 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByLabelText("Topology host live status")).toHaveTextContent("Offline · Not connected");
     expect(screen.getByRole("button", { name: "Toggle machine connection status" })).toHaveTextContent("OFFLINE");
 
-    // Clicking disabled Edge Hardware leaves host unchanged
-    fireEvent.click(edgeBtn);
-    expect(localBtn).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByLabelText("Local Host Address")).toHaveValue("127.0.0.1");
-
     // Inspect HIYELX Studio node -> external host form collapsed by default, opens on click
     fireEvent.click(screen.getByRole("button", { name: "Inspect HIYELX Studio node" }));
     expect(screen.getByText("StudioHost Offline")).toBeInTheDocument();
@@ -294,10 +286,8 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(screen.getByRole("button", { name: "Attach External Local Host" }));
     expect(screen.getByLabelText("StudioHost Launch URL")).toBeInTheDocument();
 
-    // Inspect HIYELX Cloud node -> honest Local-First bypassed status
-    fireEvent.click(screen.getByRole("button", { name: "Inspect HIYELX Cloud node" }));
-    expect(screen.getByText("v2.0 Roadmap")).toBeInTheDocument();
-    expect(screen.getByText(/Local-First Active\./)).toBeInTheDocument();
+    // Dead HIYELX Cloud node is removed from Local-First Topology
+    expect(screen.queryByRole("button", { name: "Inspect HIYELX Cloud node" })).not.toBeInTheDocument();
 
     // Attach a new Sub-Part in Simulation: ONLY Part Name required (no manual hostname or tick rate!)
     fireEvent.click(screen.getByRole("button", { name: "Add Sub / Remote Part" }));
@@ -1075,9 +1065,9 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     const connect = screen.getByLabelText("Connect Python to Your Machine");
     expect(within(connect).getByLabelText("Connect host live status")).toHaveTextContent("OFFLINE");
     const steps = within(connect).getByLabelText("Connect onboarding steps");
-    expect(steps).toHaveTextContent("Connect StudioHost");
-    expect(steps).toHaveTextContent("Setup IDE & Key");
-    expect(steps).toHaveTextContent("First Movement");
+    expect(steps).toHaveTextContent("Attach StudioHost");
+    expect(steps).toHaveTextContent("Save api-key.json & SDK");
+    expect(steps).toHaveTextContent("Verify & First Movement");
     expect(within(connect).getByLabelText("Connect launch URL")).toBeInTheDocument();
     expect(within(connect).getByRole("button", { name: "Download api-key.json" })).toBeInTheDocument();
 
@@ -1095,18 +1085,11 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     fireEvent.click(within(sourceTabs).getByRole("tab", { name: "PyPI" }));
     expect(step2).toHaveTextContent("uv add hiyelx");
 
-    // Live robot quick actions are strictly locked while StudioHost is OFFLINE
+    // Step 3 stays clean while OFFLINE (no disabled Wave Test / Safe Stop clutter)
     const sandbox = within(connect).getByLabelText("Live API verification sandbox");
-    expect(sandbox).toHaveTextContent("Sandbox Locked · Offline");
-    expect(within(sandbox).getByRole("button", { name: "Wave Test" })).toBeDisabled();
-    expect(within(sandbox).getByRole("button", { name: "Safe Stop" })).toBeDisabled();
-
-    // Docs link points to hiyelx.com/documents
-    expect(
-      within(connect)
-        .getAllByRole("link", { name: /docs|hiyelx\.com\/documents/i })
-        .some((el) => el.getAttribute("href") === "https://hiyelx.com/documents"),
-    ).toBe(true);
+    expect(sandbox).toHaveTextContent("Attach StudioHost in Step 01 to run live smoke tests");
+    expect(within(sandbox).queryByRole("button", { name: "Wave Test" })).not.toBeInTheDocument();
+    expect(within(sandbox).queryByRole("button", { name: "Safe Stop" })).not.toBeInTheDocument();
 
     // Focused 3 starter templates: Hello Robot, Basic Pick & Place (HIYELX Coding Standard), Quickstart CLI
     const recipeTabs = within(connect).getByRole("tablist", {

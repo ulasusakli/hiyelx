@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   liveMachineStateSchema,
@@ -188,7 +188,7 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     expect(end.joint_2).toBeCloseTo(-0.7854, 4);
   });
 
-  it("renders honest OFFLINE and ONLINE states in MachineStatusPopover with IDE copy-paste tabs and launch URL attach", () => {
+  it("renders honest OFFLINE and ONLINE states in MachineStatusPopover with Ping feedback, Reconnect, and api-key.json actions", async () => {
     const machine = createMachineRecord({
       machineName: "Palletizer 101",
       workspaceId: "ws-local",
@@ -239,11 +239,15 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     fireEvent.click(within(dialog).getByRole("button", { name: /Attach/i }));
     expect(onConnect).toHaveBeenCalledWith("http://127.0.0.1:8765/app/#capability=tok123");
 
+    const onPing = vi.fn().mockResolvedValue({ ok: true, latencyMs: 7, hostVersion: "0.9.0" });
+    const onReconnect = vi.fn();
+
     // Switch to live connected StudioHost state
     rerender(
       <MachineStatusPopover
         machine={machine}
         connectedOrigin="http://127.0.0.1:8765"
+        lastLaunchUrl="http://127.0.0.1:8765/app/#capability=live-capability-token-43chars-example-00000"
         hostHealth={{
           status: "online",
           latencyMs: 12,
@@ -257,6 +261,8 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
         resourceCount={2}
         frameCount={2}
         liveExternalState={makeLiveState()}
+        onPingHost={onPing}
+        onReconnectHost={onReconnect}
         onOpenSetupInstructions={onSetup}
         onConnectLaunchUrl={onConnect}
         onDisconnectHost={onDisconnect}
@@ -271,10 +277,24 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     expect(liveDialog).toHaveTextContent("Host v0.9.0");
     expect(liveDialog).toHaveTextContent("HIYELX Forge · 500 Hz");
     expect(liveDialog).toHaveTextContent("127.0.0.1:8765");
+    expect(liveDialog).toHaveTextContent("2 resources · 2 frames");
     expect(liveDialog).toHaveTextContent("world.set:held-box-1");
     expect(liveDialog).toHaveTextContent("2 obj");
     expect(liveDialog).toHaveTextContent("Python SDK");
 
+    // Streamlined popover has zero .env / connect.py dark snippet clutter
+    expect(within(liveDialog).queryByRole("tablist", { name: "IDE connection files" })).not.toBeInTheDocument();
+
+    // Ping triggers real health check and renders explicit inline Pong RTT feedback
+    fireEvent.click(within(liveDialog).getByRole("button", { name: /^Ping$/i }));
+    await waitFor(() => {
+      expect(onPing).toHaveBeenCalledTimes(1);
+      expect(within(liveDialog).getByLabelText("Host ping feedback")).toHaveTextContent(
+        "Pong · 7 ms RTT · Host v0.9.0",
+      );
+    });
+
+    // Canonical api-key.json 1-click Copy matches Connect tab format
     fireEvent.click(within(liveDialog).getByRole("button", { name: "Copy api-key.json" }));
     expect(writeText).toHaveBeenCalledTimes(1);
     const copiedJson = JSON.parse(writeText.mock.calls[0]![0] as string) as Record<string, string>;
@@ -282,18 +302,32 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     expect(copiedJson.key_id).toBe("machine-default");
     expect(copiedJson.key).toBe("live-capability-token-43chars-example-00000");
 
-    // Verify .env and connect.py IDE copy-paste tabs
-    const ideTabs = within(liveDialog).getByRole("tablist", { name: "IDE connection files" });
-    fireEvent.click(within(ideTabs).getByRole("tab", { name: ".env" }));
-    expect(within(liveDialog).getByLabelText("IDE snippet preview")).toHaveTextContent(
-      'HIYELX_MACHINE_ADDRESS="http://127.0.0.1:8765"',
+    // Reconnect 1-click flow when offline with a previous session URL
+    rerender(
+      <MachineStatusPopover
+        machine={machine}
+        connectedOrigin={null}
+        lastLaunchUrl="http://127.0.0.1:8765/app/#capability=live-capability-token-43chars-example-00000"
+        hostHealth={null}
+        capabilityToken={null}
+        connectionError={null}
+        physicsEngine="mujoco"
+        resourceCount={2}
+        frameCount={2}
+        liveExternalState={null}
+        onPingHost={onPing}
+        onReconnectHost={onReconnect}
+        onOpenSetupInstructions={onSetup}
+        onConnectLaunchUrl={onConnect}
+        onDisconnectHost={onDisconnect}
+      />,
     );
-    fireEvent.click(within(ideTabs).getByRole("tab", { name: "connect.py" }));
-    expect(within(liveDialog).getByLabelText("IDE snippet preview")).toHaveTextContent(
-      'await Machine.connect(api_key_file="api-key.json")',
-    );
+    const offlineReconnectDialog = screen.getByRole("dialog", { name: "Machine live connection status" });
+    expect(offlineReconnectDialog).toHaveTextContent("Previous session available");
+    fireEvent.click(within(offlineReconnectDialog).getByRole("button", { name: /^Reconnect$/i }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(within(liveDialog).getByRole("button", { name: /View setup instructions/i }));
+    fireEvent.click(within(offlineReconnectDialog).getByRole("button", { name: /Open Connect/i }));
     expect(onSetup).toHaveBeenCalledTimes(1);
 
     // resolveEffectiveHostState never reports online when connectedOrigin is null or health is offline
@@ -395,7 +429,7 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
 
     const dialog = screen.getByRole("dialog", { name: "Machine live connection status" });
     expect(dialog).toHaveTextContent(/-main/);
-    fireEvent.click(within(dialog).getByRole("button", { name: /View setup instructions/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Open Connect/i }));
 
     expect(screen.getByLabelText("Machine Python Connect View")).toBeInTheDocument();
     expect(screen.getByLabelText("Connect Python to Your Machine")).toBeInTheDocument();

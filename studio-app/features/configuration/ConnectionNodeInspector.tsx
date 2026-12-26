@@ -5,15 +5,14 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CloudOff,
   Copy,
   Cpu,
   GitBranch,
   Globe,
   Laptop,
   Link2,
-  Lock,
   Plus,
+  RefreshCw,
   Server,
   Sparkles,
   Trash2,
@@ -59,6 +58,7 @@ interface ConnectionNodeInspectorProps {
   readonly workspaceRemoteMachines: readonly WorkspaceRemoteMachineOption[];
   readonly robotConfig: RobotConfig | null;
   readonly connectedOrigin: string | null;
+  readonly lastLaunchUrl?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
   readonly connectionError: string | null;
   readonly apiClient?: StudioApiClient | null;
@@ -70,6 +70,7 @@ interface ConnectionNodeInspectorProps {
     readonly hostVersion?: string;
     readonly error?: string;
   }>;
+  readonly onReconnectHost?: () => void;
   readonly onConnectLaunchUrl: (url: string) => void;
   readonly onDisconnectLiveHost: () => void;
   readonly onChangeComputeTarget?: (target: MachineComputeTarget) => void;
@@ -115,12 +116,14 @@ export function ConnectionNodeInspector({
   workspaceRemoteMachines,
   robotConfig,
   connectedOrigin,
+  lastLaunchUrl = null,
   hostHealth = null,
   connectionError,
   apiClient = null,
   forgeKernelStatus = null,
   cliStartCommand,
   onPingHost,
+  onReconnectHost,
   onConnectLaunchUrl,
   onDisconnectLiveHost,
   onChangeComputeTarget,
@@ -134,6 +137,7 @@ export function ConnectionNodeInspector({
 }: ConnectionNodeInspectorProps) {
   void computeTarget;
   void robotConfig;
+  void onChangeComputeTarget;
   const [launchUrlInput, setLaunchUrlInput] = useState("");
   const [mainLaunchUrlInput, setMainLaunchUrlInput] = useState("");
   const [externalHostOpen, setExternalHostOpen] = useState(false);
@@ -423,27 +427,7 @@ export function ConnectionNodeInspector({
         </div>
       )}
 
-      {/* NODE 2: HIYELX Cloud (Bypassed) */}
-      {selectedNode === "cloud" && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CloudOff className="h-4 w-4 text-slate-400" aria-hidden="true" />
-              <h3 className="text-xs font-semibold text-slate-950">HIYELX Cloud</h3>
-            </div>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600">
-              v2.0 Roadmap
-            </span>
-          </div>
-          <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-600">
-            <strong className="text-slate-800">Local-First Active.</strong> Cloud relay is
-            bypassed. Robot runtimes operate 100% locally without internet or external control
-            planes.
-          </div>
-        </div>
-      )}
-
-      {/* NODE 3 & 4: Main Part / Sub-Part / Remote Part */}
+      {/* NODE 2 & 3: Main Part / Sub-Part / Remote Part */}
       {selectedNode !== "add_part" && selectedPart && (
         <div className="space-y-3.5">
           <div className="flex items-center gap-2.5">
@@ -470,7 +454,7 @@ export function ConnectionNodeInspector({
               </h3>
               <p className="truncate font-mono text-[10px] text-slate-400">
                 {selectedPart.role === "main"
-                  ? "Main Part"
+                  ? "Main Host"
                   : selectedPart.role === "sub_part"
                     ? "Sub-Part"
                     : "Remote Part"}{" "}
@@ -479,72 +463,25 @@ export function ConnectionNodeInspector({
             </div>
           </div>
 
-          {/* MAIN PART: Compute Host + Live Status + Read-Only Workspace Simulation Engine */}
+          {/* MAIN PART: Execution Mode + Live Host Health + Read-Only Workspace Engine */}
           {selectedPart.role === "main" && (
             <div className="space-y-3">
-              {/* 1. Compute Host (Pre-Seed: Local Runtime locked, Edge Hardware post Pre-Seed) */}
-              <div>
-                <p className="text-[11px] font-semibold text-slate-700">Compute Host</p>
-                <div
-                  role="group"
-                  aria-label="Compute Host"
-                  className="mt-1 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5"
-                >
-                  {(
-                    [
-                      {
-                        id: "local-runtime" as const,
-                        label: "Local Runtime",
-                        hint: "127.0.0.1",
-                      },
-                      {
-                        id: "edge-hardware" as const,
-                        label: "Edge Hardware",
-                        hint: "Locked · Pre-Seed",
-                      },
-                    ] as const
-                  ).map((target) => {
-                    const locked = target.id === "edge-hardware";
-                    const active = !locked;
-                    return (
-                      <button
-                        key={target.id}
-                        type="button"
-                        aria-pressed={active}
-                        aria-disabled={locked}
-                        disabled={locked}
-                        title={
-                          locked
-                            ? "Edge Hardware is locked during Pre-Seed. Run locally on 127.0.0.1."
-                            : undefined
-                        }
-                        onClick={() => {
-                          if (locked) return;
-                          setPingResult(null);
-                          if (onChangeComputeTarget) {
-                            onChangeComputeTarget("local-runtime");
-                          } else {
-                            onUpdateRobotMetadata({ backend: "sim" });
-                          }
-                          onStatusMessage("Using Local Runtime (127.0.0.1).");
-                        }}
-                        className={`rounded-lg px-2 py-1.5 text-center transition ${
-                          locked
-                            ? "cursor-not-allowed bg-slate-100/70 text-slate-400 opacity-70"
-                            : "bg-white text-[#111317] shadow-2xs"
-                        }`}
-                      >
-                        <span className="inline-flex items-center justify-center gap-1 text-[11px] font-semibold">
-                          {target.label}
-                          {locked && <Lock className="h-2.5 w-2.5" aria-hidden="true" />}
-                        </span>
-                        <span className="block font-mono text-[9px] text-slate-400">
-                          {target.hint}
-                        </span>
-                      </button>
-                    );
-                  })}
+              {/* 1. Honest Local-First Execution Mode Badge (no dead locked toggles) */}
+              <div
+                aria-label="Compute Host"
+                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2"
+              >
+                <div>
+                  <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Compute Host
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] font-semibold text-[#111317]">
+                    Local Runtime
+                  </p>
                 </div>
+                <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                  127.0.0.1
+                </span>
               </div>
 
               {/* 2. Real Host Health Monitor (Verified against StudioHost — zero fake toggles) */}
@@ -638,37 +575,56 @@ export function ConnectionNodeInspector({
                     </button>
                   </div>
                 ) : (
-                  <form
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      if (mainLaunchUrlInput.trim()) {
-                        onConnectLaunchUrl(mainLaunchUrlInput.trim());
-                      }
-                    }}
-                    className="space-y-1.5"
-                  >
-                    <p className="text-[10px] leading-snug text-slate-500">
-                      Run the CLI below and paste the Launch URL to verify connectivity.
-                    </p>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        aria-label="Main host launch URL"
-                        value={mainLaunchUrlInput}
-                        onChange={(event) => setMainLaunchUrlInput(event.target.value)}
-                        placeholder="http://127.0.0.1:8765/app/#capability=..."
-                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-900 outline-none focus:border-[#111317]"
-                      />
+                  <div className="space-y-2">
+                    {lastLaunchUrl && (
                       <button
-                        type="submit"
-                        disabled={!mainLaunchUrlInput.trim()}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#111317] px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-blue-600 disabled:bg-slate-300"
+                        type="button"
+                        onClick={() => {
+                          setPingResult(null);
+                          if (onReconnectHost) {
+                            onReconnectHost();
+                          } else {
+                            onConnectLaunchUrl(lastLaunchUrl);
+                          }
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#111317] px-2.5 py-1.5 text-[10.5px] font-semibold text-white transition hover:bg-blue-600"
                       >
-                        <Link2 className="h-2.5 w-2.5" aria-hidden="true" />
-                        Attach
+                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        Reconnect Previous Host
                       </button>
-                    </div>
-                  </form>
+                    )}
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        if (mainLaunchUrlInput.trim()) {
+                          onConnectLaunchUrl(mainLaunchUrlInput.trim());
+                        }
+                      }}
+                      className="space-y-1.5"
+                    >
+                      <p className="text-[10px] leading-snug text-slate-500">
+                        Run the CLI below and paste the Launch URL to verify connectivity.
+                      </p>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          aria-label="Main host launch URL"
+                          value={mainLaunchUrlInput}
+                          onChange={(event) => setMainLaunchUrlInput(event.target.value)}
+                          placeholder="http://127.0.0.1:8765/app/#capability=..."
+                          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[9.5px] text-slate-900 outline-none focus:border-[#111317]"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!mainLaunchUrlInput.trim()}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#111317] px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-blue-600 disabled:bg-slate-300"
+                        >
+                          <Link2 className="h-2.5 w-2.5" aria-hidden="true" />
+                          Attach
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 )}
 
                 {connectionError && !isOnline && (

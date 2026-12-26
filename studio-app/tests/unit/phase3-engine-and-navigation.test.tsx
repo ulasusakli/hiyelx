@@ -78,10 +78,14 @@ describe("Phase 3 — Single Workspace Physics Engine Authority & Clean Navigati
       }),
     );
 
-    // Go to Observe -> Replay and click Replay in Forge
+    // Go to Observe -> Replay (Replay in Forge is hidden until Forge is active)
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     expect(screen.getByRole("img", { name: "3D Run Replay Stage" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Replay in Forge/i }));
+    expect(screen.queryByRole("button", { name: /Replay in Forge/i })).not.toBeInTheDocument();
+
+    // Open Forge Verification via Command Palette
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Observe · Forge Physics Verification Twin/ }));
 
     // Top navigation stays on Observe (NOT Operate), with Forge Verification contextual badge
     const primaryNav = screen.getByRole("navigation", { name: "Primary studio sections" });
@@ -108,9 +112,11 @@ describe("Phase 3 — Single Workspace Physics Engine Authority & Clean Navigati
     const engineSelect = screen.getByLabelText("Simulation physics engine") as HTMLSelectElement;
     const optionValues = Array.from(engineSelect.options).map((opt) => opt.value);
     expect(optionValues).toEqual(["kinematic", "mujoco"]);
-    expect(engineSelect.value).toBe("mujoco");
+    expect(engineSelect.value).toBe("kinematic");
 
-    // Switching back to Pulse inside Forge Physics syncs Workspace Settings cleanly
+    // Switching to Forge then back to Pulse inside Forge Physics syncs Workspace Settings cleanly
+    fireEvent.change(engineSelect, { target: { value: "mujoco" } });
+    expect(engineSelect.value).toBe("mujoco");
     fireEvent.change(engineSelect, { target: { value: "kinematic" } });
     expect(engineSelect.value).toBe("kinematic");
 

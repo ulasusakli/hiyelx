@@ -130,12 +130,6 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
 
     const connectSection = screen.getByLabelText("Connect Python to Your Machine");
     expect(connectSection).toHaveTextContent("uv init palletizer-101-app");
-    expect(within(connectSection).getByLabelText("Machine connection address")).toHaveTextContent(
-      /sim:\/\/palletizer-101/,
-    );
-    expect(within(connectSection).getByLabelText("Machine local API key")).toHaveTextContent(
-      /^hx_local_/,
-    );
     const connectPreview = within(connectSection).getByLabelText("Python connect script preview");
     expect(connectPreview).toHaveTextContent("HiyelxProgram");
     expect(connectPreview).toHaveTextContent('arm_id = "arm-1"');
@@ -143,6 +137,9 @@ describe("v1.22 Viam-Inspired Composable Frame Tree (World -> Arm -> Gripper) & 
     expect(connectPreview).toHaveTextContent('target_frame = "gripper-1"');
     expect(within(connectSection).getByLabelText("API key JSON preview")).toHaveTextContent(
       '"key_id": "machine-default"',
+    );
+    expect(within(connectSection).getByLabelText("API key JSON preview")).toHaveTextContent(
+      '"address": "http://127.0.0.1:8765"',
     );
 
     fireEvent.click(within(connectSection).getByRole("button", { name: /Ping Machine/i }));

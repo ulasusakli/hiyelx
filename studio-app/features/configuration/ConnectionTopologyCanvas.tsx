@@ -1,5 +1,4 @@
 import {
-  CloudOff,
   GitBranch,
   Globe,
   Laptop,
@@ -19,7 +18,7 @@ import {
 } from "../shell/hostHealth.ts";
 import { formatSimulationHost, resolveHiyelxSimEngine } from "./simulationEngines.ts";
 
-export type ConnectionNodeSelection = "studio" | "cloud" | "main" | "add_part" | string;
+export type ConnectionNodeSelection = "studio" | "main" | "add_part" | string;
 
 interface ConnectionTopologyCanvasProps {
   readonly machine: MachineFleetRecord;
@@ -34,25 +33,24 @@ interface ConnectionTopologyCanvasProps {
   readonly onSelectNode: (node: ConnectionNodeSelection) => void;
 }
 
-const STUDIO_X = 28;
-const STUDIO_W = 214;
+const STUDIO_X = 32;
+const STUDIO_W = 224;
 const STUDIO_H = 148;
 
-const BRIDGE_X = 288;
-const BRIDGE_W = 212;
-const CLOUD_H = 92;
+const BRIDGE_X = 286;
+const BRIDGE_W = 200;
 
-const MAIN_X = 546;
-const MAIN_W = 228;
-const MAIN_H = 160;
+const MAIN_X = 516;
+const MAIN_W = 238;
+const MAIN_H = 156;
 
-const PARTS_X = 834;
-const PARTS_W = 226;
+const PARTS_X = 816;
+const PARTS_W = 232;
 const PART_CARD_H = 82;
 const PART_GAP = 12;
 const ADD_PART_H = 44;
 
-const CANVAS_W = PARTS_X + PARTS_W + 28;
+const CANVAS_W = PARTS_X + PARTS_W + 32;
 const PAD_Y = 34;
 
 export function ConnectionTopologyCanvas({
@@ -72,25 +70,18 @@ export function ConnectionTopologyCanvas({
     attachedParts.length * PART_CARD_H +
     attachedParts.length * PART_GAP +
     ADD_PART_H;
-  const contentH = Math.max(MAIN_H + 36, partsStackH);
+  const contentH = Math.max(MAIN_H + 32, partsStackH);
   const canvasH = contentH + PAD_Y * 2;
   const centerY = Math.round(canvasH / 2);
 
   const studioTop = centerY - Math.round(STUDIO_H / 2);
   const mainTop = centerY - Math.round(MAIN_H / 2);
-  const cloudTop = Math.max(PAD_Y - 4, centerY - 104);
-  const localLinkY = centerY + 34;
   const partsStartY = Math.round((canvasH - partsStackH) / 2);
 
   const studioRightX = STUDIO_X + STUDIO_W;
   const mainLeftX = MAIN_X;
   const mainRightX = MAIN_X + MAIN_W;
-  const cloudLeftX = BRIDGE_X;
-  const cloudRightX = BRIDGE_X + BRIDGE_W;
-  const cloudCenterY = cloudTop + Math.round(CLOUD_H / 2);
 
-  // Pre-Seed lock: all machines execute on Local Runtime (127.0.0.1).
-  const isHardware = false;
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
   const isBusy = hostState === "connecting" || hostState === "reconnecting";
@@ -99,9 +90,11 @@ export function ConnectionTopologyCanvas({
     isOnline && connectedOrigin
       ? connectedOrigin.replace(/^https?:\/\//, "")
       : mainPart.host || "127.0.0.1";
+  const latencySuffix =
+    isOnline && hostHealth?.latencyMs != null ? ` · ${hostHealth.latencyMs} ms` : "";
   const statusLabel =
     isOnline
-      ? "ONLINE"
+      ? `ONLINE${latencySuffix}`
       : hostState === "connecting"
         ? "CONNECTING"
         : hostState === "reconnecting"
@@ -121,7 +114,7 @@ export function ConnectionTopologyCanvas({
       aria-label="Connection Topology Canvas"
       className="overflow-hidden rounded-2xl border border-[#e2e5e9] bg-white shadow-2xs"
     >
-      {/* Subtle Engineering Canvas Header Strip */}
+      {/* Clean Engineering Canvas Header Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#eceef1] bg-[#fafafa] px-5 py-2.5">
         <div className="flex items-center gap-2.5">
           <span className="relative flex h-2 w-2" aria-hidden="true">
@@ -138,10 +131,10 @@ export function ConnectionTopologyCanvas({
           <span className="h-3 w-px bg-slate-200" aria-hidden="true" />
           <span className="font-mono text-[10.5px] text-slate-500">
             {isOnline && connectedOrigin
-              ? `Direct SSE · ${connectedOrigin}`
+              ? `Direct Loopback · ${mainDisplayHost}${latencySuffix}`
               : isBusy
                 ? `${mainDisplayHost} · ${statusLabel}…`
-                : `${mainDisplayHost} · Not connected (${simEngine.brandName})`}
+                : `${mainDisplayHost} · Offline (${simEngine.brandName})`}
           </span>
         </div>
 
@@ -219,42 +212,21 @@ export function ConnectionTopologyCanvas({
                 markerHeight="5"
                 orient="auto"
               >
-                <path d="M 1 2 L 8 5 L 1 8 z" fill="#cbd5e1" />
+                <path d="M 1 2 L 8 5 L 1 8 z" fill="#94a3b8" />
               </marker>
             </defs>
 
-            {/* Bypassed Cloud Relay Arcs (Studio -> Cloud -> Main Part) */}
+            {/* Primary Direct Local Link (Studio -> Main Host) */}
             <path
-              d={`M ${studioRightX} ${centerY - 30} C ${studioRightX + 26} ${centerY - 30}, ${cloudLeftX - 24} ${cloudCenterY}, ${cloudLeftX} ${cloudCenterY}`}
-              fill="none"
-              stroke="#cbd5e1"
-              strokeWidth="1.5"
-              strokeDasharray="4 4"
-            />
-            <path
-              d={`M ${cloudRightX} ${cloudCenterY} C ${cloudRightX + 24} ${cloudCenterY}, ${mainLeftX - 26} ${centerY - 30}, ${mainLeftX - 4} ${centerY - 30}`}
-              fill="none"
-              stroke="#cbd5e1"
-              strokeWidth="1.5"
-              strokeDasharray="4 4"
-              markerEnd="url(#conn-arrow-slate)"
-            />
-
-            {/* Primary Active Direct Local Link (Studio -> Main Part) */}
-            <path
-              d={`M ${studioRightX} ${localLinkY} C ${studioRightX + 34} ${localLinkY}, ${mainLeftX - 34} ${localLinkY}, ${mainLeftX - 5} ${localLinkY}`}
+              d={`M ${studioRightX} ${centerY} L ${mainLeftX - 6} ${centerY}`}
               fill="none"
               stroke={isOnline ? "#10b981" : isBusy ? "#f59e0b" : "#94a3b8"}
               strokeWidth="2.25"
               strokeDasharray={isOnline ? undefined : "6 4"}
-              markerEnd={
-                isOnline
-                  ? "url(#conn-arrow-emerald)"
-                  : "url(#conn-arrow-slate)"
-              }
+              markerEnd={isOnline ? "url(#conn-arrow-emerald)" : "url(#conn-arrow-slate)"}
             />
 
-            {/* Branching Curves: Main Part -> Each Sub-Part & Remote Part */}
+            {/* Branching Curves: Main Host -> Each Sub-Part & Remote Part */}
             {attachedParts.map((part, idx) => {
               const targetY =
                 partsStartY + idx * (PART_CARD_H + PART_GAP) + Math.round(PART_CARD_H / 2);
@@ -315,7 +287,6 @@ export function ConnectionTopologyCanvas({
                   : "border-slate-200 bg-white hover:border-blue-300"
               }`}
             >
-              {/* Output port anchor */}
               <span
                 aria-hidden="true"
                 className={`absolute -right-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white shadow-2xs ${
@@ -341,65 +312,30 @@ export function ConnectionTopologyCanvas({
                     }`}
                     aria-hidden="true"
                   />
-                  {isOnline ? "SSE LIVE" : isBusy ? "SYNCING" : "IDLE"}
+                  {isOnline ? "LIVE" : isBusy ? "SYNCING" : "IDLE"}
                 </span>
               </div>
               <div>
                 <p className="text-xs font-semibold text-slate-950">HIYELX Studio</p>
                 <p
-                  title={connectedOrigin ?? "127.0.0.1 · Local Host"}
+                  title={connectedOrigin ?? "127.0.0.1 · Local Console"}
                   className="mt-0.5 truncate font-mono text-[10px] text-slate-500"
                 >
-                  {connectedOrigin ?? "127.0.0.1 · Local Host"}
+                  {connectedOrigin ?? "127.0.0.1 · Local Console"}
                 </p>
               </div>
               <p className="text-[10px] leading-snug text-slate-400">
-                Direct loopback console &amp; live telemetry link.
+                Web workbench &amp; live telemetry client.
               </p>
             </button>
           </div>
 
-          {/* NODE 2A: HIYELX Cloud (Bypassed Relay) */}
+          {/* Direct Local Link Pill centered directly on the link */}
           <div
             style={{
               position: "absolute",
               left: BRIDGE_X,
-              top: cloudTop,
-              width: BRIDGE_W,
-              height: CLOUD_H,
-            }}
-          >
-            <button
-              type="button"
-              aria-label="Inspect HIYELX Cloud node"
-              onClick={() => onSelectNode("cloud")}
-              className={`flex h-full w-full flex-col justify-between rounded-2xl border-2 border-dashed p-3.5 text-left transition ${
-                selectedNode === "cloud"
-                  ? "border-blue-500 bg-blue-50/35 ring-4 ring-blue-500/10"
-                  : "border-slate-300/90 bg-slate-50/90 hover:border-slate-400"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-                  <CloudOff className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                  HIYELX Cloud
-                </span>
-                <span className="rounded-full bg-slate-200/80 px-2 py-0.5 font-mono text-[9px] font-semibold text-slate-600">
-                  Not Active
-                </span>
-              </div>
-              <p className="text-[10px] leading-relaxed text-slate-500">
-                Post-Seed remote fleet relay. Bypassed in Local-First mode.
-              </p>
-            </button>
-          </div>
-
-          {/* NODE 2B: Direct Local Link Pill centered directly on the green SVG link */}
-          <div
-            style={{
-              position: "absolute",
-              left: BRIDGE_X,
-              top: localLinkY - 14,
+              top: centerY - 14,
               width: BRIDGE_W,
             }}
             className="pointer-events-none flex flex-col items-center gap-1"
@@ -416,12 +352,16 @@ export function ConnectionTopologyCanvas({
               <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
               Direct Local Link
             </span>
-            <span className="rounded bg-white/85 px-1.5 font-mono text-[9.5px] text-slate-400">
-              {isOnline ? "Live SSE · Zero Cloud Relay" : "Offline-First · Not Attached"}
+            <span className="rounded bg-white/90 px-1.5 font-mono text-[9.5px] text-slate-500">
+              {isOnline
+                ? `Loopback SSE${latencySuffix}`
+                : isBusy
+                  ? "Verifying handshake…"
+                  : "Offline · Not Attached"}
             </span>
           </div>
 
-          {/* NODE 3: Main Part (Primary Controller) */}
+          {/* NODE 2: Main Part (Primary Controller) */}
           <div
             style={{
               position: "absolute",
@@ -441,7 +381,6 @@ export function ConnectionTopologyCanvas({
                   : "border-slate-300 bg-white hover:border-blue-400"
               }`}
             >
-              {/* Input & Output port anchors */}
               <span
                 aria-hidden="true"
                 className={`absolute -left-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white shadow-2xs ${
@@ -478,14 +417,8 @@ export function ConnectionTopologyCanvas({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
-                <span
-                  className={`rounded-md px-1.5 py-0.5 font-semibold ${
-                    isHardware
-                      ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200/80"
-                      : "bg-slate-100 text-slate-700"
-                  }`}
-                >
-                  {isHardware ? "Edge Hardware" : "Local Runtime"}
+                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
+                  {simEngine.brandName}
                 </span>
                 <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-slate-600">
                   {mainPart.tickRateHz} Hz
@@ -494,7 +427,7 @@ export function ConnectionTopologyCanvas({
             </button>
           </div>
 
-          {/* NODE 4: Stacked Sub-Parts, Remote Parts, and "+ Add Sub / Remote Part" */}
+          {/* NODE 3: Stacked Sub-Parts, Remote Parts, and "+ Add Sub / Remote Part" */}
           {attachedParts.map((part, idx) => {
             const top = partsStartY + idx * (PART_CARD_H + PART_GAP);
             const isRemote = part.role === "remote_part";
@@ -502,9 +435,7 @@ export function ConnectionTopologyCanvas({
             const partSlug = part.prefix || slugifyName(part.name) || "part";
             const subtitle = isRemote
               ? (part.remoteMachineRef ?? part.host)
-              : isHardware
-                ? part.host
-                : formatSimulationHost(machine.slug, partSlug);
+              : formatSimulationHost(machine.slug, partSlug);
 
             return (
               <div
@@ -531,7 +462,6 @@ export function ConnectionTopologyCanvas({
                         : "border-slate-200 bg-white hover:border-emerald-300"
                   }`}
                 >
-                  {/* Input port anchor */}
                   <span
                     aria-hidden="true"
                     className={`absolute -left-[5px] top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-2 border-white shadow-2xs ${
@@ -556,13 +486,9 @@ export function ConnectionTopologyCanvas({
                       <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[9px] font-medium text-indigo-700">
                         {part.accessMode}
                       </span>
-                    ) : isHardware ? (
-                      <span className="font-mono text-[9.5px] text-slate-400">
-                        {part.tickRateHz} Hz
-                      </span>
                     ) : (
                       <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-medium text-emerald-700">
-                        Auto-Sim
+                        Local Sim
                       </span>
                     )}
                   </div>
@@ -586,7 +512,7 @@ export function ConnectionTopologyCanvas({
             );
           })}
 
-          {/* Inline "+ Add Sub / Remote Part" Canvas Trigger (stays in Connection!) */}
+          {/* Inline "+ Add Sub / Remote Part" Canvas Trigger */}
           <div
             style={{
               position: "absolute",

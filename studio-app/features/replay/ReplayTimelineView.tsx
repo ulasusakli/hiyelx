@@ -3,7 +3,6 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
-  Box,
   Download,
   History,
   Pause,
@@ -41,8 +40,6 @@ import { resolveRobotDesignForConfig } from "../configuration/designCatalogStore
 import {
   evaluateDynamicWorld,
   getSceneZones,
-  type RealToSimFaultKind,
-  type RealToSimHandoff,
   type SharedSimulationScene,
 } from "../simulation/sceneTypes.ts";
 import {
@@ -51,17 +48,6 @@ import {
 } from "../simulation/WebGLRobotStage.tsx";
 import { StageViewportToolbar } from "../simulation/StageViewportToolbar.tsx";
 import { useStudioUiStore } from "../shell/uiStore.ts";
-
-function mapFaultCodeToSimKind(faultCode: string | null): RealToSimFaultKind | null {
-  if (!faultCode) return null;
-  const upper = faultCode.toUpperCase();
-  if (upper.includes("TORQUE")) return "torque_saturation";
-  if (upper.includes("LATENCY") || upper.includes("DEADLINE")) return "latency";
-  if (upper.includes("PACKET")) return "packet_loss";
-  if (upper.includes("SENSOR") || upper.includes("DISCONNECT")) return "sensor_disconnect";
-  if (upper.includes("COLLISION") || upper.includes("OBSTACLE")) return "obstacle_collision";
-  return null;
-}
 
 const SPEED_OPTIONS = [0.25, 0.5, 1.0, 2.0] as const;
 type RunFilterKind = "all" | "faults" | "passed";
@@ -137,7 +123,6 @@ export function ReplayTimelineView({
   onSelectRun,
   onRefreshRuns,
   onCorrelateFault,
-  onReplayInForge,
   onOpenOperate,
 }: {
   readonly machineId?: string;
@@ -155,7 +140,6 @@ export function ReplayTimelineView({
   readonly onSelectRun: (runId: string) => void;
   readonly onRefreshRuns: () => void;
   readonly onCorrelateFault: (record: StructuredLogRecord) => void;
-  readonly onReplayInForge?: (handoff: RealToSimHandoff) => void;
   readonly onOpenOperate?: () => void;
 }) {
   const displayMachineName = machineName || robotConfig?.robot.name || "This Machine";
@@ -455,21 +439,6 @@ export function ReplayTimelineView({
       correlation_id: `replay-${activeTimeline.run.run_id.slice(0, 8)}-seq-${currentFrame.sequence}`,
       fault_code: currentFrame.fault_code,
       message: currentFrame.summary,
-    });
-  }
-
-  function handleSendCurrentToForge() {
-    if (!currentFrame || !activeTimeline || !onReplayInForge) return;
-    onReplayInForge({
-      runId: activeTimeline.run.run_id,
-      sessionId: activeTimeline.run.session_id,
-      sequence: currentFrame.sequence,
-      offsetMs: currentFrame.offset_ms,
-      faultCode: currentFrame.fault_code,
-      resourceIdentity: currentFrame.resource_identity,
-      summary: currentFrame.summary,
-      suggestedFaultKind: mapFaultCodeToSimKind(currentFrame.fault_code),
-      createdAt: new Date().toISOString(),
     });
   }
 
@@ -819,18 +788,8 @@ export function ReplayTimelineView({
                 )}
               </div>
 
-              <div className="pointer-events-auto flex items-center gap-1.5">
-                {onReplayInForge && (
-                  <button
-                    type="button"
-                    onClick={handleSendCurrentToForge}
-                    className={studioButtonClass("secondary", "xs", "bg-white/95 font-semibold text-indigo-700")}
-                  >
-                    <Box className="h-3 w-3" aria-hidden="true" />
-                    Replay in Forge
-                  </button>
-                )}
-                {currentFrame.fault_code && (
+              {currentFrame.fault_code && (
+                <div className="pointer-events-auto flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleSendCurrentToMonitorLogs}
@@ -839,8 +798,8 @@ export function ReplayTimelineView({
                     <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                     Inspect in Monitor
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -418,6 +418,14 @@ function StudioWorkbench() {
   const hostHealthRef = useRef<HostConnectionHealth>(hostHealth);
   hostHealthRef.current = hostHealth;
   const [activeCapabilityToken, setActiveCapabilityToken] = useState<string | null>(null);
+  const [lastLaunchUrl, setLastLaunchUrl] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      return window.sessionStorage.getItem("hiyelx:last-studio-launch-url");
+    } catch {
+      return null;
+    }
+  });
   const [liveExternalState, setLiveExternalState] = useState<LiveMachineState | null>(null);
   const [liveMachineSamplesByMachine, setLiveMachineSamplesByMachine] = useState<
     Readonly<Record<string, readonly LiveMachineTelemetrySample[]>>
@@ -2541,6 +2549,15 @@ function StudioWorkbench() {
       apiClientRef.current = client;
       setConnectedOrigin(parsed.origin);
       setActiveCapabilityToken(parsed.capability);
+      const canonicalLaunchUrl = `${parsed.origin}/app/#capability=${parsed.capability}`;
+      setLastLaunchUrl(canonicalLaunchUrl);
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem("hiyelx:last-studio-launch-url", canonicalLaunchUrl);
+        } catch {
+          // Ignore storage quota/sandbox issues.
+        }
+      }
       setHostHealth({
         status: "online",
         latencyMs: rtt,
@@ -2672,6 +2689,11 @@ function StudioWorkbench() {
     } catch {
       // Sanitized failure: keep last valid timeline.
     }
+  }
+
+  function handleReconnectLastHost() {
+    if (!lastLaunchUrl) return;
+    void handleConnectLaunchUrl(lastLaunchUrl);
   }
 
   function handleDisconnectLiveHost() {
@@ -2921,6 +2943,7 @@ function StudioWorkbench() {
               <MachineStatusPopover
                 machine={activeMachineRecord}
                 connectedOrigin={connectedOrigin}
+                lastLaunchUrl={lastLaunchUrl}
                 hostHealth={hostHealth}
                 capabilityToken={activeCapabilityToken}
                 connectionError={connectionError}
@@ -2929,6 +2952,7 @@ function StudioWorkbench() {
                 frameCount={headerFrameCount}
                 liveExternalState={liveExternalState}
                 onPingHost={handlePingLiveHost}
+                onReconnectHost={handleReconnectLastHost}
                 onOpenSetupInstructions={handleOpenPythonConnect}
                 onConnectLaunchUrl={handleConnectLaunchUrl}
                 onDisconnectHost={handleDisconnectLiveHost}
@@ -3415,9 +3439,11 @@ function StudioWorkbench() {
             graph={graph}
             dagValidation={dagValidation}
             connectedOrigin={connectedOrigin}
+            lastLaunchUrl={lastLaunchUrl}
             hostHealth={hostHealth}
             connectionError={connectionError}
             onPingHost={handlePingLiveHost}
+            onReconnectHost={handleReconnectLastHost}
             apiClient={apiClientRef.current}
             localApiKeyHint={activeCapabilityToken}
             forgeKernelStatus={forgeKernelStatus}
@@ -3543,6 +3569,7 @@ function StudioWorkbench() {
                 environmentScene={sharedScene}
                 workspacePhysicsEngine={workspacePhysicsEngine}
                 connectedOrigin={connectedOrigin}
+                lastLaunchUrl={lastLaunchUrl}
                 hostHealth={hostHealth}
                 connectionError={connectionError}
                 apiClient={apiClientRef.current}
@@ -3550,6 +3577,7 @@ function StudioWorkbench() {
                 onConnectLaunchUrl={(url) => {
                   void handleConnectLaunchUrl(url);
                 }}
+                onReconnectHost={handleReconnectLastHost}
                 onDisconnectLiveHost={handleDisconnectLiveHost}
                 onOpenTopology={() => {
                   setBuilderPanelRequest("connection");
@@ -3585,11 +3613,6 @@ function StudioWorkbench() {
             onCorrelateFault={(record) => {
               appendDiagnosticLog(record, activeMachineId);
               setActiveView("monitor");
-            }}
-            onReplayInForge={(handoff) => {
-              setRealToSimHandoff(handoff);
-              handleChangeWorkspacePhysicsEngine("mujoco");
-              setActiveView("simulation");
             }}
             onOpenOperate={() => setActiveView("kinematics")}
           />

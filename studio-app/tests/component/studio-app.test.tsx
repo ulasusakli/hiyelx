@@ -505,14 +505,15 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
       }),
     );
 
-    // 2. Observe -> Replay: open this machine's recorded 3D run and send to HIYELX Forge
+    // 2. Observe -> Replay: open this machine's recorded 3D run (Replay in Forge hidden while Forge is inactive)
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));
     expect(screen.getByRole("img", { name: "3D Run Replay Stage" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Replay in Forge/ }));
+    expect(screen.queryByRole("button", { name: /Replay in Forge/i })).not.toBeInTheDocument();
 
-    // 3. Simulate opens with Real-to-Sim handoff banner and runs 5-seed DR CI + Synthetic Data
+    // 3. Open Forge verification stage via Command Palette and run 5-seed DR CI + Synthetic Data
+    fireEvent.click(screen.getByRole("button", { name: "Commands" }));
+    fireEvent.click(screen.getByRole("button", { name: /Observe · Forge Physics Verification Twin/ }));
     expect(screen.getByLabelText("Live 3D Simulation and Verification Stage")).toBeInTheDocument();
-    expect(screen.getByLabelText("Real-to-Sim incident reproduction")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Reset Scene/ }));
     fireEvent.click(screen.getByRole("button", { name: /Run DR Suite/ }));
     expect(screen.getByLabelText("Domain randomization CI summary")).toHaveTextContent(

@@ -249,9 +249,11 @@ export function MachineConfigurationStudio({
   graph,
   dagValidation,
   connectedOrigin,
+  lastLaunchUrl = null,
   hostHealth = null,
   connectionError,
   onPingHost,
+  onReconnectHost,
   apiClient = null,
   localApiKeyHint = null,
   forgeKernelStatus = null,
@@ -325,6 +327,7 @@ export function MachineConfigurationStudio({
   readonly graph: RobotGraphDocument;
   readonly dagValidation: ReturnType<typeof validateDependencyDag>;
   readonly connectedOrigin: string | null;
+  readonly lastLaunchUrl?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
   readonly connectionError: string | null;
   readonly onPingHost?: () => Promise<{
@@ -333,6 +336,7 @@ export function MachineConfigurationStudio({
     readonly hostVersion?: string;
     readonly error?: string;
   }>;
+  readonly onReconnectHost?: () => void;
   readonly apiClient?: StudioApiClient | null;
   readonly localApiKeyHint?: string | null;
   readonly forgeKernelStatus?: ForgeKernelStatus | null;
@@ -950,12 +954,14 @@ export function MachineConfigurationStudio({
             workspaceRemoteMachines={workspaceRemoteMachines}
             robotConfig={robotConfig}
             connectedOrigin={connectedOrigin}
+            lastLaunchUrl={lastLaunchUrl}
             hostHealth={hostHealth}
             connectionError={connectionError}
             apiClient={apiClient}
             forgeKernelStatus={forgeKernelStatus}
             cliStartCommand={cliStartCommand}
             {...(onPingHost ? { onPingHost } : {})}
+            {...(onReconnectHost ? { onReconnectHost } : {})}
             onConnectLaunchUrl={onConnectLaunchUrl}
             onDisconnectLiveHost={onDisconnectLiveHost}
             {...(onChangeComputeTarget ? { onChangeComputeTarget } : {})}
@@ -1630,7 +1636,7 @@ export function MachineConfigurationStudio({
                       aria-hidden="true"
                     />
                     {hostState === "online"
-                      ? `Online · ${connectedOrigin ? connectedOrigin.replace(/^https?:\/\//, "") : mainPart.host || "127.0.0.1"}`
+                      ? `Online · ${connectedOrigin ? connectedOrigin.replace(/^https?:\/\//, "") : mainPart.host || "127.0.0.1"}${hostHealth?.latencyMs != null ? ` · ${hostHealth.latencyMs} ms` : ""}`
                       : hostState === "connecting"
                         ? "Connecting…"
                         : hostState === "reconnecting"
@@ -1671,7 +1677,7 @@ export function MachineConfigurationStudio({
                       <AlertTriangle className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
                     )}
                     {diagnostics.length === 0
-                      ? "hiyelx.yaml v3 Valid"
+                      ? "robot.yaml Valid"
                       : `${diagnostics.length} Config Issue${diagnostics.length === 1 ? "" : "s"}`}
                   </span>
 

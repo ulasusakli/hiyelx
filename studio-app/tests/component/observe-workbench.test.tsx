@@ -263,7 +263,6 @@ describe("Observe Workbench (Machine-Scoped 3D Replay · Unified Monitor with Lo
     expect(runBelongsToMachine(OTHER_MACHINE_RUN, ["discobolus-cell-01"])).toBe(false);
 
     const onCorrelateFault = vi.fn();
-    const onReplayInForge = vi.fn();
 
     render(
       <ReplayTimelineView
@@ -276,7 +275,6 @@ describe("Observe Workbench (Machine-Scoped 3D Replay · Unified Monitor with Lo
         onSelectRun={() => {}}
         onRefreshRuns={() => {}}
         onCorrelateFault={onCorrelateFault}
-        onReplayInForge={onReplayInForge}
       />,
     );
 
@@ -304,8 +302,8 @@ describe("Observe Workbench (Machine-Scoped 3D Replay · Unified Monitor with Lo
     expect(screen.getByText("20 mm")).toBeInTheDocument();
     expect(screen.getByText("arm-1")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Replay in Forge/i }));
-    expect(onReplayInForge).toHaveBeenCalledTimes(1);
+    // Replay in Forge is removed from Observe until Forge physics runtime is live
+    expect(screen.queryByRole("button", { name: /Replay in Forge/i })).not.toBeInTheDocument();
   });
 
   it("shows an honest machine-scoped empty state in Replay when this machine has no runs yet", () => {

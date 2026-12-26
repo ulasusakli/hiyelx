@@ -1,24 +1,18 @@
 import { useMemo, useState } from "react";
 import {
-  Activity,
   ArrowRight,
-  BookOpen,
   Check,
   CheckCircle2,
   Copy,
   Download,
-  ExternalLink,
   Eye,
   EyeOff,
   FileJson2,
   FolderCode,
-  KeyRound,
   Link2,
-  Lock,
   MonitorPlay,
   Play,
   RefreshCw,
-  Server,
   ShieldAlert,
   Terminal,
   Unplug,
@@ -30,10 +24,9 @@ import type { LiveMachineCommandPayload, StudioApiClient } from "@hiyelx/api-cli
 import { HighlightedCodeView } from "@hiyelx/code-editor";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import { resolveMachineFrameTree } from "@hiyelx/kinematics-engine";
-import { STUDIO_DOCS_URL, studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
+import { studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
 import type { MachineFleetRecord } from "@hiyelx/workspace-engine";
 import {
-  formatHostCheckedTime,
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
@@ -51,11 +44,13 @@ interface PythonConnectPanelProps {
   readonly environmentScene?: SharedSimulationScene | null;
   readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly connectedOrigin: string | null;
+  readonly lastLaunchUrl?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
   readonly connectionError?: string | null;
   readonly apiClient?: StudioApiClient | null;
   readonly localApiKeyHint?: string | null;
   readonly onConnectLaunchUrl?: (url: string) => void;
+  readonly onReconnectHost?: () => void;
   readonly onDisconnectLiveHost?: () => void;
   readonly onOpenTopology?: () => void;
   readonly onOpenOperate?: () => void;
@@ -167,25 +162,35 @@ function downloadTextFile(filename: string, content: string, mime = "text/plain;
  * 2. Setup your IDE + download `api-key.json`
  * 3. Verify with Ping & run your first template movement, then watch live in Operate.
  */
+function extractHostFromUrl(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return rawUrl.replace(/^https?:\/\//, "").split("/")[0] || "127.0.0.1";
+  }
+}
+
 export function PythonConnectPanel({
   machine,
   robotConfig,
   environmentScene = null,
   workspacePhysicsEngine = "kinematic",
   connectedOrigin,
+  lastLaunchUrl = null,
   hostHealth = null,
   connectionError = null,
   apiClient = null,
   localApiKeyHint = null,
   onConnectLaunchUrl,
+  onReconnectHost,
   onDisconnectLiveHost,
   onOpenTopology,
   onOpenOperate,
   onStatusMessage,
 }: PythonConnectPanelProps) {
+  void onOpenTopology;
   const [selectedIde, setSelectedIde] = useState<IdeId>("vscode");
   const [installSource, setInstallSource] = useState<InstallSource>("github");
-  const [keySeed, setKeySeed] = useState(1);
   const [revealKey, setRevealKey] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pinging, setPinging] = useState(false);
@@ -199,12 +204,12 @@ export function PythonConnectPanel({
     script: false,
   });
 
-  const mainPart = machine.parts.find((p) => p.role === "main") ?? machine.parts[0] ?? null;
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
   const isBusy = hostState === "connecting" || hostState === "reconnecting";
   const simEngine = resolveHiyelxSimEngine(workspacePhysicsEngine);
   const robotLabel = resolveFlagshipRobotLabel(robotConfig?.robot.design_ref);
+  const reconnectHostLabel = lastLaunchUrl ? extractHostFromUrl(lastLaunchUrl) : null;
 
   const machineAddress =
     isOnline && connectedOrigin
@@ -214,13 +219,9 @@ export function PythonConnectPanel({
   const resolvedLiveToken =
     isOnline ? (localApiKeyHint ?? apiClient?.getCapabilityToken() ?? null) : null;
   const activeApiKey = useMemo(
-    () =>
-      resolvedLiveToken && keySeed === 1
-        ? resolvedLiveToken
-        : buildLocalKey(machine.slug, keySeed + machine.slug.length),
-    [keySeed, machine.slug, resolvedLiveToken],
+    () => resolvedLiveToken ?? buildLocalKey(machine.slug, 1 + machine.slug.length),
+    [machine.slug, resolvedLiveToken],
   );
-  const maskedApiKey = `${activeApiKey.slice(0, 12)}••••••••${activeApiKey.slice(-4)}`;
 
   const components = useMemo(() => robotConfig?.components ?? [], [robotConfig]);
   const frameTree = useMemo(() => resolveMachineFrameTree(robotConfig), [robotConfig]);
@@ -974,22 +975,26 @@ if __name__ == "__main__":
   }
 
   const steps = [
-    { id: 1, label: "Connect StudioHost", done: isOnline },
-    { id: 2, label: "Setup IDE & Key", done: progress.ide || isOnline },
-    { id: 3, label: "First Movement", done: progress.script || pingResponse?.status === "online" },
+    { id: 1, label: "Attach StudioHost", done: isOnline },
+    { id: 2, label: "Save api-key.json & SDK", done: progress.ide },
+    { id: 3, label: "Verify & First Movement", done: progress.script || pingResponse?.status === "online" },
   ] as const;
 
   const statusPill = isOnline
-    ? { label: "ONLINE · LIVE", cls: "border-emerald-200 bg-emerald-50 text-emerald-700", dot: "bg-emerald-500" }
+    ? {
+        label: hostHealth?.latencyMs != null ? `ONLINE · ${hostHealth.latencyMs} ms` : "ONLINE",
+        cls: "border-emerald-200 bg-emerald-50 text-emerald-700",
+        dot: "bg-emerald-500",
+      }
     : isBusy
       ? { label: "CONNECTING…", cls: "border-amber-200 bg-amber-50 text-amber-800", dot: "bg-amber-500" }
-      : { label: "OFFLINE", cls: "border-rose-200 bg-rose-50 text-rose-700", dot: "bg-rose-500" };
+      : { label: "OFFLINE", cls: "border-slate-200 bg-slate-100 text-slate-600", dot: "bg-slate-400" };
 
   const activeIdeGuide = IDE_GUIDES[selectedIde];
 
   return (
     <section aria-label="Connect Python to Your Machine" className="space-y-4">
-      {/* SINGLE CLEAN HEADER + 3-STEP PROGRESS BAR */}
+      {/* CLEAN UNIFIED HEADER + 3-STEP PROGRESS STRIP */}
       <div className={studioCardClass(false, "overflow-hidden")}>
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
           <div className="min-w-0">
@@ -1009,39 +1014,14 @@ if __name__ == "__main__":
                   {robotLabel}
                 </span>
               )}
-              {isOnline && hostHealth?.latencyMs != null && (
-                <span className="font-mono text-[10px] text-emerald-700">
-                  {hostHealth.latencyMs} ms · {formatHostCheckedTime(hostHealth.lastCheckedAt)}
-                </span>
-              )}
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Link local <span className="font-mono text-[#111317]">StudioHost</span> to your IDE,
-              verify with Ping, and run your first template movement.
+              Attach your local StudioHost, drop <code className="font-mono text-[#111317]">api-key.json</code>{" "}
+              into your Python project, and run your first live robot test.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={STUDIO_DOCS_URL}
-              target="_blank"
-              rel="noreferrer"
-              className={studioButtonClass("secondary", "sm")}
-            >
-              <BookOpen className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-              Docs
-              <ExternalLink className="h-3 w-3 text-slate-400" aria-hidden="true" />
-            </a>
-            {onOpenTopology && (
-              <button
-                type="button"
-                onClick={onOpenTopology}
-                className={studioButtonClass("secondary", "sm")}
-              >
-                <Server className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                Local Host
-              </button>
-            )}
             <button
               type="button"
               disabled={pinging}
@@ -1049,7 +1029,7 @@ if __name__ == "__main__":
               className={studioButtonClass("secondary", "sm")}
             >
               <Zap className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-              {pinging ? "Pinging…" : "Ping Machine"}
+              {pinging ? "Checking…" : "Ping Machine"}
             </button>
             {onOpenOperate && (
               <button
@@ -1088,6 +1068,67 @@ if __name__ == "__main__":
         </ol>
       </div>
 
+      {/* PING DIAGNOSTIC CARD (rendered directly under header whenever triggered) */}
+      {pingResponse && (
+        <div
+          role="status"
+          aria-label="Machine ping response"
+          className={`rounded-xl border p-3.5 text-xs ${
+            pingResponse.status === "online"
+              ? "border-emerald-200 bg-emerald-50/75 text-emerald-950"
+              : pingResponse.status === "offline"
+                ? "border-amber-200 bg-amber-50/75 text-amber-950"
+                : "border-rose-200 bg-rose-50/75 text-rose-950"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              {pingResponse.status === "online" ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <WifiOff className="h-4 w-4 text-amber-700" aria-hidden="true" />
+              )}
+              {pingResponse.status === "online"
+                ? `Machine Answered · ${pingResponse.latencyMs} ms RTT`
+                : pingResponse.status === "offline"
+                  ? "StudioHost Offline · Not Connected"
+                  : "Handshake Error"}
+            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[10px] opacity-80">{pingResponse.transport}</span>
+              <button
+                type="button"
+                onClick={() => setPingResponse(null)}
+                className="rounded px-1.5 py-0.5 text-[10px] font-medium opacity-70 hover:bg-black/5 hover:opacity-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <pre className="mt-2 overflow-x-auto rounded-lg border border-black/10 bg-white/90 p-2.5 font-mono text-[10px] leading-relaxed text-[#111317]">
+            {JSON.stringify(
+              {
+                status: pingResponse.status,
+                ...(pingResponse.configValid !== undefined
+                  ? { config_valid: pingResponse.configValid }
+                  : {}),
+                machine: pingResponse.machine,
+                address: pingResponse.address,
+                resources: pingResponse.resources,
+                frame_tree: pingResponse.frameTree,
+                ...(pingResponse.liveBridgeRevision !== undefined
+                  ? { live_bridge_revision: pingResponse.liveBridgeRevision }
+                  : {}),
+                safe_stop_ready: pingResponse.safeStopReady,
+                ...(pingResponse.error ? { error: pingResponse.error } : {}),
+              },
+              null,
+              2,
+            )}
+          </pre>
+        </div>
+      )}
+
       {/* STEP 1: CONNECT LOCAL STUDIOHOST */}
       <article aria-label="Step 1: Connect StudioHost" className={studioCardClass(false, "p-4")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1095,11 +1136,9 @@ if __name__ == "__main__":
             <span className="rounded-md bg-[#111317] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
               01
             </span>
-            <h2 className="text-xs font-semibold text-[#111317]">
-              Start &amp; Attach Local StudioHost ({mainPart?.host || "127.0.0.1"})
-            </h2>
+            <h2 className="text-xs font-semibold text-[#111317]">Start &amp; Attach StudioHost</h2>
           </div>
-          {isOnline && connectedOrigin && onDisconnectLiveHost ? (
+          {isOnline && connectedOrigin && onDisconnectLiveHost && (
             <button
               type="button"
               onClick={onDisconnectLiveHost}
@@ -1108,85 +1147,109 @@ if __name__ == "__main__":
               <Unplug className="h-3 w-3 text-slate-500" aria-hidden="true" />
               Disconnect
             </button>
-          ) : (
-            <span className="font-mono text-[10px] text-slate-400">
-              {simEngine.brandName} · Local-first · Zero cloud required
-            </span>
           )}
         </div>
 
         {isOnline && connectedOrigin ? (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950">
             <span className="inline-flex items-center gap-2 font-medium">
               <Wifi className="h-4 w-4 text-emerald-600" aria-hidden="true" />
               Connected to <code className="font-mono font-semibold">{connectedOrigin}</code>
-              {hostHealth?.hostVersion ? ` (v${hostHealth.hostVersion})` : ""} — IDE commands now
-              stream directly to Operate.
+              {hostHealth?.hostVersion ? ` · Host v${hostHealth.hostVersion}` : ""} — Python scripts
+              stream live to Operate.
             </span>
-            <span className="font-mono text-[10px] font-semibold text-emerald-700">Live</span>
+            <span className="font-mono text-[10px] font-semibold text-emerald-700">
+              {hostHealth?.latencyMs != null ? `Live · ${hostHealth.latencyMs} ms` : "Live"}
+            </span>
           </div>
         ) : (
-          <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-12">
-            <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-7">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
-                  <Terminal className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                  Run in your terminal
-                </span>
+          <div className="mt-3 space-y-3">
+            {lastLaunchUrl && reconnectHostLabel && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/75 px-3.5 py-2.5 text-xs text-blue-950">
+                <div className="min-w-0">
+                  <p className="font-semibold">Previous StudioHost session ready</p>
+                  <p className="font-mono text-[10.5px] text-blue-700">{reconnectHostLabel}</p>
+                </div>
                 <button
                   type="button"
-                  aria-label="Copy StudioHost launch CLI"
-                  onClick={() => copyText("hostcli", STUDIO_HOST_CLI, "StudioHost CLI")}
-                  className={studioButtonClass("secondary", "xs")}
+                  disabled={isBusy}
+                  onClick={() => {
+                    if (onReconnectHost) {
+                      onReconnectHost();
+                    } else {
+                      onConnectLaunchUrl?.(lastLaunchUrl);
+                    }
+                  }}
+                  className={studioButtonClass("primary", "sm", "font-semibold")}
                 >
-                  {copiedId === "hostcli" ? (
-                    <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  {copiedId === "hostcli" ? "Copied" : "Copy"}
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reconnect
                 </button>
               </div>
-              <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-2 font-mono text-[11px] text-[#111317]">
-                {STUDIO_HOST_CLI}
-              </pre>
-            </div>
+            )}
 
-            <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-5">
-              <span className="block text-[11px] font-medium text-slate-600">
-                Paste the printed Launch URL
-              </span>
-              {onConnectLaunchUrl && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (launchUrlDraft.trim()) onConnectLaunchUrl(launchUrlDraft.trim());
-                  }}
-                  className="mt-1.5 flex items-center gap-1.5"
-                >
-                  <input
-                    type="text"
-                    aria-label="Connect launch URL"
-                    value={launchUrlDraft}
-                    onChange={(e) => setLaunchUrlDraft(e.target.value)}
-                    placeholder="http://127.0.0.1:8765/app/#capability=..."
-                    className="min-w-0 flex-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
-                  />
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+              <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-7">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
+                    <Terminal className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    Run in your terminal
+                  </span>
                   <button
-                    type="submit"
-                    disabled={!launchUrlDraft.trim() || isBusy}
-                    className={studioButtonClass("primary", "sm", "font-semibold")}
+                    type="button"
+                    aria-label="Copy StudioHost launch CLI"
+                    onClick={() => copyText("hostcli", STUDIO_HOST_CLI, "StudioHost CLI")}
+                    className={studioButtonClass("secondary", "xs")}
                   >
-                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    {isBusy ? "Connecting…" : "Attach"}
+                    {copiedId === "hostcli" ? (
+                      <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    {copiedId === "hostcli" ? "Copied" : "Copy"}
                   </button>
-                </form>
-              )}
-              {connectionError && (
-                <p role="alert" className="mt-1.5 font-mono text-[10px] text-rose-700">
-                  {connectionError}
-                </p>
-              )}
+                </div>
+                <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-2 font-mono text-[11px] text-[#111317]">
+                  {STUDIO_HOST_CLI}
+                </pre>
+              </div>
+
+              <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-5">
+                <span className="block text-[11px] font-medium text-slate-600">
+                  Paste the printed Launch URL
+                </span>
+                {onConnectLaunchUrl && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (launchUrlDraft.trim()) onConnectLaunchUrl(launchUrlDraft.trim());
+                    }}
+                    className="mt-1.5 flex items-center gap-1.5"
+                  >
+                    <input
+                      type="text"
+                      aria-label="Connect launch URL"
+                      value={launchUrlDraft}
+                      onChange={(e) => setLaunchUrlDraft(e.target.value)}
+                      placeholder="http://127.0.0.1:8765/app/#capability=..."
+                      className="min-w-0 flex-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!launchUrlDraft.trim() || isBusy}
+                      className={studioButtonClass("primary", "sm", "font-semibold")}
+                    >
+                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {isBusy ? "Connecting…" : "Attach"}
+                    </button>
+                  </form>
+                )}
+                {connectionError && (
+                  <p role="alert" className="mt-1.5 font-mono text-[10px] text-rose-700">
+                    {connectionError}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1221,9 +1284,7 @@ if __name__ == "__main__":
           <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-slate-600">
-                  Create project &amp; install SDK
-                </span>
+                <span className="text-[11px] font-medium text-slate-600">Install SDK</span>
                 <div
                   role="tablist"
                   aria-label="SDK install source"
@@ -1288,124 +1349,84 @@ if __name__ == "__main__":
           </div>
         </article>
 
-        {/* Credentials Card */}
+        {/* Clean Single Credentials Card (`api-key.json`) */}
         <article
           aria-label="Step 2: Credentials"
-          className={studioCardClass(false, "space-y-2.5 p-4 lg:col-span-6")}
+          className={studioCardClass(false, "flex flex-col justify-between space-y-2.5 p-4 lg:col-span-6")}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111317]">
-              <FileJson2 className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
-              Credentials · <span className="font-mono">api-key.json</span>
-            </span>
-            <span
-              className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium ${
-                resolvedLiveToken
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-amber-200 bg-amber-50 text-amber-800"
-              }`}
-            >
-              {resolvedLiveToken ? "Live Token" : "Offline Placeholder"}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div className="flex items-center justify-between gap-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5">
-              <div className="min-w-0">
-                <span className="block text-[9.5px] font-medium text-slate-400 uppercase">Address</span>
-                <span
-                  aria-label="Machine connection address"
-                  className="block truncate font-mono text-[10.5px] font-semibold text-[#111317]"
-                >
-                  {machineAddress}
-                </span>
-              </div>
-              <button
-                type="button"
-                aria-label="Copy machine address"
-                onClick={() => copyText("addr", machineAddress, "Machine address")}
-                className={studioButtonClass("ghost", "xs", "p-1")}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#111317]">
+                <FileJson2 className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                Credentials · <span className="font-mono">api-key.json</span>
+              </span>
+              <span
+                className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium ${
+                  resolvedLiveToken
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-slate-200 bg-slate-100 text-slate-600"
+                }`}
               >
-                {copiedId === "addr" ? (
-                  <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-3 w-3" aria-hidden="true" />
-                )}
-              </button>
+                {resolvedLiveToken ? "Live Token" : "Offline Placeholder"}
+              </span>
             </div>
 
-            <div className="flex items-center justify-between gap-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5">
-              <div className="min-w-0">
-                <span className="flex items-center gap-1 text-[9.5px] font-medium text-slate-400 uppercase">
-                  <KeyRound className="h-2.5 w-2.5" aria-hidden="true" />
-                  API Key
+            <div className="overflow-hidden rounded-lg border border-[#e2e5e9] bg-[#fafafa]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] px-2.5 py-1.5">
+                <span className="font-mono text-[10px] font-medium text-slate-500">
+                  Save in your project root
                 </span>
-                <span
-                  aria-label="Machine local API key"
-                  className="block truncate font-mono text-[10.5px] text-slate-700"
-                >
-                  {revealKey ? activeApiKey : maskedApiKey}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center">
-                <button
-                  type="button"
-                  aria-label={revealKey ? "Hide API key" : "Reveal API key"}
-                  onClick={() => setRevealKey((v) => !v)}
-                  className={studioButtonClass("ghost", "xs", "p-1")}
-                >
-                  {revealKey ? <EyeOff className="h-3 w-3" aria-hidden="true" /> : <Eye className="h-3 w-3" aria-hidden="true" />}
-                </button>
-                {!resolvedLiveToken && (
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    aria-label="Rotate placeholder key"
-                    onClick={() => setKeySeed((s) => s + 1)}
-                    className={studioButtonClass("ghost", "xs", "p-1")}
+                    aria-label={revealKey ? "Hide API key" : "Reveal API key"}
+                    onClick={() => setRevealKey((v) => !v)}
+                    className={studioButtonClass("secondary", "xs")}
                   >
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    {revealKey ? (
+                      <EyeOff className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    {revealKey ? "Hide" : "Reveal"}
                   </button>
-                )}
+                  <button
+                    type="button"
+                    aria-label="Copy api-key.json"
+                    onClick={() => copyText("apikeyjson", apiKeyJsonForCopy, "api-key.json")}
+                    className={studioButtonClass("secondary", "xs")}
+                  >
+                    {copiedId === "apikeyjson" ? "Copied" : "Copy"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Download api-key.json"
+                    onClick={() => {
+                      downloadTextFile("api-key.json", apiKeyJsonForCopy, "application/json");
+                      setProgress((p) => ({ ...p, ide: true }));
+                      onStatusMessage?.("Downloaded api-key.json.");
+                    }}
+                    className={studioButtonClass("primary", "xs")}
+                  >
+                    <Download className="h-3 w-3" aria-hidden="true" />
+                    Download
+                  </button>
+                </div>
               </div>
+              <pre
+                aria-label="API key JSON preview"
+                className="overflow-x-auto bg-white px-3 py-2.5 font-mono text-[10.5px] leading-relaxed text-[#111317]"
+              >
+                {apiKeyJsonPreview}
+              </pre>
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-lg border border-[#e2e5e9] bg-[#fafafa]">
-            <div className="flex items-center justify-between border-b border-[#eceef1] px-2.5 py-1.5">
-              <span className="font-mono text-[10px] font-medium text-slate-500">
-                Save next to your Python script
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  aria-label="Copy api-key.json"
-                  onClick={() => copyText("apikeyjson", apiKeyJsonForCopy, "api-key.json")}
-                  className={studioButtonClass("secondary", "xs")}
-                >
-                  {copiedId === "apikeyjson" ? "Copied" : "Copy JSON"}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Download api-key.json"
-                  onClick={() => {
-                    downloadTextFile("api-key.json", apiKeyJsonForCopy, "application/json");
-                    setProgress((p) => ({ ...p, ide: true }));
-                    onStatusMessage?.("Downloaded api-key.json.");
-                  }}
-                  className={studioButtonClass("primary", "xs")}
-                >
-                  <Download className="h-3 w-3" aria-hidden="true" />
-                  Download
-                </button>
-              </div>
-            </div>
-            <pre
-              aria-label="API key JSON preview"
-              className="overflow-x-auto bg-white px-3 py-2 font-mono text-[10.5px] leading-relaxed text-[#111317]"
-            >
-              {apiKeyJsonPreview}
-            </pre>
-          </div>
+          <p className="text-[11px] leading-relaxed text-slate-500">
+            <code className="font-mono text-[#111317]">HiyelxProgram.execute()</code> automatically
+            reads <code className="font-mono text-[#111317]">api-key.json</code> in the working
+            directory — no manual address or key copy needed.
+          </p>
         </article>
       </div>
 
@@ -1421,203 +1442,132 @@ if __name__ == "__main__":
             </span>
             <div>
               <h2 className="text-xs font-semibold text-[#111317]">
-                Verify &amp; Run Your First Template Movement
+                First Movement &amp; Starter Scripts
               </h2>
               <p className="text-[11px] text-slate-500">
-                Test connectivity with Ping or run a starter script from your IDE, then observe live
-                in <strong className="font-medium text-[#111317]">Operate</strong>.
+                Run a calibrated Python template from your IDE and watch the robot respond live in{" "}
+                <strong className="font-medium text-[#111317]">Operate</strong>.
               </p>
             </div>
           </div>
 
+          {/* Focused Live Smoke Check (shown cleanly only when Online; no disabled clutter when Offline) */}
           <div
             aria-label="Live API verification sandbox"
             className="flex flex-wrap items-center gap-1.5"
           >
-            <span
-              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[9.5px] font-medium ${
-                isOnline
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                  : "border-[#e2e5e9] bg-white text-slate-500"
-              }`}
-            >
-              {isOnline ? (
-                <Activity className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-              ) : (
-                <Lock className="h-3 w-3 text-slate-400" aria-hidden="true" />
-              )}
-              {isOnline ? "Live Bridge Ready" : "Sandbox Locked · Offline"}
-            </span>
-            <button
-              type="button"
-              disabled={pinging}
-              onClick={() => void handlePingMachine()}
-              className={studioButtonClass("secondary", "xs")}
-            >
-              <Zap className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-              Ping
-            </button>
-            {hasArm && (
+            {isOnline ? (
               <>
+                {hasArm && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={runningAction !== null}
+                      onClick={() => {
+                        const compId = explicitArmComp?.id ?? "arm-1";
+                        void handleRunQuickAction(
+                          "wave",
+                          "Test Move",
+                          {
+                            action: "move_joints",
+                            component: compId,
+                            units: "deg",
+                            values: [0, -45, -30, 0, 60, 0],
+                            label: "connect-test-move",
+                          },
+                          `await machine.arm("${compId}").move_joints([0, -45, -30, 0, 60, 0])`,
+                        );
+                      }}
+                      className={studioButtonClass("secondary", "xs")}
+                    >
+                      <Play className="h-3 w-3" aria-hidden="true" />
+                      Test Move
+                    </button>
+                    <button
+                      type="button"
+                      disabled={runningAction !== null}
+                      onClick={() => {
+                        const compId = explicitArmComp?.id ?? "arm-1";
+                        void handleRunQuickAction(
+                          "zero",
+                          "Zero",
+                          { action: "zero", component: compId },
+                          `await machine.arm("${compId}").zero()`,
+                        );
+                      }}
+                      className={studioButtonClass("secondary", "xs")}
+                    >
+                      Zero
+                    </button>
+                  </>
+                )}
+                {isPureAmr && (
+                  <button
+                    type="button"
+                    disabled={runningAction !== null}
+                    onClick={() =>
+                      void handleRunQuickAction(
+                        "zero-base",
+                        "Zero Base",
+                        { action: "zero" },
+                        'await machine.base("mobile-base").stop()',
+                      )
+                    }
+                    className={studioButtonClass("secondary", "xs")}
+                  >
+                    <Play className="h-3 w-3" aria-hidden="true" />
+                    Zero Base
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={!isOnline || runningAction !== null}
-                  title={isOnline ? "Send test wave pose" : "Connect StudioHost first."}
-                  onClick={() => {
-                    const compId = explicitArmComp?.id ?? "arm-1";
+                  disabled={runningAction !== null}
+                  onClick={() =>
                     void handleRunQuickAction(
-                      "wave",
-                      "Wave Test",
-                      {
-                        action: "move_joints",
-                        component: compId,
-                        units: "deg",
-                        values: [0, -45, -30, 0, 60, 0],
-                        label: "wave",
-                      },
-                      `await machine.arm("${compId}").move_joints([0, -45, -30, 0, 60, 0])`,
-                    );
-                  }}
-                  className={studioButtonClass("secondary", "xs")}
+                      "safe-stop",
+                      "Safe Stop",
+                      { action: "safe_stop", reason: "Connect test safe stop" },
+                      'await machine.safe_stop(reason="operator test")',
+                    )
+                  }
+                  className={studioButtonClass("danger", "xs")}
                 >
-                  <Play className="h-3 w-3" aria-hidden="true" />
-                  Wave Test
-                </button>
-                <button
-                  type="button"
-                  disabled={!isOnline || runningAction !== null}
-                  title={isOnline ? "Return arm to zero" : "Connect StudioHost first."}
-                  onClick={() => {
-                    const compId = explicitArmComp?.id ?? "arm-1";
-                    void handleRunQuickAction(
-                      "zero",
-                      "Home",
-                      { action: "zero", component: compId },
-                      `await machine.arm("${compId}").zero()`,
-                    );
-                  }}
-                  className={studioButtonClass("secondary", "xs")}
-                >
-                  Home
+                  <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                  Safe Stop
                 </button>
               </>
+            ) : (
+              <span className="font-mono text-[10px] text-slate-400">
+                Attach StudioHost in Step 01 to run live smoke tests
+              </span>
             )}
-            {isPureAmr && (
-              <button
-                type="button"
-                disabled={!isOnline || runningAction !== null}
-                title={isOnline ? "Return rover to zero origin" : "Connect StudioHost first."}
-                onClick={() =>
-                  void handleRunQuickAction(
-                    "zero-base",
-                    "Zero Base",
-                    { action: "zero" },
-                    'await machine.base("mobile-base").stop()',
-                  )
-                }
-                className={studioButtonClass("secondary", "xs")}
-              >
-                <Play className="h-3 w-3" aria-hidden="true" />
-                Zero Base
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={!isOnline || runningAction !== null}
-              title={isOnline ? "Trigger safe_stop()" : "Connect StudioHost first."}
-              onClick={() =>
-                void handleRunQuickAction(
-                  "safe-stop",
-                  "Safe Stop",
-                  { action: "safe_stop", reason: "Connect test safe stop" },
-                  'await machine.safe_stop(reason="operator test")',
-                )
-              }
-              className={studioButtonClass("danger", "xs")}
-            >
-              <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-              Safe Stop
-            </button>
           </div>
         </div>
 
-        {/* Ping Result & Recent Live Log (rendered only when triggered) */}
-        {(pingResponse || actionLog.length > 0) && (
-          <div className="space-y-2 border-b border-[#eceef1] bg-white px-4 py-3">
-            {pingResponse && (
-              <div
-                role="status"
-                aria-label="Machine ping response"
-                className={`rounded-lg border p-2.5 text-xs ${
-                  pingResponse.status === "online"
-                    ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
-                    : pingResponse.status === "offline"
-                      ? "border-amber-200 bg-amber-50/70 text-amber-950"
-                      : "border-rose-200 bg-rose-50/70 text-rose-950"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold">
-                    {pingResponse.status === "online" ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                    ) : (
-                      <WifiOff className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
-                    )}
-                    {pingResponse.status === "online"
-                      ? `Machine Answered · ${pingResponse.latencyMs} ms`
-                      : pingResponse.status === "offline"
-                        ? "StudioHost Offline · Not Connected"
-                        : "Handshake Error"}
+        {/* Concise Live Command Feedback Log */}
+        {actionLog.length > 0 && (
+          <div className="border-b border-[#eceef1] bg-white px-4 py-2.5">
+            <div
+              aria-label="Connect API activity log"
+              className="space-y-1 rounded-lg border border-[#eceef1] bg-[#fafafa] px-3 py-2 font-mono text-[10px] text-slate-600"
+            >
+              {actionLog.map((entry) => (
+                <div key={entry.id} className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400">{entry.time}</span>
+                  <span
+                    className={`rounded px-1 font-semibold ${
+                      entry.mode === "LIVE"
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-rose-100 text-rose-700"
+                    }`}
+                  >
+                    {entry.mode}
                   </span>
-                  <span className="font-mono text-[10px] opacity-80">{pingResponse.transport}</span>
+                  <span className="font-semibold text-[#111317]">{entry.label}</span>
+                  <span>{entry.detail}</span>
                 </div>
-                <pre className="mt-2 overflow-x-auto rounded-md border border-black/10 bg-white/90 p-2 font-mono text-[10px] leading-relaxed text-[#111317]">
-                  {JSON.stringify(
-                    {
-                      status: pingResponse.status,
-                      ...(pingResponse.configValid !== undefined
-                        ? { config_valid: pingResponse.configValid }
-                        : {}),
-                      machine: pingResponse.machine,
-                      address: pingResponse.address,
-                      resources: pingResponse.resources,
-                      frame_tree: pingResponse.frameTree,
-                      ...(pingResponse.liveBridgeRevision !== undefined
-                        ? { live_bridge_revision: pingResponse.liveBridgeRevision }
-                        : {}),
-                      safe_stop_ready: pingResponse.safeStopReady,
-                      ...(pingResponse.error ? { error: pingResponse.error } : {}),
-                    },
-                    null,
-                    2,
-                  )}
-                </pre>
-              </div>
-            )}
-
-            {actionLog.length > 0 && (
-              <div
-                aria-label="Connect API activity log"
-                className="space-y-1 rounded-lg border border-[#eceef1] bg-[#fafafa] px-3 py-2 font-mono text-[10px] text-slate-600"
-              >
-                {actionLog.map((entry) => (
-                  <div key={entry.id} className="flex flex-wrap items-center gap-2">
-                    <span className="text-slate-400">{entry.time}</span>
-                    <span
-                      className={`rounded px-1 font-semibold ${
-                        entry.mode === "LIVE"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-rose-100 text-rose-700"
-                      }`}
-                    >
-                      {entry.mode}
-                    </span>
-                    <span className="font-semibold text-[#111317]">{entry.label}</span>
-                    <span>{entry.detail}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+              ))}
+            </div>
           </div>
         )}
 
@@ -1679,7 +1629,7 @@ if __name__ == "__main__":
           </button>
         </div>
 
-        <div className="max-h-[320px] overflow-auto">
+        <div className="max-h-[340px] overflow-auto">
           <HighlightedCodeView
             ariaLabel="Python connect script preview"
             language="python"
@@ -1688,38 +1638,23 @@ if __name__ == "__main__":
           />
         </div>
 
-        {/* Expected Output + Direct Bridge to Operate */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-              Expected Terminal Output
-            </p>
-            <pre className="mt-0.5 overflow-x-auto font-mono text-[10.5px] leading-snug text-slate-600">
-              {activeTemplate.expectedOutput}
-            </pre>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={STUDIO_DOCS_URL}
-              target="_blank"
-              rel="noreferrer"
-              className={studioButtonClass("ghost", "xs")}
+        {/* Clean Single-Row Footer to Operate */}
+        {onOpenOperate && (
+          <div className="flex items-center justify-between gap-3 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-2.5">
+            <span className="font-mono text-[10.5px] text-slate-500">
+              Run <code className="text-[#111317]">{activeTemplate.runCommand}</code> in your IDE
+              terminal and watch live kinematics in Operate.
+            </span>
+            <button
+              type="button"
+              onClick={onOpenOperate}
+              className={studioButtonClass("primary", "sm", "font-semibold")}
             >
-              More examples at hiyelx.com/documents
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
-            {onOpenOperate && (
-              <button
-                type="button"
-                onClick={onOpenOperate}
-                className={studioButtonClass("primary", "sm", "font-semibold")}
-              >
-                Watch Live in Operate
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
+              Watch Live in Operate
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
-        </div>
+        )}
       </article>
     </section>
   );
