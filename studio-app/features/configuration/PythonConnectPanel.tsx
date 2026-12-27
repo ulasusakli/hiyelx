@@ -350,7 +350,7 @@ export function PythonConnectPanel({
     [hostLaunchMode, installSource],
   );
 
-  const scriptFilename = `${machine.slug.replace(/[^a-z0-9_-]/gi, "_")}.py`;
+  const scriptFilename = `${machine.slug.replace(/[^a-z0-9_]+/gi, "_").replace(/^_+|_+$/g, "") || "machine_cli"}.py`;
   const envSetupCommand = useMemo(() => {
     const appDir = `${machine.slug}-app`;
     const safeMachineName = machine.name.replace(/"/g, '\\"');
@@ -602,7 +602,8 @@ export function PythonConnectPanel({
     };
   }, [environmentScene, isBimanual, isMobileManipulator, isPureAmr, robotLabel]);
 
-  // 3 focused, robot- and Working-Environment-adapted starter templates
+  // 3 unified HIYELX v2.0 starter templates (HiyelxProgram + RobotCell + MotionSpeed),
+  // calibrated dynamically to both the active robot archetype and Working Environment.
   const templates = useMemo<readonly StarterTemplateSpec[]>(() => {
     const armId = explicitArmComp?.id ?? "arm-1";
     const gripperId = gripperComp?.id ?? "gripper-1";
@@ -619,9 +620,57 @@ export function PythonConnectPanel({
     const [sizeX, sizeY, sizeZ] = envCalibration.wpSize;
     const approachDz = envCalibration.approachDz;
 
-    const helloCode = `"""HIYELX Standard Handshake, Saved Poses & Inspection for ${machine.name}."""
+    const isFiveDof = robotLabel === "Kouros S5";
+    const readyJointsTuple = isFiveDof ? "0.0, -35.0, 55.0, 35.0, 0.0" : "0.0, -30.0, 55.0, 0.0, 45.0, 0.0";
+    const waveJointsTuple = isFiveDof ? "25.0, -40.0, 65.0, 40.0, 0.0" : "25.0, -40.0, 65.0, 0.0, 55.0, 0.0";
 
-from hiyelx import HiyelxProgram, MotionSpeed, RobotCell
+    const helloCode = isPureAmr
+      ? `"""HIYELX v2.0 Handshake, Saved Poses & Inspection for ${machine.name}."""
+
+from pathlib import Path
+
+from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, RobotCell
+
+READY_DOCK = Pose2D(x=0.35, y=0.0, heading_deg=0.0)
+
+
+class HelloRobotProgram(HiyelxProgram):
+    name = "${machine.slug}-hello"
+    default_speed = MotionSpeed.PRECISION
+    base_id = "mobile-base"
+
+    async def setup(self, cell: RobotCell) -> None:
+        if Path("environment.yaml").is_file():
+            await cell.load_environment("environment.yaml")
+
+    async def run(self, cell: RobotCell) -> None:
+        async with cell.step("inspect-machine"):
+            state = await cell.state()
+            print(f"Connected: {state.machine_name} (rev={state.revision})")
+            print("Resources:", [r.id for r in state.resources])
+
+        async with cell.step("manage-saved-poses"):
+            await cell.add_pose("Ready", READY_DOCK)
+            poses = await cell.poses.list()
+            for pose in poses:
+                print(f"  [{pose.slot}] {pose.name} -> {pose.base_pose_2d}")
+            await cell.go_to_pose("Ready", speed=MotionSpeed.NOMINAL)
+            await cell.dwell(0.3)
+            await cell.go_to_pose("Zero", speed=MotionSpeed.PRECISION)
+
+    async def teardown(self, cell: RobotCell) -> None:
+        await cell.base.stop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(HelloRobotProgram.execute())`
+      : `"""HIYELX v2.0 Handshake, Saved Poses & Inspection for ${machine.name}."""
+
+from pathlib import Path
+
+from hiyelx import HiyelxProgram, JointPose, MotionSpeed, RobotCell
+
+READY_POSE = JointPose.degrees(${readyJointsTuple})
 
 
 class HelloRobotProgram(HiyelxProgram):
@@ -631,6 +680,10 @@ class HelloRobotProgram(HiyelxProgram):
     gripper_id = "${gripperId}"
     target_frame = "${targetFrameId}"
 
+    async def setup(self, cell: RobotCell) -> None:
+        if Path("environment.yaml").is_file():
+            await cell.load_environment("environment.yaml")
+
     async def run(self, cell: RobotCell) -> None:
         async with cell.step("inspect-machine"):
             state = await cell.state()
@@ -638,15 +691,22 @@ class HelloRobotProgram(HiyelxProgram):
             print("Resources:", [r.id for r in state.resources])
             print("Target frame:", cell.target_frame)
 
-        async with cell.step("saved-poses"):
+        async with cell.step("manage-saved-poses"):
+            # Programmatically create/update a Saved Pose synced live to Studio Operate
+            await cell.add_pose("Ready", READY_POSE)
             poses = await cell.poses.list()
             for pose in poses:
-                print(f"  {pose.name} -> {pose.joints_deg}")
+                print(f"  [{pose.slot}] {pose.name} -> {pose.joints_deg}")
+            await cell.go_to_pose("Ready", speed=MotionSpeed.NOMINAL)
+            await cell.dwell(0.35)
             await cell.go_to_pose("Zero", speed=MotionSpeed.PRECISION)
+
+    async def teardown(self, cell: RobotCell) -> None:
+        await cell.home(speed=MotionSpeed.PRECISION)
 
 
 if __name__ == "__main__":
-    HelloRobotProgram.execute()`;
+    raise SystemExit(HelloRobotProgram.execute())`;
 
     let primaryTemplate: StarterTemplateSpec;
     if (isPureAmr) {
@@ -666,7 +726,7 @@ if __name__ == "__main__":
         expectedOutput:
           firstTwo.map((w) => `▶ ${w.step} → ✓ ${w.step} (2.60s)`).join("\n") +
           "\nProgram completed cleanly.",
-        code: `"""Smooth 2D autonomous patrol for ${machine.name} · ${envCalibration.summary}."""
+        code: `"""HIYELX v2.0 Autonomous Patrol for ${machine.name} · ${envCalibration.summary}."""
 
 from pathlib import Path
 
@@ -697,7 +757,7 @@ class NavigationPatrolProgram(HiyelxProgram):
 
 
 if __name__ == "__main__":
-    NavigationPatrolProgram.execute()`,
+    raise SystemExit(NavigationPatrolProgram.execute())`,
       };
     } else if (isMobileManipulator) {
       const [mpX, mpY, mpZ] = envCalibration.mobPickWorld;
@@ -711,7 +771,7 @@ if __name__ == "__main__":
         runCommand: "uv run python mobile_tending.py",
         expectedOutput:
           "▶ drive-to-infeed → ▶ grasp-billet → ▶ drive-to-drop → ▶ release-billet\nProgram completed cleanly.",
-        code: `"""Smooth mobile tending for ${machine.name} · ${envCalibration.summary}."""
+        code: `"""HIYELX v2.0 Mobile Tending for ${machine.name} · ${envCalibration.summary}."""
 
 from pathlib import Path
 
@@ -769,7 +829,7 @@ class MobileTendingProgram(HiyelxProgram):
 
 
 if __name__ == "__main__":
-    MobileTendingProgram.execute()`,
+    raise SystemExit(MobileTendingProgram.execute())`,
       };
     } else {
       const varName = envCalibration.wpVarName;
@@ -783,7 +843,7 @@ if __name__ == "__main__":
         runCommand: "uv run python pick_and_place.py",
         expectedOutput:
           `▶ approach-pick → ▶ grasp-${noun} → ▶ transfer → ▶ release-${noun}\nProgram completed cleanly.`,
-        code: `"""Smooth Pick & Place for ${machine.name} · ${envCalibration.summary}."""
+        code: `"""HIYELX v2.0 Pick & Place for ${machine.name} · ${envCalibration.summary}."""
 
 from pathlib import Path
 
@@ -837,81 +897,174 @@ class PickAndPlaceProgram(HiyelxProgram):
 
 
 if __name__ == "__main__":
-    PickAndPlaceProgram.execute()`,
+    raise SystemExit(PickAndPlaceProgram.execute())`,
       };
     }
 
-    const quickLines = [
-      `"""Smooth single-command CLI for ${machine.name} (${envCalibration.summary})."""`,
-      "import asyncio",
-      "import sys",
-      "from hiyelx import Machine",
-      "",
-      "async def main() -> None:",
-      '    cmd = sys.argv[1] if len(sys.argv) > 1 else "resources"',
-      '    async with await Machine.connect(api_key_file="api-key.json") as machine:',
-      '        if cmd == "resources":',
-      "            print(await machine.resources())",
-      '        elif cmd == "poses":',
-      "            for slot in await machine.poses.list():",
-      '                print(f"Slot {slot.slot}: {slot.name} -> {slot.joints_deg}")',
+    const defaultSceneVerb = hasArm ? "wave" : hasMobileBase ? "drive" : "resources";
+    const firstAmrWp = envCalibration.amrRoute[0];
+    const shapeArgCli = envCalibration.wpShape !== "box" ? `, shape="${envCalibration.wpShape}"` : "";
+    const cliSceneFuncs: string[] = [
+      `async def scene_resources(cell: RobotCell, _arg: str | None) -> None:`,
+      `    state = await cell.state()`,
+      `    print("Resources:", [r.id for r in state.resources])`,
+      `    print("Target frame:", cell.target_frame)`,
+      ``,
+      `async def scene_env(cell: RobotCell, _arg: str | None) -> None:`,
+      `    await cell.load_environment("environment.yaml")`,
+      ``,
+      `async def scene_poses(cell: RobotCell, _arg: str | None) -> None:`,
+      `    for slot in await cell.poses.list():`,
+      `        print(f"  [{slot.slot}] {slot.name} -> {slot.joints_deg}")`,
+      ``,
+      `async def scene_save_pose(cell: RobotCell, arg: str | None) -> None:`,
+      `    pose_name = arg or "CustomPose"`,
+      `    saved = await cell.add_pose(pose_name)`,
+      `    print(f"Saved pose [{saved.slot}] {saved.name} (synced to Operate)")`,
+      ``,
+      `async def scene_pose(cell: RobotCell, arg: str | None) -> None:`,
+      `    target = arg or "Zero"`,
+      `    await cell.go_to_pose(int(target) if target.isdigit() else target, speed=MotionSpeed.NOMINAL)`,
     ];
+    const cliSceneMapEntries: string[] = [
+      `    "resources": scene_resources,`,
+      `    "env": scene_env,`,
+      `    "poses": scene_poses,`,
+      `    "save-pose": scene_save_pose,`,
+      `    "pose": scene_pose,`,
+    ];
+
     if (hasArm) {
-      quickLines.push(
-        '        elif cmd == "pose":',
-        '            target = sys.argv[2] if len(sys.argv) > 2 else "Zero"',
-        "            slot = await machine.poses.get(int(target) if target.isdigit() else target)",
-        `            await machine.arm("${armId}").move_joints(dict(slot.joints_deg), smooth=True, speed=0.45, label=f"pose:{slot.name}")`,
-        '        elif cmd == "wave":',
-        `            await machine.arm("${armId}").move_joints([0, -45, -30, 0, 60, 0], smooth=True, speed=0.45, label="wave")`,
-        '        elif cmd == "zero":',
-        `            await machine.arm("${armId}").zero(smooth=True, speed=0.45)`,
+      cliSceneFuncs.push(
+        ``,
+        `async def scene_wave(cell: RobotCell, _arg: str | None) -> None:`,
+        `    await cell.move_joints(WAVE_POSE, speed=MotionSpeed.NOMINAL, label="wave")`,
+        `    await cell.dwell(0.35)`,
+        `    await cell.home(speed=MotionSpeed.NOMINAL)`,
+        ``,
+        `async def scene_zero(cell: RobotCell, _arg: str | None) -> None:`,
+        `    await cell.go_to_pose("Zero", speed=MotionSpeed.NOMINAL)`,
       );
+      cliSceneMapEntries.push(`    "wave": scene_wave,`, `    "zero": scene_zero,`);
     }
     if (gripperComp) {
-      quickLines.push(
-        '        elif cmd == "grip":',
-        `            await machine.gripper("${gripperId}").close(smooth=True)`,
-        '        elif cmd == "open":',
-        `            await machine.gripper("${gripperId}").open(smooth=True)`,
+      cliSceneFuncs.push(
+        ``,
+        `async def scene_grip(cell: RobotCell, _arg: str | None) -> None:`,
+        `    await cell.close_gripper()`,
+        ``,
+        `async def scene_open(cell: RobotCell, _arg: str | None) -> None:`,
+        `    await cell.open_gripper()`,
       );
+      cliSceneMapEntries.push(`    "grip": scene_grip,`, `    "open": scene_open,`);
     }
     if (hasMobileBase) {
-      const firstWp = envCalibration.amrRoute[0];
-      quickLines.push(
-        '        elif cmd == "drive":',
-        `            await machine.base("mobile-base").move_to(${firstWp?.x ?? 0.45}, ${firstWp?.y ?? 0.0}, 0.0, smooth=True, label="${firstWp?.step ?? "forward"}")`,
+      cliSceneFuncs.push(
+        ``,
+        `async def scene_drive(cell: RobotCell, _arg: str | None) -> None:`,
+        `    await cell.drive_to(Pose2D(x=${firstAmrWp?.x ?? 0.45}, y=${firstAmrWp?.y ?? 0.0}, heading_deg=${firstAmrWp?.headingDeg ?? 0}.0), speed=MotionSpeed.NOMINAL)`,
       );
+      cliSceneMapEntries.push(`    "drive": scene_drive,`);
     }
-    quickLines.push(
-      '        elif cmd == "env":',
-      '            await machine.world.load_environment("environment.yaml")',
-      '        elif cmd == "box":',
-      `            await machine.world.set_box("${envCalibration.wpId}", ${pickX}, ${pickY}, ${pickZ}, size_m=(${sizeX}, ${sizeY}, ${sizeZ}), color="${envCalibration.wpColor}")`,
-      "",
-      'if __name__ == "__main__":',
-      "    asyncio.run(main())",
+    cliSceneFuncs.push(
+      ``,
+      `async def scene_spawn(cell: RobotCell, _arg: str | None) -> None:`,
+      `    await cell.spawn(DEMO_PART, at=Pose3D(x=${pickX}, y=${pickY}, z=${pickZ}))`,
     );
+    cliSceneMapEntries.push(`    "spawn": scene_spawn,`);
+
+    const cliImports = [
+      "HiyelxProgram",
+      ...(hasArm ? ["JointPose"] : []),
+      "MotionSpeed",
+      ...(hasMobileBase ? ["Pose2D"] : []),
+      "Pose3D",
+      "RobotCell",
+      "Workpiece",
+    ].join(", ");
+
+    const quickCode = `"""HIYELX v2.0 Scene-Function CLI for ${machine.name} · ${envCalibration.summary}.
+
+Each scene is a reusable Python function — run any scene directly from your IDE terminal:
+    uv run python ${scriptFilename} ${defaultSceneVerb}
+    uv run python ${scriptFilename} poses
+    uv run python ${scriptFilename} save-pose Ready
+    uv run python ${scriptFilename} pose Ready
+"""
+
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+import sys
+
+from hiyelx import ${cliImports}
+
+SceneFn = Callable[[RobotCell, str | None], Awaitable[None]]
+${hasArm ? `WAVE_POSE = JointPose.degrees(${waveJointsTuple})\n` : ""}DEMO_PART = Workpiece(
+    id="${envCalibration.wpId}",
+    size_m=(${sizeX}, ${sizeY}, ${sizeZ}),
+    color="${envCalibration.wpColor}"${shapeArgCli},
+    label="${envCalibration.wpName}",
+)
+
+
+${cliSceneFuncs.join("\n")}
+
+
+SCENES: dict[str, SceneFn] = {
+${cliSceneMapEntries.join("\n")}
+}
+
+
+class QuickstartScenesProgram(HiyelxProgram):
+    name = "${machine.slug}-cli"
+    default_speed = MotionSpeed.NOMINAL${
+      hasArm
+        ? `\n    arm_id = "${armId}"\n    gripper_id = "${gripperId}"\n    target_frame = "${targetFrameId}"`
+        : ""
+    }${hasMobileBase ? `\n    base_id = "mobile-base"` : ""}
+    active_scene = "${defaultSceneVerb}"
+    scene_arg: str | None = None
+
+    async def setup(self, cell: RobotCell) -> None:
+        if self.active_scene != "env" and Path("environment.yaml").is_file():
+            await cell.load_environment("environment.yaml")
+
+    async def run(self, cell: RobotCell) -> None:
+        handler = SCENES.get(self.active_scene)
+        if handler is None:
+            available = ", ".join(SCENES)
+            raise ValueError(f"Unknown scene '{self.active_scene}'. Available: {available}")
+        async with cell.step(f"scene:{self.active_scene}"):
+            await handler(cell, self.scene_arg)
+
+
+if __name__ == "__main__":
+    raw_args = sys.argv[1:]
+    scene_name = raw_args.pop(0) if raw_args and not raw_args[0].startswith("-") else "${defaultSceneVerb}"
+    arg_val = raw_args.pop(0) if scene_name in {"pose", "save-pose"} and raw_args and not raw_args[0].startswith("-") else None
+    QuickstartScenesProgram.active_scene = scene_name
+    QuickstartScenesProgram.scene_arg = arg_val
+    raise SystemExit(QuickstartScenesProgram.execute(raw_args))`;
 
     return [
+      primaryTemplate,
       {
         id: "hello_robot",
         label: "Hello Robot",
         filename: "hello_robot.py",
-        goal: "Inspect resources, list saved poses (Zero + custom), and glide smoothly to Zero.",
+        goal: "Inspect resources, create & sync a custom Saved Pose (`Ready`) from code, and glide live in Operate.",
         runCommand: "uv run python hello_robot.py",
-        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]\n  Zero -> {…}`,
+        expectedOutput: `Connected: ${machine.name} (rev=1)\nResources: [${components.slice(0, 3).map((c) => `'${c.id}'`).join(", ")}${components.length > 3 ? ", …" : ""}]\n  [1] Zero -> {…}\n  [2] Ready -> {…}`,
         code: helloCode,
       },
-      primaryTemplate,
       {
         id: "quickstart",
         label: "Quickstart CLI",
         filename: scriptFilename,
-        goal: "Trigger smooth single commands (resources, poses, pose Zero, wave, zero, grip, box) from your terminal.",
-        runCommand: `uv run python ${scriptFilename} ${hasArm ? "pose Zero" : hasMobileBase ? "drive" : "resources"}`,
-        expectedOutput: "Command acknowledged · watch Operate (3D) glide smoothly in real time.",
-        code: quickLines.join("\n"),
+        goal: "Run reusable Python scene functions (`wave`, `poses`, `save-pose`, `pose`, `env`, `zero`) using the HIYELX v2.0 RobotCell standard.",
+        runCommand: `uv run python ${scriptFilename} ${defaultSceneVerb}`,
+        expectedOutput: `▶ scene:${defaultSceneVerb} → ✓ scene:${defaultSceneVerb} · watch Operate (3D) glide smoothly in real time.`,
+        code: quickCode,
       },
     ];
   }, [
@@ -925,6 +1078,7 @@ if __name__ == "__main__":
     isPureAmr,
     machine.name,
     machine.slug,
+    robotLabel,
     scriptFilename,
   ]);
 
@@ -1717,6 +1871,10 @@ if __name__ == "__main__":
                       disabled={runningAction !== null}
                       onClick={() => {
                         const compId = explicitArmComp?.id ?? "arm-1";
+                        const testValues =
+                          robotLabel === "Kouros S5"
+                            ? [0, -35, 55, 35, 0]
+                            : [0, -30, 55, 0, 45, 0];
                         void handleRunQuickAction(
                           "wave",
                           "Test Move",
@@ -1724,10 +1882,10 @@ if __name__ == "__main__":
                             action: "move_joints",
                             component: compId,
                             units: "deg",
-                            values: [0, -45, -30, 0, 60, 0],
+                            values: testValues,
                             label: "connect-test-move",
                           },
-                          `await machine.arm("${compId}").move_joints([0, -45, -30, 0, 60, 0])`,
+                          `await cell.move_joints(JointPose.degrees(${testValues.join(", ")}))`,
                         );
                       }}
                       className={studioButtonClass("secondary", "xs")}
@@ -1823,8 +1981,8 @@ if __name__ == "__main__":
           </div>
         )}
 
-        {/* 3 Focused Starter Templates */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-white px-4 py-2.5">
+        {/* 3 Unified HIYELX v2.0 Starter Templates */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-white px-5 py-3">
           <StudioTabBar<TemplateId>
             ariaLabel="Python starter script recipes"
             size="sm"
@@ -1854,7 +2012,7 @@ if __name__ == "__main__":
                 setProgress((p) => ({ ...p, script: true }));
                 onStatusMessage?.(`Downloaded ${activeTemplate.filename}.`);
               }}
-              className={studioButtonClass("secondary", "xs")}
+              className={studioButtonClass("primary", "xs")}
             >
               <Download className="h-3 w-3" aria-hidden="true" />
               {activeTemplate.filename}
@@ -1862,26 +2020,54 @@ if __name__ == "__main__":
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-4 py-2 text-[11px] text-slate-600">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {/* Standardized Recipe Summary + Copyable Dark Run Terminal Strip (matches Step 01 & 02) */}
+        <div className="space-y-3 border-b border-[#eceef1] bg-[#f8f9fb] px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
             <span
               aria-label="Working environment calibration summary"
-              className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700"
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700"
             >
               Scene Synced · {envCalibration.summary}
             </span>
-            <span>{activeTemplate.goal}</span>
+            <span className="rounded-md border border-[#e2e5e9] bg-white px-2 py-0.5 font-mono text-[10px] font-medium text-[#111317]">
+              {activeTemplate.filename}
+            </span>
+            <span className="text-slate-600">{activeTemplate.goal}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => copyText("run-cmd", activeTemplate.runCommand, activeTemplate.runCommand)}
-            className={studioButtonClass("secondary", "xs", "font-mono text-emerald-700")}
+
+          <div
+            aria-label="Starter script run command"
+            className="overflow-hidden rounded-xl border border-[#1e293b] bg-[#0f1217]"
           >
-            $ {activeTemplate.runCommand}
-          </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5 overflow-x-auto">
+                <Terminal className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+                <code
+                  aria-label="Run script command preview"
+                  className="whitespace-nowrap font-mono text-[11.5px] text-sky-300"
+                >
+                  <span className="mr-1.5 select-none text-slate-500">$</span>
+                  {activeTemplate.runCommand}
+                </code>
+              </div>
+              <button
+                type="button"
+                aria-label="Copy run command"
+                onClick={() => copyText("run-cmd", activeTemplate.runCommand, activeTemplate.runCommand)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[10px] font-medium text-slate-200 transition hover:border-sky-400 hover:text-white"
+              >
+                {copiedId === "run-cmd" ? (
+                  <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                )}
+                {copiedId === "run-cmd" ? "Copied" : "Copy"}
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="max-h-[340px] overflow-auto">
+        <div className="max-h-[380px] overflow-auto">
           <HighlightedCodeView
             ariaLabel="Python connect script preview"
             language="python"
@@ -1892,10 +2078,10 @@ if __name__ == "__main__":
 
         {/* Clean Single-Row Footer to Operate */}
         {onOpenOperate && (
-          <div className="flex items-center justify-between gap-3 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-2.5">
-            <span className="font-mono text-[10.5px] text-slate-500">
-              Run <code className="text-[#111317]">{activeTemplate.runCommand}</code> in your IDE
-              terminal and watch live kinematics in Operate.
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e5e9] bg-[#f8f9fb] px-5 py-3">
+            <span className="text-[11px] text-slate-500">
+              All 3 starter scripts follow the <code className="font-mono text-[#111317]">HiyelxProgram</code>{" "}
+              standard — streaming live 50 Hz motion to Operate &amp; recording runs in Observe.
             </span>
             <button
               type="button"

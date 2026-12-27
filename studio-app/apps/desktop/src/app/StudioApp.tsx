@@ -779,6 +779,7 @@ function StudioWorkbench() {
       window.clearTimeout(timer);
     };
   }, [
+    activeCapabilityToken,
     activeMachineId,
     activeMachineRecord.name,
     activeProjectId,
@@ -799,6 +800,7 @@ function StudioWorkbench() {
     let cancelled = false;
     let inFlight = false;
     let lastCommandRev = -1;
+    let lastRevision = -1;
     let lastHealthPushMs = 0;
     let consecutiveFailures = 0;
     const poll = async () => {
@@ -820,14 +822,16 @@ function StudioWorkbench() {
             lastCheckedAt: new Date().toISOString(),
           }));
         }
-        if (snapshot.command_revision !== lastCommandRev) {
+        if (snapshot.command_revision !== lastCommandRev || snapshot.revision !== lastRevision) {
           lastCommandRev = snapshot.command_revision;
+          lastRevision = snapshot.revision;
           setLiveExternalState(snapshot);
         }
       } catch (err) {
         if (cancelled) return;
-        // Older host returning 404/422 on /api/v1/machine/state may still be alive on /api/v1/meta
-        if (err instanceof StudioApiError && err.status !== 0 && err.status < 500) {
+        // Older host returning 404/422 on /api/v1/machine/state may still be alive on /api/v1/meta;
+        // never swallow 401/403 (stale capability token after StudioHost restart).
+        if (err instanceof StudioApiError && (err.status === 404 || err.status === 422)) {
           return;
         }
         consecutiveFailures += 1;
@@ -848,7 +852,11 @@ function StudioWorkbench() {
             latencyMs: null,
             lastCheckedAt: new Date().toISOString(),
           }));
-          setConnectionError("Lost connection to local StudioHost (heartbeat timed out).");
+          setConnectionError(
+            err instanceof StudioApiError && err.status === 403
+              ? "StudioHost capability token rejected (403). Paste the latest launch_url from your terminal."
+              : "Lost connection to local StudioHost (heartbeat timed out).",
+          );
         } else {
           setHostHealth((prev) => ({
             ...prev,
@@ -868,7 +876,7 @@ function StudioWorkbench() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [connectedOrigin]);
+  }, [connectedOrigin, activeCapabilityToken]);
   // Feed live machine updates into Observe -> Monitor multi-joint ring buffer & Auto-Diagnostics
   useEffect(() => {
     if (!liveExternalState) return;
@@ -3199,6 +3207,9 @@ function StudioWorkbench() {
         Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0),
       );
       apiClientRef.current = client;
+      hostSyncTrackerRef.current = { configKey: null, envKey: null, posesKey: null };
+      lastSyncedMachineIdRef.current = null;
+      setLiveExternalState(null);
       setConnectedOrigin(parsed.origin);
       setActiveCapabilityToken(parsed.capability);
       const canonicalLaunchUrl = `${parsed.origin}/app/#capability=${parsed.capability}`;

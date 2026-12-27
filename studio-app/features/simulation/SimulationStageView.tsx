@@ -1185,6 +1185,9 @@ function SimulationStageWorkspace({
   // Live Python SDK Loopback Sync: runs AFTER chain reset so switching into Simulate preserves live SDK pose & safe_stop.
   useEffect(() => {
     if (!liveExternalState) return;
+    if (liveExternalState.command_revision < lastAppliedExternalCmdRevRef.current) {
+      lastAppliedExternalCmdRevRef.current = 0;
+    }
     if (liveExternalState.command_revision <= lastAppliedExternalCmdRevRef.current) return;
     lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
 

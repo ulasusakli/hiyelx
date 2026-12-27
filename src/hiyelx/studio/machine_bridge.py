@@ -68,6 +68,47 @@ _DEFAULT_JOINT_NAMES: Final[tuple[str, ...]] = (
     "wrist_yaw",
 )
 
+# Bidirectional canonical joint aliases between Studio URDF chains (`joint_1..joint_6`,
+# `wrist_flex`) and preset `sim.arm` models (`shoulder_pan..wrist_yaw`, `wrist_pitch`).
+_JOINT_ALIAS_GROUPS: Final[tuple[tuple[str, ...], ...]] = (
+    ("joint_1", "shoulder_pan", "arm_joint_1"),
+    ("joint_2", "shoulder_lift", "arm_joint_2"),
+    ("joint_3", "elbow_flex", "arm_joint_3"),
+    ("joint_4", "wrist_roll", "arm_joint_4"),
+    ("joint_5", "wrist_pitch", "wrist_flex", "arm_joint_5"),
+    ("joint_6", "wrist_yaw", "arm_joint_6"),
+)
+
+
+def _resolve_joint_alias(
+    incoming_name: str,
+    active_joint_names: Sequence[str],
+) -> str | None:
+    """Map a known canonical alias (e.g. `shoulder_pan` -> `joint_1`) onto an active joint."""
+    if incoming_name in active_joint_names:
+        return incoming_name
+    for group in _JOINT_ALIAS_GROUPS:
+        if incoming_name in group:
+            for candidate in group:
+                if candidate in active_joint_names:
+                    return candidate
+    return None
+
+
+def _build_chain_to_active_joint_map(
+    chain_joint_names: Sequence[str],
+    active_joint_names: Sequence[str],
+) -> dict[str, str]:
+    """Map solver chain joint names onto Studio's synced joint names when DOF matches."""
+    if not active_joint_names or len(active_joint_names) != len(chain_joint_names):
+        return {name: name for name in chain_joint_names}
+    if all(name in active_joint_names for name in chain_joint_names):
+        return {name: name for name in chain_joint_names}
+    return {
+        chain_name: active_name
+        for chain_name, active_name in zip(chain_joint_names, active_joint_names, strict=True)
+    }
+
 
 class MachineBridgeError(Exception):
     """Sanitized, non-sensitive error mapped to StudioHost HTTP error codes."""
@@ -485,6 +526,11 @@ class LiveMachineControlStore:
                 except Exception as exc:
                     raise MachineBridgeError("invalid_request") from exc
 
+        if parsed_joint_names is None and parsed_robot_config is not None:
+            parsed_joint_names = [
+                j.name for j in chain_from_robot_config(parsed_robot_config).joints
+            ]
+
         with self._lock:
             switched_machine = machine_id != self._machine_id
             self._machine_id = machine_id
@@ -556,15 +602,35 @@ class LiveMachineControlStore:
             elif map_values is not None:
                 if len(map_values) == 0 or len(map_values) > _MAX_JOINTS:
                     raise MachineBridgeError("invalid_request")
+                incoming_entries: list[tuple[str, float]] = []
                 for raw_key, entry in map_values.items():
                     j_name = _require_identifier(raw_key)
                     num = _require_finite_number(entry)
                     rad_val = math.radians(num) if is_degrees else num
-                    updates[j_name] = _validate_angle_rad(rad_val)
-                    if j_name not in self._joint_names:
+                    incoming_entries.append((j_name, _validate_angle_rad(rad_val)))
+                # If a full-DOF dict uses alternate canonical joint names (e.g.
+                # `shoulder_pan..wrist_yaw` while Studio synced `joint_1..joint_6`),
+                # map onto the active joint names so Operate animates cleanly.
+                positional_alias = (
+                    bool(self._joint_names)
+                    and len(incoming_entries) == len(self._joint_names)
+                    and all(name not in self._joint_names for name, _ in incoming_entries)
+                    and all(
+                        _resolve_joint_alias(name, self._joint_names) is not None
+                        for name, _ in incoming_entries
+                    )
+                )
+                for idx, (j_name, validated_rad) in enumerate(incoming_entries):
+                    resolved_name = (
+                        self._joint_names[idx]
+                        if positional_alias
+                        else (_resolve_joint_alias(j_name, self._joint_names) or j_name)
+                    )
+                    updates[resolved_name] = validated_rad
+                    if resolved_name not in self._joint_names:
                         if len(self._joint_names) >= _MAX_JOINTS:
                             raise MachineBridgeError("invalid_request")
-                        self._joint_names.append(j_name)
+                        self._joint_names.append(resolved_name)
             else:
                 raise MachineBridgeError("invalid_request")
 
@@ -623,8 +689,13 @@ class LiveMachineControlStore:
                 frame_obstacles = ()
                 attached_geoms = ()
 
+            chain_names = [j.name for j in effective_chain.joints]
+            chain_to_active = _build_chain_to_active_joint_map(chain_names, self._joint_names)
             seed_joints = {
-                j.name: self._joint_positions_rad.get(j.name, 0.0)
+                j.name: self._joint_positions_rad.get(
+                    chain_to_active[j.name],
+                    self._joint_positions_rad.get(j.name, 0.0),
+                )
                 for j in effective_chain.joints
             }
             solver = HIYELXSolver(effective_chain)
@@ -658,9 +729,11 @@ class LiveMachineControlStore:
                     )
                     raise MachineBridgeError("motion_collision")
 
-            self._joint_names = [j.name for j in effective_chain.joints]
+            output_names = [chain_to_active[j.name] for j in effective_chain.joints]
+            self._joint_names = output_names
             for j_name, rad_val in solved_map.items():
-                self._joint_positions_rad[j_name] = _validate_angle_rad(rad_val)
+                target_key = chain_to_active.get(j_name, j_name)
+                self._joint_positions_rad[target_key] = _validate_angle_rad(rad_val)
             self._safe_stopped = False
             self._last_command = label if label is not None else f"move_to:{resolved_frame_name}"
             self._last_source = _resolve_source(payload)
@@ -1397,6 +1470,7 @@ class LiveMachineControlStore:
         with self._lock:
             config = self._robot_config
             machine_id = self._machine_id
+            synced_joint_names = list(self._joint_names)
             current_joints_snapshot = dict(self._joint_positions_rad)
             world_objects_snapshot = [dict(obj) for obj in self._world_objects.values()]
             env_obstacles_snapshot = [dict(obs) for obs in self._environment_obstacles]
@@ -1422,8 +1496,13 @@ class LiveMachineControlStore:
             frame_obstacles = ()
             attached_geoms = ()
 
+        chain_names = [j.name for j in effective_chain.joints]
+        chain_to_active = _build_chain_to_active_joint_map(chain_names, synced_joint_names)
         seed_joints = {
-            j.name: current_joints_snapshot.get(j.name, 0.0)
+            j.name: current_joints_snapshot.get(
+                chain_to_active[j.name],
+                current_joints_snapshot.get(j.name, 0.0),
+            )
             for j in effective_chain.joints
         }
         solver = HIYELXSolver(effective_chain)
@@ -1505,7 +1584,9 @@ class LiveMachineControlStore:
             "dt_s": plan_snap.trajectory.dt_s,
             "duration_s": round(plan_snap.trajectory.duration_s, 4),
             "frame_count": len(plan_snap.trajectory.points),
-            "joint_names": list(plan_snap.trajectory.joint_names),
+            "joint_names": [
+                chain_to_active.get(name, name) for name in plan_snap.trajectory.joint_names
+            ],
             "passed": bool(plan_snap.report.passed),
             "plan_id": plan_snap.plan_id,
             "points": [

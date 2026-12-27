@@ -572,3 +572,118 @@ components:
                 for f in frames
             )
             assert any(f.get("gripper_aperture_m") == 0.0 for f in frames)
+
+
+@pytest.mark.asyncio
+async def test_sim_arm_joint_alias_parity_moves_synced_studio_joints(tmp_path: Path) -> None:
+    """Studio syncs Discobolus A6 (`joint_1..joint_6`) with `sim.arm` + `gripper-1`;
+    `plan_and_execute` and dict `move_joints` must drive `joint_1..joint_6` directly
+    without freezing them at 0.0 behind duplicate `shoulder_pan..wrist_yaw` ghost keys.
+    """
+    asset_root = _create_asset_root(tmp_path)
+    key_file = tmp_path / "api-key.json"
+    robot_yaml = """schema_version: "2"
+physics_engine: mujoco
+robot:
+  id: uyas
+  name: Uyaş
+  version: "2.0.0"
+  design_ref: community/hiyelx/discobolus-a6@1.0.0
+runtime:
+  tick_rate_hz: 50
+  log_level: INFO
+  history_retention_days: 14
+components:
+  - id: arm-1
+    category: actuator
+    model: sim.arm
+    depends_on: []
+    frame:
+      parent: world
+      translation: { x: 0, y: 0, z: 0 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      arm-model: discobolus-a6
+  - id: gripper-1
+    category: actuator
+    model: sim.gripper
+    depends_on: [arm-1]
+    frame:
+      parent: arm-1
+      translation: { x: 0, y: 0, z: 196 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      min_aperture_m: 0.0
+      max_aperture_m: 0.08
+      max_force_n: 36.0
+"""
+    studio_joints = ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"]
+
+    async with StudioHost(asset_root) as host:
+        key_file.write_text(json.dumps(host.export_credentials()), encoding="utf-8")
+
+        async with await Machine.connect(host.origin, api_key_file=key_file) as sync_client:
+            await sync_client.send_raw_command(
+                {
+                    "action": "sync_config",
+                    "machine_id": "machine-uyas",
+                    "machine_name": "Uyaş",
+                    "robot_yaml": robot_yaml,
+                    "resources": [
+                        {
+                            "id": "arm-1",
+                            "model": "sim.arm",
+                            "category": "actuator",
+                            "parent": "world",
+                        },
+                        {
+                            "id": "gripper-1",
+                            "model": "sim.gripper",
+                            "category": "actuator",
+                            "parent": "arm-1",
+                        },
+                    ],
+                    "joint_names": studio_joints,
+                }
+            )
+
+        async with await Machine.connect(host.origin, api_key_file=key_file) as machine:
+            report = await machine.motion.plan_and_execute(
+                0.24,
+                -0.12,
+                0.184,
+                frame="gripper-1",
+                realtime=False,
+                label="approach-pick",
+            )
+            assert report.streamed_frames >= 2
+            snap = await machine.state()
+            assert list(snap.joint_names) == studio_joints
+            assert "shoulder_pan" not in snap.joint_positions_rad
+            assert any(abs(snap.joint_positions_rad[j]) > 0.05 for j in studio_joints)
+
+            # Explicit dict move_joints using preset alias names must also update joint_1..joint_6.
+            alias_moved = await machine.arm("arm-1").move_joints(
+                {
+                    "shoulder_pan": 20.0,
+                    "shoulder_lift": -30.0,
+                    "elbow_flex": 55.0,
+                    "wrist_roll": 0.0,
+                    "wrist_pitch": 45.0,
+                    "wrist_yaw": 0.0,
+                },
+                units="deg",
+                label="alias-wave",
+            )
+            assert list(alias_moved.joint_names) == studio_joints
+            assert alias_moved.joint_positions_deg["joint_1"] == pytest.approx(20.0, abs=0.05)
+            assert alias_moved.joint_positions_deg["joint_2"] == pytest.approx(-30.0, abs=0.05)
+            assert alias_moved.joint_positions_deg["joint_3"] == pytest.approx(55.0, abs=0.05)
+            assert alias_moved.joint_positions_deg["joint_5"] == pytest.approx(45.0, abs=0.05)
+
+            # Programmatic saved pose management stays aligned with the active joint_names.
+            saved = await machine.poses.add("Ready", [0.0, -30.0, 55.0, 0.0, 45.0, 0.0])
+            assert saved.name == "Ready"
+            assert saved.joints_deg["joint_2"] == pytest.approx(-30.0, abs=0.05)
+            listed = await machine.poses.list()
+            assert any(p.name == "Ready" for p in listed)

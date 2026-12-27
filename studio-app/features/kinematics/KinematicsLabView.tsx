@@ -796,6 +796,8 @@ function KinematicsLabWorkspace({
   const [scrubIndex, setScrubIndex] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
   const lastAppliedExternalCmdRevRef = useRef<number>(0);
+  const lastAppliedExternalMachineRef = useRef<string | null>(null);
+  const lastAppliedExternalRevRef = useRef<number>(-1);
   const jointsRef = useRef<Record<string, number>>(joints);
   jointsRef.current = joints;
   const gripperRef = useRef<number>(gripperApertureM);
@@ -857,6 +859,36 @@ function KinematicsLabWorkspace({
   // Live Python SDK Loopback Sync: runs AFTER chain reset so entering Operate preserves live SDK pose.
   useEffect(() => {
     if (!liveExternalState) return;
+    const hostRestartedOrSwitched =
+      (lastAppliedExternalMachineRef.current !== null &&
+        liveExternalState.machine_id !== lastAppliedExternalMachineRef.current) ||
+      liveExternalState.command_revision < lastAppliedExternalCmdRevRef.current;
+    if (hostRestartedOrSwitched) {
+      lastAppliedExternalCmdRevRef.current = 0;
+      lastAppliedExternalRevRef.current = -1;
+    }
+    lastAppliedExternalMachineRef.current = liveExternalState.machine_id;
+
+    // Always merge named poses when StudioHost revision advances (including sync_named_poses).
+    const revChanged = liveExternalState.revision !== lastAppliedExternalRevRef.current;
+    if (revChanged && liveExternalState.named_poses) {
+      lastAppliedExternalRevRef.current = liveExternalState.revision;
+      setSavedPoses((prev) => {
+        const merged = mergeIncomingNamedPoses(
+          prev,
+          liveExternalState.named_poses,
+          chain,
+          archetype,
+          liveExternalState.last_command,
+          liveExternalState.last_source,
+        );
+        if (merged.changed) {
+          persistSavedPoses(poseStorageKey, merged.poses);
+        }
+        return merged.poses;
+      });
+    }
+
     if (liveExternalState.command_revision <= lastAppliedExternalCmdRevRef.current) return;
     lastAppliedExternalCmdRevRef.current = liveExternalState.command_revision;
     setLocalSafeStopped(liveExternalState.safe_stopped);
@@ -941,24 +973,6 @@ function KinematicsLabWorkspace({
           },
           ...prev.slice(0, 199),
         ];
-      });
-    }
-
-    // Merge any named pose additions/updates/deletions pushed by Python SDK (`cell.add_pose`, `cell.delete_pose`)
-    if (liveExternalState.named_poses) {
-      setSavedPoses((prev) => {
-        const merged = mergeIncomingNamedPoses(
-          prev,
-          liveExternalState.named_poses,
-          chain,
-          archetype,
-          liveExternalState.last_command,
-          liveExternalState.last_source,
-        );
-        if (merged.changed) {
-          persistSavedPoses(poseStorageKey, merged.poses);
-        }
-        return merged.poses;
       });
     }
 

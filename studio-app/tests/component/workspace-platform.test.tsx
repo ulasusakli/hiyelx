@@ -1111,18 +1111,33 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(preview).toHaveTextContent("cell.grasp(CUBE)");
     expect(preview).toHaveTextContent("PickAndPlaceProgram.execute()");
     expect(within(connect).getByRole("button", { name: "Download pick_and_place.py" })).toBeInTheDocument();
+    expect(within(connect).getByLabelText("Run script command preview")).toHaveTextContent(
+      "uv run python pick_and_place.py",
+    );
+    expect(within(connect).getByRole("button", { name: "Copy run command" })).toBeInTheDocument();
 
-    // Switch to Hello Robot & smooth Quickstart CLI tabs (including Saved Poses support)
+    // Switch to Hello Robot & unified HIYELX v2.0 Quickstart CLI tabs (Saved Poses + Python Scene functions)
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Hello Robot/i }));
     const helloPreview = within(connect).getByLabelText("Python connect script preview");
     expect(helloPreview).toHaveTextContent("HelloRobotProgram.execute()");
+    expect(helloPreview).toHaveTextContent('cell.add_pose("Ready", READY_POSE)');
     expect(helloPreview).toHaveTextContent("cell.poses.list()");
     expect(helloPreview).toHaveTextContent('cell.go_to_pose("Zero"');
+    expect(within(connect).getByLabelText("Run script command preview")).toHaveTextContent(
+      "uv run python hello_robot.py",
+    );
+
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Quickstart CLI/i }));
     const cliPreview = within(connect).getByLabelText("Python connect script preview");
-    expect(cliPreview).toHaveTextContent('elif cmd == "poses":');
-    expect(cliPreview).toHaveTextContent('elif cmd == "wave":');
-    expect(cliPreview).toHaveTextContent("smooth=True");
+    expect(cliPreview).toHaveTextContent("class QuickstartScenesProgram(HiyelxProgram):");
+    expect(cliPreview).toHaveTextContent("async def scene_poses(");
+    expect(cliPreview).toHaveTextContent("async def scene_save_pose(");
+    expect(cliPreview).toHaveTextContent("async def scene_wave(");
+    expect(cliPreview).toHaveTextContent("SCENES: dict[str, SceneFn]");
+    expect(cliPreview).toHaveTextContent("QuickstartScenesProgram.execute(");
+    expect(within(connect).getByLabelText("Run script command preview")).toHaveTextContent(
+      "uv run python",
+    );
 
     // Switching Working Environment dynamically evolves Connect starter code to match the new scene
     fireEvent.click(within(primaryNav).getByRole("button", { name: "Configure" }));

@@ -257,15 +257,24 @@ describe("Paket C + Paket D: Working Environment Auto-Sync, Operate Scene Manage
     expect(statusMessages).toContain("Downloaded pyproject.toml (pypi).");
     expect(statusMessages).toContain("Downloaded active robot.yaml.");
 
-    // 5. Starter Python scripts include cell.load_environment("environment.yaml") and Quickstart `env` verb
+    // 5. All 3 unified HIYELX v2.0 starter scripts use cell.load_environment("environment.yaml") & copyable run CLI
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
     const scriptPreview = screen.getByLabelText("Python connect script preview");
     expect(scriptPreview).toHaveTextContent('await cell.load_environment("environment.yaml")');
+    fireEvent.click(screen.getByRole("button", { name: "Copy run command" }));
+    expect(writeText).toHaveBeenCalledWith("uv run python pick_and_place.py");
 
     const recipeTabs = screen.getByRole("tablist", { name: "Python starter script recipes" });
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Quickstart CLI/i }));
-    expect(screen.getByLabelText("Python connect script preview")).toHaveTextContent(
-      'await machine.world.load_environment("environment.yaml")',
-    );
+    const cliPreview = screen.getByLabelText("Python connect script preview");
+    expect(cliPreview).toHaveTextContent('await cell.load_environment("environment.yaml")');
+    expect(cliPreview).toHaveTextContent("class QuickstartScenesProgram(HiyelxProgram):");
+    fireEvent.click(screen.getByRole("button", { name: "Copy run command" }));
+    expect(writeText).toHaveBeenCalledWith("uv run python discobolus_cell.py wave");
   });
 
   it("includes Step 1a project install + Zero-Install StudioHost launcher and automatically injects --allow-origin for hosted cloud deployments", () => {

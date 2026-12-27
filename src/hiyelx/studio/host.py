@@ -909,7 +909,12 @@ class StudioHost:
             return _error_response("invalid_request")
         except Exception:
             return _error_response("application_error")
-        return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
+        max_bytes = (
+            MAX_REPLAY_RESPONSE_BYTES
+            if "planned_trajectory" in result
+            else MAX_API_RESPONSE_BYTES
+        )
+        return _json_response(result, max_bytes=max_bytes)
 
     def _motion_plans_list_response(self) -> _Response:
         try:

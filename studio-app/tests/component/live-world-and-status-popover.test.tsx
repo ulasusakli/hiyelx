@@ -186,6 +186,44 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     expect(mid.joint_2).toBeCloseTo(-0.7854 * 0.875, 4);
     const end = interpolateJointMaps(start, moved.targetJoints, 1);
     expect(end.joint_2).toBeCloseTo(-0.7854, 4);
+
+    // Reconciles split-key alias payloads where joint_1..joint_6 stayed at 0 while shoulder_pan..wrist_yaw moved
+    const splitKeyState = makeLiveState({
+      joint_names: [
+        "joint_1",
+        "joint_2",
+        "joint_3",
+        "joint_4",
+        "joint_5",
+        "joint_6",
+        "shoulder_pan",
+        "shoulder_lift",
+        "elbow_flex",
+        "wrist_roll",
+        "wrist_pitch",
+        "wrist_yaw",
+      ],
+      joint_positions_rad: {
+        joint_1: 0,
+        joint_2: 0,
+        joint_3: 0,
+        joint_4: 0,
+        joint_5: 0,
+        joint_6: 0,
+        shoulder_pan: -0.3,
+        shoulder_lift: -0.65,
+        elbow_flex: 1.4,
+        wrist_roll: 0.1,
+        wrist_pitch: 0.8,
+        wrist_yaw: 0,
+      },
+    });
+    const reconciled = extractIncomingSdkJoints(chain, start, splitKeyState);
+    expect(reconciled.changed).toBe(true);
+    expect(reconciled.targetJoints.joint_1).toBeCloseTo(-0.3, 4);
+    expect(reconciled.targetJoints.joint_2).toBeCloseTo(-0.65, 4);
+    expect(reconciled.targetJoints.joint_3).toBeCloseTo(1.4, 4);
+    expect(reconciled.targetJoints.joint_5).toBeCloseTo(0.8, 4);
   });
 
   it("renders honest OFFLINE and ONLINE states in MachineStatusPopover with Ping feedback, Reconnect, and api-key.json actions", async () => {
@@ -441,5 +479,83 @@ describe("HIYELX v1.3.2 (Phase 2) — Live World Objects, ONLINE Machine Popover
     const step1 = screen.getByLabelText("Step 1: Connect StudioHost");
     expect(step1).toHaveTextContent("uv run hiyelx studio --web");
     expect(screen.getByRole("button", { name: "Download api-key.json" })).toBeInTheDocument();
+  });
+
+  it("recovers live Operate joint movement when a restarted StudioHost resets command_revision from 50 back to 1", () => {
+    const parsed = validateRobotConfigYaml(PALLETIZER_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const firstHostState = makeLiveState({
+      revision: 50,
+      command_revision: 50,
+      last_command: "first-run",
+      joint_names: ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"],
+      joint_positions_rad: {
+        joint_1: 0.4,
+        joint_2: -0.5,
+        joint_3: 0.8,
+        joint_4: 0,
+        joint_5: 0.6,
+        joint_6: 0,
+      },
+      joint_positions_deg: {
+        joint_1: 22.9,
+        joint_2: -28.6,
+        joint_3: 45.8,
+        joint_4: 0,
+        joint_5: 34.4,
+        joint_6: 0,
+      },
+    });
+
+    const { rerender } = render(
+      <KinematicsLabView
+        initialTemplate="6-dof-arm"
+        robotConfig={parsed.config}
+        robotYaml={PALLETIZER_YAML}
+        liveExternalState={firstHostState}
+      />,
+    );
+
+    const hud = screen.getByLabelText("Live pose and Teach-to-Code HUD");
+    const poseAfterFirstRun = hud.textContent;
+
+    // Simulate StudioHost restart: command_revision resets from 50 -> 1 with a distinct pose
+    const restartedHostState = makeLiveState({
+      revision: 2,
+      command_revision: 1,
+      last_command: "restarted-run",
+      joint_names: ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"],
+      joint_positions_rad: {
+        joint_1: -0.9,
+        joint_2: 0.45,
+        joint_3: -0.7,
+        joint_4: 0.2,
+        joint_5: -0.4,
+        joint_6: 0.1,
+      },
+      joint_positions_deg: {
+        joint_1: -51.6,
+        joint_2: 25.8,
+        joint_3: -40.1,
+        joint_4: 11.5,
+        joint_5: -22.9,
+        joint_6: 5.7,
+      },
+    });
+
+    rerender(
+      <KinematicsLabView
+        initialTemplate="6-dof-arm"
+        robotConfig={parsed.config}
+        robotYaml={PALLETIZER_YAML}
+        liveExternalState={restartedHostState}
+      />,
+    );
+
+    expect(screen.getByLabelText("Live pose and Teach-to-Code HUD").textContent).not.toBe(
+      poseAfterFirstRun,
+    );
   });
 });
