@@ -23,8 +23,14 @@ export interface ControlPlaneAuthResult {
   readonly username?: string;
   readonly fullName?: string;
   readonly accessToken?: string;
+  readonly requiresEmailConfirmation?: boolean;
   readonly error?: string;
 }
+
+export type UsernameAvailabilityResult =
+  | { readonly status: "available" }
+  | { readonly status: "taken" }
+  | { readonly status: "error"; readonly error: string; readonly httpStatus?: number };
 
 export interface MachineHeartbeatPayload {
   readonly machineId: string;
@@ -40,7 +46,7 @@ export interface ControlPlaneRepository {
   readonly provider: "local_preview" | "supabase";
   readonly configured: boolean;
   buildGoogleOAuthRedirectUrl(redirectTo: string): string | null;
-  checkUsernameAvailable(username: string): Promise<boolean>;
+  checkUsernameAvailable(username: string): Promise<UsernameAvailabilityResult>;
   getUserFromAccessToken(accessToken: string): Promise<ControlPlaneAuthResult>;
   signUpWithEmail(input: {
     readonly email: string;
@@ -60,6 +66,21 @@ export interface ControlPlaneRepository {
     payload: MachineHeartbeatPayload,
     accessToken?: string | null,
   ): Promise<void>;
+}
+
+function looksLikeJwt(token: string): boolean {
+  const parts = token.trim().split(".");
+  return parts.length === 3 && parts.every((p) => p.length > 0);
+}
+
+function extractSupabaseError(data: Record<string, unknown>, fallback: string): string {
+  const raw =
+    data["msg"] ?? data["error_description"] ?? data["message"] ?? data["error"] ?? fallback;
+  const text = String(raw || fallback).trim();
+  if (/profiles_username_key|duplicate key.*username/i.test(text)) {
+    return "That @username is already taken. Please choose another handle.";
+  }
+  return text || fallback;
 }
 
 export function parseSupabaseOAuthHash(
@@ -92,8 +113,8 @@ export class LocalPreviewControlPlane implements ControlPlaneRepository {
     return null;
   }
 
-  async checkUsernameAvailable(): Promise<boolean> {
-    return true;
+  async checkUsernameAvailable(): Promise<UsernameAvailabilityResult> {
+    return { status: "available" };
   }
 
   async getUserFromAccessToken(): Promise<ControlPlaneAuthResult> {
@@ -142,11 +163,47 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
   }
 
   private headers(accessToken?: string | null): Record<string, string> {
-    return {
+    const out: Record<string, string> = {
       apikey: this.anonKey,
-      Authorization: `Bearer ${accessToken || this.anonKey}`,
       "Content-Type": "application/json",
     };
+    // Modern Supabase publishable keys (`sb_publishable_...`) must NOT be sent as
+    // `Authorization: Bearer <key>` because PostgREST strictly requires a 3-segment JWT there.
+    const bearer = accessToken?.trim() || (looksLikeJwt(this.anonKey) ? this.anonKey : "");
+    if (bearer) {
+      out["Authorization"] = `Bearer ${bearer}`;
+    }
+    return out;
+  }
+
+  private async fetchProfileRow(
+    userId: string,
+    accessToken?: string | null,
+  ): Promise<{ readonly username?: string; readonly displayName?: string } | null> {
+    if (!userId) return null;
+    try {
+      const resp = await fetch(
+        `${this.url}/rest/v1/profiles?select=username,display_name&id=eq.${encodeURIComponent(userId)}&limit=1`,
+        {
+          method: "GET",
+          headers: this.headers(accessToken),
+        },
+      );
+      if (!resp.ok) return null;
+      const rows = (await resp.json()) as Record<string, unknown>[];
+      const row = Array.isArray(rows) ? rows[0] : undefined;
+      if (!row) return null;
+      return {
+        ...(typeof row["username"] === "string" && row["username"].trim()
+          ? { username: row["username"].trim().toLowerCase() }
+          : {}),
+        ...(typeof row["display_name"] === "string" && row["display_name"].trim()
+          ? { displayName: row["display_name"].trim() }
+          : {}),
+      };
+    } catch {
+      return null;
+    }
   }
 
   buildGoogleOAuthRedirectUrl(redirectTo: string): string {
@@ -157,15 +214,40 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     return `${this.url}/auth/v1/authorize?${params.toString()}`;
   }
 
-  async checkUsernameAvailable(username: string): Promise<boolean> {
+  async checkUsernameAvailable(username: string): Promise<UsernameAvailabilityResult> {
     const clean = encodeURIComponent(username.trim().toLowerCase());
-    const resp = await fetch(`${this.url}/rest/v1/profiles?select=username&username=eq.${clean}&limit=1`, {
-      method: "GET",
-      headers: this.headers(),
-    });
-    if (!resp.ok) return false;
-    const rows = (await resp.json()) as unknown[];
-    return Array.isArray(rows) && rows.length === 0;
+    try {
+      const resp = await fetch(
+        `${this.url}/rest/v1/profiles?select=username&username=eq.${clean}&limit=1`,
+        {
+          method: "GET",
+          headers: this.headers(),
+        },
+      );
+      if (!resp.ok) {
+        let detail = `HTTP ${resp.status}`;
+        try {
+          const body = (await resp.json()) as Record<string, unknown>;
+          detail = extractSupabaseError(body, detail);
+        } catch {
+          // Keep HTTP status fallback.
+        }
+        return {
+          status: "error",
+          httpStatus: resp.status,
+          error: detail,
+        };
+      }
+      const rows = (await resp.json()) as unknown[];
+      return Array.isArray(rows) && rows.length === 0
+        ? { status: "available" }
+        : { status: "taken" };
+    } catch (err) {
+      return {
+        status: "error",
+        error: err instanceof Error ? err.message : "Network error checking username.",
+      };
+    }
   }
 
   async getUserFromAccessToken(accessToken: string): Promise<ControlPlaneAuthResult> {
@@ -177,21 +259,27 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     if (!resp.ok) {
       return {
         ok: false,
-        error: String(data["msg"] ?? data["error_description"] ?? "Could not verify session."),
+        error: extractSupabaseError(data, "Could not verify session."),
       };
     }
+    const userId = String(data["id"] ?? "");
     const meta = (data["user_metadata"] ?? {}) as Record<string, unknown>;
+    const dbProfile = await this.fetchProfileRow(userId, accessToken);
     const email = String(data["email"] ?? "").trim().toLowerCase();
     const fullName = String(
-      meta["full_name"] ?? meta["name"] ?? (email.split("@")[0] || "HIYELX User"),
+      dbProfile?.displayName ??
+        meta["full_name"] ??
+        meta["name"] ??
+        (email.split("@")[0] || "HIYELX User"),
     ).trim();
     const username =
-      typeof meta["username"] === "string" && meta["username"].trim()
+      dbProfile?.username ??
+      (typeof meta["username"] === "string" && meta["username"].trim()
         ? meta["username"].trim().toLowerCase()
-        : undefined;
+        : undefined);
     return {
       ok: true,
-      userId: String(data["id"] ?? ""),
+      userId,
       email,
       fullName,
       accessToken,
@@ -205,15 +293,18 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     readonly username: string;
     readonly fullName: string;
   }): Promise<ControlPlaneAuthResult> {
+    const cleanEmail = input.email.trim().toLowerCase();
+    const cleanUsername = input.username.trim().toLowerCase();
+    const cleanFullName = input.fullName.trim() || cleanUsername;
     const resp = await fetch(`${this.url}/auth/v1/signup`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
-        email: input.email.trim().toLowerCase(),
+        email: cleanEmail,
         password: input.password,
         data: {
-          username: input.username.trim().toLowerCase(),
-          full_name: input.fullName.trim(),
+          username: cleanUsername,
+          full_name: cleanFullName,
           accepted_terms_at: new Date().toISOString(),
         },
       }),
@@ -222,17 +313,32 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     if (!resp.ok) {
       return {
         ok: false,
-        error: String(data["msg"] ?? data["error_description"] ?? "Registration failed."),
+        error: extractSupabaseError(data, "Registration failed."),
       };
     }
     const user = (data["user"] ?? data) as Record<string, unknown>;
+    const identities = user["identities"];
+    if (Array.isArray(identities) && identities.length === 0) {
+      return {
+        ok: false,
+        error: "An account with this email already exists. Please sign in.",
+      };
+    }
+    const session = (data["session"] ?? null) as Record<string, unknown> | null;
+    const accessToken =
+      typeof data["access_token"] === "string"
+        ? data["access_token"]
+        : typeof session?.["access_token"] === "string"
+          ? session["access_token"]
+          : undefined;
     return {
       ok: true,
       userId: String(user["id"] ?? ""),
-      email: String(user["email"] ?? input.email),
-      username: input.username.trim().toLowerCase(),
-      fullName: input.fullName.trim(),
-      ...(typeof data["access_token"] === "string" ? { accessToken: data["access_token"] } : {}),
+      email: String(user["email"] ?? cleanEmail),
+      username: cleanUsername,
+      fullName: cleanFullName,
+      requiresEmailConfirmation: !accessToken,
+      ...(accessToken ? { accessToken } : {}),
     };
   }
 
@@ -240,11 +346,12 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     readonly email: string;
     readonly password: string;
   }): Promise<ControlPlaneAuthResult> {
+    const cleanEmail = input.email.trim().toLowerCase();
     const resp = await fetch(`${this.url}/auth/v1/token?grant_type=password`, {
       method: "POST",
       headers: this.headers(),
       body: JSON.stringify({
-        email: input.email.trim().toLowerCase(),
+        email: cleanEmail,
         password: input.password,
       }),
     });
@@ -252,18 +359,31 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     if (!resp.ok) {
       return {
         ok: false,
-        error: String(data["error_description"] ?? data["msg"] ?? "Invalid email or password."),
+        error: extractSupabaseError(data, "Invalid email or password."),
       };
     }
     const user = (data["user"] ?? {}) as Record<string, unknown>;
     const meta = (user["user_metadata"] ?? {}) as Record<string, unknown>;
+    const userId = String(user["id"] ?? "");
+    const accessToken = typeof data["access_token"] === "string" ? data["access_token"] : undefined;
+    const dbProfile = await this.fetchProfileRow(userId, accessToken);
+    const username =
+      dbProfile?.username ??
+      (typeof meta["username"] === "string" && meta["username"].trim()
+        ? meta["username"].trim().toLowerCase()
+        : undefined);
+    const fullName =
+      dbProfile?.displayName ??
+      (typeof meta["full_name"] === "string" && meta["full_name"].trim()
+        ? meta["full_name"].trim()
+        : undefined);
     return {
       ok: true,
-      userId: String(user["id"] ?? ""),
-      email: String(user["email"] ?? input.email),
-      ...(typeof meta["username"] === "string" ? { username: meta["username"] } : {}),
-      ...(typeof meta["full_name"] === "string" ? { fullName: meta["full_name"] } : {}),
-      ...(typeof data["access_token"] === "string" ? { accessToken: data["access_token"] } : {}),
+      userId,
+      email: String(user["email"] ?? cleanEmail),
+      ...(username ? { username } : {}),
+      ...(fullName ? { fullName } : {}),
+      ...(accessToken ? { accessToken } : {}),
     };
   }
 

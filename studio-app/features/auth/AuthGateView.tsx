@@ -2,22 +2,23 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
-  AtSign,
   CheckCircle2,
+  Circle,
   Compass,
   Cpu,
-  Globe,
-  Layers,
+  Eye,
+  EyeOff,
   Lock,
   Mail,
+  MailCheck,
   ShieldCheck,
   UserPlus,
-  WifiOff,
 } from "lucide-react";
 import { HiyelxLogoMark } from "@hiyelx/ui";
 import {
-  buildAuthLoginUrl,
   createControlPlaneRepository,
+  evaluatePasswordRules,
+  evaluateUsernameRules,
   normalizeUsername,
   validateUsername,
   type StudioRuntimeEnv,
@@ -49,6 +50,22 @@ function GoogleMark() {
 
 export type AuthScreenMode = "signin" | "register";
 
+const STRENGTH_BAR_COLORS: Readonly<Record<0 | 1 | 2 | 3 | 4, string>> = {
+  0: "bg-slate-200",
+  1: "bg-rose-500",
+  2: "bg-amber-500",
+  3: "bg-blue-500",
+  4: "bg-emerald-500",
+};
+
+const STRENGTH_BADGE_STYLES: Readonly<Record<0 | 1 | 2 | 3 | 4, string>> = {
+  0: "border-slate-200 bg-slate-100 text-slate-500",
+  1: "border-rose-200 bg-rose-50 text-rose-700",
+  2: "border-amber-200 bg-amber-50 text-amber-700",
+  3: "border-blue-200 bg-blue-50 text-blue-700",
+  4: "border-emerald-200 bg-emerald-50 text-emerald-700",
+};
+
 export function AuthGateView({
   runtimeEnv,
   mode = "signin",
@@ -78,10 +95,22 @@ export function AuthGateView({
     readonly password: string;
     readonly roleTitle: string;
     readonly acceptedTerms: boolean;
+    readonly remoteUser?: {
+      readonly userId?: string;
+      readonly email: string;
+      readonly username?: string;
+      readonly fullName?: string;
+    };
   }) => string | null;
   readonly onSignInEmail: (payload: {
     readonly email: string;
     readonly password: string;
+    readonly remoteUser?: {
+      readonly userId?: string;
+      readonly email: string;
+      readonly username?: string;
+      readonly fullName?: string;
+    };
   }) => string | null;
   readonly onContinueLocal: () => void;
   readonly onOpenLegal?: (doc: LegalDocKind) => void;
@@ -92,10 +121,12 @@ export function AuthGateView({
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [googleClaimStep, setGoogleClaimStep] = useState(false);
   const [googleEmailDraft, setGoogleEmailDraft] = useState("founder@hiyelx.com");
   const [googleNameDraft, setGoogleNameDraft] = useState("Ulas Usakli");
   const [googleUsernameDraft, setGoogleUsernameDraft] = useState("ulas");
+  const [confirmationEmail, setConfirmationEmail] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -103,32 +134,34 @@ export function AuthGateView({
     setScreenMode(mode);
     setErrorMsg(null);
     setGoogleClaimStep(false);
+    setConfirmationEmail(null);
   }, [mode]);
 
   const controlPlane = useMemo(() => createControlPlaneRepository(), []);
 
-  const usernameCheck = useMemo(() => {
-    const raw = googleClaimStep ? googleUsernameDraft : username;
-    if (!raw.trim()) return null;
-    return validateUsername(raw, takenUsernames);
-  }, [googleClaimStep, googleUsernameDraft, takenUsernames, username]);
+  // When Supabase is connected, Supabase's `profiles` table is authoritative for uniqueness —
+  // never let stale local preview browser accounts falsely block a fresh cloud signup.
+  const effectiveTakenUsernames = useMemo(
+    () => (controlPlane.configured ? (["hiyelx"] as const) : takenUsernames),
+    [controlPlane.configured, takenUsernames],
+  );
 
-  const googleOidcUrl = useMemo(() => {
-    const supabaseOAuth = controlPlane.buildGoogleOAuthRedirectUrl(
-      `${runtimeEnv.appOrigin}/w/hiyelx-robotics`,
-    );
-    if (supabaseOAuth) return supabaseOAuth;
-    return buildAuthLoginUrl({
-      authOrigin: runtimeEnv.authOrigin,
-      appOrigin: runtimeEnv.appOrigin,
-      returnPath: "/w/hiyelx-robotics",
-      providerHint: "google",
-    });
-  }, [controlPlane, runtimeEnv.appOrigin, runtimeEnv.authOrigin]);
+  const activeUsernameInput = googleClaimStep ? googleUsernameDraft : username;
+  const usernameEval = useMemo(
+    () => evaluateUsernameRules(activeUsernameInput, effectiveTakenUsernames),
+    [activeUsernameInput, effectiveTakenUsernames],
+  );
+  const passwordEval = useMemo(() => evaluatePasswordRules(password), [password]);
+
+  const displayOriginHost = useMemo(
+    () => runtimeEnv.authOrigin.replace(/^https?:\/\//, "").replace(/\/+$/, ""),
+    [runtimeEnv.authOrigin],
+  );
 
   function switchMode(next: AuthScreenMode) {
     setScreenMode(next);
     setGoogleClaimStep(false);
+    setConfirmationEmail(null);
     setErrorMsg(null);
     onChangeMode?.(next);
   }
@@ -136,7 +169,11 @@ export function AuthGateView({
   function handleGoogleAction() {
     setErrorMsg(null);
     if (controlPlane.configured) {
-      const targetUrl = controlPlane.buildGoogleOAuthRedirectUrl(window.location.origin);
+      const redirectOrigin =
+        typeof window !== "undefined" && window.location?.origin
+          ? window.location.origin
+          : runtimeEnv.appOrigin;
+      const targetUrl = controlPlane.buildGoogleOAuthRedirectUrl(redirectOrigin);
       if (targetUrl && typeof window !== "undefined") {
         window.location.assign(targetUrl);
         return;
@@ -147,7 +184,7 @@ export function AuthGateView({
       return;
     }
     if (googleClaimStep) {
-      const check = validateUsername(googleUsernameDraft, takenUsernames);
+      const check = validateUsername(googleUsernameDraft, effectiveTakenUsernames);
       if (!check.ok) {
         setErrorMsg(check.error);
         return;
@@ -174,16 +211,23 @@ export function AuthGateView({
       const cleanHandle = username.trim()
         ? username
         : normalizeUsername(email.split("@")[0] || fullName || "developer");
-      const check = validateUsername(cleanHandle, takenUsernames);
+      const check = validateUsername(cleanHandle, effectiveTakenUsernames);
       if (!check.ok) {
         setErrorMsg(check.error);
+        return;
+      }
+      if (!passwordEval.ok) {
+        setErrorMsg(passwordEval.firstError ?? "Password does not meet security requirements.");
         return;
       }
       if (controlPlane.configured) {
         setSubmitting(true);
         try {
-          const available = await controlPlane.checkUsernameAvailable(check.username);
-          if (!available) {
+          const availability = await controlPlane.checkUsernameAvailable(check.username);
+          // Only block on a confirmed `taken` response. If the pre-check endpoint returns an
+          // HTTP/network error, proceed cleanly to Supabase Auth signup so the database unique
+          // constraint is authoritative and any real Supabase error surfaces transparently.
+          if (availability.status === "taken") {
             setErrorMsg(`"@${check.username}" is already taken. Choose another handle.`);
             return;
           }
@@ -197,6 +241,26 @@ export function AuthGateView({
             setErrorMsg(remote.error ?? "Registration failed.");
             return;
           }
+          if (remote.requiresEmailConfirmation) {
+            setConfirmationEmail(remote.email ?? email.trim().toLowerCase());
+            return;
+          }
+          const err = onSignUpEmail({
+            fullName: remote.fullName ?? (fullName.trim() || check.username),
+            username: remote.username ?? check.username,
+            email: remote.email ?? email,
+            password,
+            roleTitle: "Robotics Engineer",
+            acceptedTerms: true,
+            remoteUser: {
+              ...(remote.userId ? { userId: remote.userId } : {}),
+              email: remote.email ?? email,
+              username: remote.username ?? check.username,
+              fullName: remote.fullName ?? (fullName.trim() || check.username),
+            },
+          });
+          if (err) setErrorMsg(err);
+          return;
         } catch {
           setErrorMsg("Could not reach Supabase Auth. Check VITE_SUPABASE_URL and network.");
           return;
@@ -224,6 +288,18 @@ export function AuthGateView({
           setErrorMsg(remote.error ?? "Invalid email or password.");
           return;
         }
+        const err = onSignInEmail({
+          email: remote.email ?? email,
+          password,
+          remoteUser: {
+            ...(remote.userId ? { userId: remote.userId } : {}),
+            email: remote.email ?? email,
+            ...(remote.username ? { username: remote.username } : {}),
+            ...(remote.fullName ? { fullName: remote.fullName } : {}),
+          },
+        });
+        if (err) setErrorMsg(err);
+        return;
       } catch {
         setErrorMsg("Could not reach Supabase Auth. Check VITE_SUPABASE_URL and network.");
         return;
@@ -239,107 +315,78 @@ export function AuthGateView({
     <section
       aria-label="HIYELX Authentication Gate"
       data-auth-screen={screenMode}
-      className="flex min-h-screen flex-1 items-center justify-center bg-[#f4f5f6] px-6 py-10 text-[#111317]"
+      className="flex min-h-screen flex-1 flex-col bg-[#f4f5f6] text-[#111317]"
+      style={{
+        backgroundImage: "radial-gradient(#d8dde6 1px, transparent 1px)",
+        backgroundSize: "24px 24px",
+      }}
     >
-      <div className="grid w-full max-w-[1020px] overflow-hidden rounded-3xl border border-[#e2e5e9] bg-white shadow-[0_24px_64px_rgba(15,23,42,0.08)] md:grid-cols-[1.04fr_1fr]">
-        {/* Left: HIYELX Identity, Workspace Ownership & Open Community Column */}
-        <div className="flex flex-col justify-between bg-[#0f1217] p-9 text-slate-100">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <HiyelxLogoMark size={30} />
-                <div>
-                  <p className="text-sm font-semibold tracking-wide text-white">HIYELX Studio</p>
-                  <p className="font-mono text-[10.5px] text-blue-400">
-                    auth.hiyelx.com → app.hiyelx.com
-                  </p>
-                </div>
-              </div>
-              {onOpenCommunity && (
-                <button
-                  type="button"
-                  onClick={onOpenCommunity}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1.5 font-mono text-[10px] font-medium text-slate-200 transition hover:border-blue-400 hover:text-white"
-                >
-                  <Compass className="h-3 w-3 text-blue-400" aria-hidden="true" />
-                  Community Hub
-                </button>
-              )}
-            </div>
-
-            <h1 className="mt-8 text-2xl font-semibold tracking-tight text-white">
-              {screenMode === "register"
-                ? "Build, Simulate & Share Open-Source Robots"
-                : "Welcome Back to HIYELX Control Plane"}
-            </h1>
-            <p className="mt-3 text-xs leading-relaxed text-slate-400">
-              {screenMode === "register"
-                ? "Claim your unique @username developer handle, organize Machines inside Team-scoped Workspaces, and share full robot configurations with the community."
-                : "Sign in to access your persistent Workspaces, monitor live IDE & local runtime connectivity, and fork verified community machines."}
-            </p>
-
-            <div className="mt-7 space-y-3">
-              <div className="flex items-start gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5">
-                <Layers className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
-                <div>
-                  <p className="text-xs font-semibold text-white">
-                    Workspace-Owned Machines · Team RBAC
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                    Machines belong to Workspaces and Teams — never fragile browser sessions. Add
-                    engineers to a Workspace and grant team-scoped access cleanly.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5">
-                <AtSign className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-                <div>
-                  <p className="text-xs font-semibold text-white">
-                    Developer Profiles (`/@username`) &amp; Open Community
-                  </p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                    Publish any Machine with its README, robot.yaml, environment.yaml, routes, and
-                    Python SDK code so anyone can fork it into their own Workspace.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-start gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-3.5">
-                <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-                <div>
-                  <p className="text-xs font-semibold text-white">Local-First Runtime Guarantee</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                    50 Hz HIYELX Pulse, 500 Hz HIYELX Forge (MuJoCo), PolicyShield, and USB/CAN
-                    drivers run 100% locally — cloud auth is never required to run a robot.
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-8 flex items-center justify-between border-t border-slate-800 pt-4 font-mono text-[10.5px] text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <Lock className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-              {controlPlane.configured
-                ? "Supabase Auth + RLS Connected"
-                : "OIDC + S256 PKCE · Local-First Ready"}
+      {/* Top Studio Chrome Bar — matches HIYELX Studio & LegalDocumentView rhythm */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#e2e5e9] bg-white/95 px-5 backdrop-blur-sm sm:px-8">
+        <div className="flex items-center gap-2.5">
+          <HiyelxLogoMark size={26} />
+          <div className="flex items-baseline gap-2">
+            <span className="text-[13px] font-semibold tracking-[0.08em] text-[#111317]">
+              HIYELX
             </span>
-            <span>HIYELX v2.0</span>
+            <span className="hidden font-mono text-[10.5px] font-medium text-slate-400 sm:inline">
+              STUDIO v2.0
+            </span>
           </div>
+          <span className="hidden h-4 w-px bg-[#e2e5e9] md:inline-block" aria-hidden="true" />
+          <span className="hidden font-mono text-[10.5px] text-slate-500 md:inline">
+            {displayOriginHost}/{screenMode}
+          </span>
         </div>
 
-        {/* Right: Dedicated Sign In (/signin) OR Register (/register) Surface */}
-        <div className="flex flex-col justify-between p-9">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 font-mono text-[10.5px] font-medium text-blue-700">
-                <Globe className="h-3 w-3" aria-hidden="true" />
-                {runtimeEnv.authOrigin.replace(/^https?:\/\//, "")}/{screenMode}
+        <div className="flex items-center gap-2">
+          {onOpenCommunity && (
+            <button
+              type="button"
+              onClick={onOpenCommunity}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e2e5e9] bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:border-[#cbd5e1] hover:bg-slate-50 hover:text-[#111317]"
+            >
+              <Compass className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+              Community Hub
+            </button>
+          )}
+          <span className="hidden items-center gap-1.5 rounded-full border border-[#e2e5e9] bg-[#f8fafc] px-2.5 py-1 font-mono text-[10px] font-medium text-slate-600 sm:inline-flex">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                controlPlane.configured ? "bg-emerald-500" : "bg-blue-500"
+              }`}
+              aria-hidden="true"
+            />
+            {controlPlane.configured ? "Supabase Auth" : "Local-First Preview"}
+          </span>
+        </div>
+      </header>
+
+      {/* Main Centered Precision Auth Canvas */}
+      <main className="flex flex-1 flex-col items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
+        <div
+          className={`w-full overflow-hidden rounded-2xl border border-[#e2e5e9] bg-white shadow-[0_14px_44px_rgba(15,23,42,0.06)] ${
+            screenMode === "register" ? "max-w-[492px]" : "max-w-[432px]"
+          }`}
+        >
+          {/* Precision HIYELX top rail */}
+          <div
+            className="h-[3px] w-full bg-gradient-to-r from-[#111317] via-[#2563eb] to-[#38bdf8]"
+            aria-hidden="true"
+          />
+
+          <div className="p-6 sm:p-8">
+            {/* Card Header + Screen Mode Segmented Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-2">
+                <HiyelxLogoMark size={28} />
+                <span className="font-mono text-[10.5px] font-semibold tracking-[0.12em] text-slate-500 uppercase">
+                  Control Plane
+                </span>
               </div>
 
               <div
-                className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-semibold"
+                className="inline-flex rounded-xl border border-[#e2e5e9] bg-[#f4f5f6] p-0.5 text-[11.5px] font-semibold"
                 role="tablist"
                 aria-label="Authentication screen"
               >
@@ -372,38 +419,67 @@ export function AuthGateView({
               </div>
             </div>
 
-            {googleClaimStep ? (
-              <div aria-label="Claim Google developer username" className="mt-5 space-y-4">
+            {confirmationEmail ? (
+              <div aria-label="Email confirmation required" className="mt-6 space-y-5">
+                <div className="flex flex-col items-center rounded-2xl border border-emerald-200 bg-emerald-50/70 px-5 py-6 text-center">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
+                    <MailCheck className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <h1 className="mt-3.5 text-lg font-semibold tracking-tight text-[#111317]">
+                    Confirm your email address
+                  </h1>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                    We sent a verification link to{" "}
+                    <span className="font-mono font-semibold text-[#111317]">
+                      {confirmationEmail}
+                    </span>
+                    . Open the link to activate your HIYELX account, then sign in below.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmail(confirmationEmail);
+                    switchMode("signin");
+                  }}
+                  className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#111317] px-4 text-xs font-semibold text-white transition hover:bg-slate-800"
+                >
+                  Continue to Sign In
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            ) : googleClaimStep ? (
+              <div aria-label="Claim Google developer username" className="mt-6 space-y-4">
                 <div>
-                  <h2 className="text-xl font-semibold tracking-tight text-[#111317]">
+                  <h1 className="text-xl font-semibold tracking-tight text-[#111317]">
                     Claim your HIYELX @username
-                  </h2>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Your unique handle powers your public developer profile and community machine
-                    packages.
+                  </h1>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    Your handle powers your developer profile and open community robot packages.
                   </p>
                 </div>
 
                 {errorMsg && (
                   <div
                     role="alert"
-                    className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+                    className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
                   >
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {errorMsg}
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{errorMsg}</span>
                   </div>
                 )}
 
-                <div className="space-y-3">
+                <div className="space-y-3.5">
                   <div>
                     <label
                       htmlFor="google-claim-username"
-                      className="block text-[11px] font-semibold text-slate-700"
+                      className="block text-[11.5px] font-semibold text-slate-700"
                     >
                       Username (unique)
                     </label>
-                    <div className="mt-1 flex items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
-                      <span className="border-r border-slate-200 bg-slate-100 px-3 py-2 font-mono text-xs text-slate-500">
+                    <div className="mt-1 flex h-10 items-center overflow-hidden rounded-xl border border-[#d6dae0] bg-[#f8fafc] transition focus-within:border-[#2563eb] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2563eb]/15">
+                      <span className="flex h-full items-center border-r border-[#e2e5e9] bg-[#f1f5f9] px-3 font-mono text-xs text-slate-500">
                         @
                       </span>
                       <input
@@ -411,24 +487,38 @@ export function AuthGateView({
                         type="text"
                         required
                         value={googleUsernameDraft}
-                        onChange={(e) => setGoogleUsernameDraft(e.target.value.toLowerCase())}
+                        onChange={(e) =>
+                          setGoogleUsernameDraft(e.target.value.replace(/^@+/, "").toLowerCase())
+                        }
                         placeholder="ulas"
-                        className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-[#111317] outline-none"
+                        className="min-w-0 flex-1 bg-transparent px-3 font-mono text-xs text-[#111317] outline-none"
                       />
+                      {googleUsernameDraft.trim() && (
+                        <span className="pr-3">
+                          {usernameEval.ok ? (
+                            <CheckCircle2
+                              className="h-4 w-4 text-emerald-600"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <AlertCircle className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                          )}
+                        </span>
+                      )}
                     </div>
-                    {usernameCheck && (
+                    {googleUsernameDraft.trim() && (
                       <p
-                        className={`mt-1 flex items-center gap-1 font-mono text-[10px] ${
-                          usernameCheck.ok ? "text-emerald-700" : "text-rose-600"
+                        className={`mt-1.5 flex items-center gap-1 font-mono text-[10.5px] ${
+                          usernameEval.ok ? "text-emerald-700" : "text-rose-600"
                         }`}
                       >
-                        {usernameCheck.ok ? (
+                        {usernameEval.ok ? (
                           <>
-                            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                            Available · app.hiyelx.com/@{usernameCheck.username}
+                            <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            Available · hiyelx.com/@{usernameEval.cleaned}
                           </>
                         ) : (
-                          usernameCheck.error
+                          usernameEval.error
                         )}
                       </p>
                     )}
@@ -438,7 +528,7 @@ export function AuthGateView({
                     <div>
                       <label
                         htmlFor="google-claim-name"
-                        className="block text-[11px] font-semibold text-slate-700"
+                        className="block text-[11.5px] font-semibold text-slate-700"
                       >
                         Display Name
                       </label>
@@ -447,13 +537,13 @@ export function AuthGateView({
                         type="text"
                         value={googleNameDraft}
                         onChange={(e) => setGoogleNameDraft(e.target.value)}
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-[#111317] outline-none focus:border-blue-500 focus:bg-white"
+                        className="mt-1 h-10 w-full rounded-xl border border-[#d6dae0] bg-[#f8fafc] px-3 text-xs text-[#111317] outline-none transition focus:border-[#2563eb] focus:bg-white focus:ring-2 focus:ring-[#2563eb]/15"
                       />
                     </div>
                     <div>
                       <label
                         htmlFor="google-claim-email"
-                        className="block text-[11px] font-semibold text-slate-700"
+                        className="block text-[11.5px] font-semibold text-slate-700"
                       >
                         Google Email
                       </label>
@@ -462,24 +552,24 @@ export function AuthGateView({
                         type="email"
                         value={googleEmailDraft}
                         onChange={(e) => setGoogleEmailDraft(e.target.value)}
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-[#111317] outline-none focus:border-blue-500 focus:bg-white"
+                        className="mt-1 h-10 w-full rounded-xl border border-[#d6dae0] bg-[#f8fafc] px-3 text-xs text-[#111317] outline-none transition focus:border-[#2563eb] focus:bg-white focus:ring-2 focus:ring-[#2563eb]/15"
                       />
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() => setGoogleClaimStep(false)}
-                    className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="h-10 rounded-xl border border-[#d6dae0] bg-white px-4 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
                     Back
                   </button>
                   <button
                     type="button"
                     onClick={handleGoogleAction}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#111317] px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+                    className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-[#111317] px-4 text-xs font-semibold text-white transition hover:bg-slate-800"
                   >
                     <GoogleMark />
                     Complete Google Registration
@@ -489,109 +579,165 @@ export function AuthGateView({
               </div>
             ) : (
               <>
-                <h2 className="mt-5 text-xl font-semibold tracking-tight text-[#111317]">
-                  {screenMode === "register"
-                    ? "Create your HIYELX account"
-                    : "Sign in to HIYELX Studio"}
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  {screenMode === "register"
-                    ? "Continue with Google or set your email, password, and unique developer username."
-                    : "Sign in with Google or your email and password to open your Workspaces."}
-                </p>
+                <div className="mt-6">
+                  <h1 className="text-[22px] font-semibold tracking-tight text-[#111317]">
+                    {screenMode === "register"
+                      ? "Create your HIYELX account"
+                      : "Sign in to HIYELX Studio"}
+                  </h1>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    {screenMode === "register"
+                      ? "Claim your unique @username handle to build, simulate, and share robots."
+                      : "Access your persistent Workspaces, Teams, and connected local runtimes."}
+                  </p>
+                </div>
 
                 {/* Primary Google OAuth Button */}
                 <button
                   type="button"
                   onClick={handleGoogleAction}
-                  className="mt-5 inline-flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50"
+                  className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2.5 rounded-xl border border-[#d6dae0] bg-white px-4 text-xs font-semibold text-[#111317] shadow-2xs transition hover:border-[#94a3b8] hover:bg-[#f8fafc]"
                 >
                   <GoogleMark />
                   Continue with Google
                 </button>
 
-                <div className="my-4 flex items-center gap-3">
-                  <div className="h-px flex-1 bg-slate-200" />
-                  <span className="font-mono text-[10px] tracking-wider text-slate-400 uppercase">
-                    or with email
+                <div className="my-5 flex items-center gap-3">
+                  <div className="h-px flex-1 bg-[#e8ebef]" />
+                  <span className="font-mono text-[10px] tracking-[0.12em] text-slate-400 uppercase">
+                    or continue with email
                   </span>
-                  <div className="h-px flex-1 bg-slate-200" />
+                  <div className="h-px flex-1 bg-[#e8ebef]" />
                 </div>
 
                 {errorMsg && (
                   <div
                     role="alert"
-                    className="mb-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+                    className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
                   >
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {errorMsg}
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{errorMsg}</span>
                   </div>
                 )}
 
                 <form
                   aria-label={screenMode === "register" ? "Register form" : "Sign in form"}
                   onSubmit={handleSubmit}
-                  className="space-y-3"
+                  className="space-y-4"
                 >
                   {screenMode === "register" && (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <>
                       <div>
-                        <label
-                          htmlFor="auth-username"
-                          className="block text-[11px] font-semibold text-slate-700"
+                        <div className="flex items-center justify-between">
+                          <label
+                            htmlFor="auth-username"
+                            className="block text-[11.5px] font-semibold text-slate-700"
+                          >
+                            Username
+                          </label>
+                          {username.trim() && usernameEval.ok && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[10.5px] font-medium text-emerald-700">
+                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                              hiyelx.com/@{usernameEval.cleaned}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`mt-1 flex h-10 items-center overflow-hidden rounded-xl border bg-[#f8fafc] transition focus-within:bg-white focus-within:ring-2 ${
+                            username.trim() && !usernameEval.ok
+                              ? "border-rose-300 focus-within:border-rose-500 focus-within:ring-rose-500/15"
+                              : username.trim() && usernameEval.ok
+                                ? "border-emerald-300 focus-within:border-emerald-500 focus-within:ring-emerald-500/15"
+                                : "border-[#d6dae0] focus-within:border-[#2563eb] focus-within:ring-[#2563eb]/15"
+                          }`}
                         >
-                          Username
-                        </label>
-                        <div className="mt-1 flex items-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70 focus-within:border-blue-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
-                          <span className="border-r border-slate-200 bg-slate-100 px-2.5 py-2 font-mono text-xs text-slate-500">
+                          <span className="flex h-full items-center border-r border-[#e2e5e9] bg-[#f1f5f9] px-3 font-mono text-xs text-slate-500">
                             @
                           </span>
                           <input
                             id="auth-username"
                             type="text"
                             required
+                            autoComplete="username"
                             value={username}
-                            onChange={(event) => setUsername(event.target.value.toLowerCase())}
+                            onChange={(event) =>
+                              setUsername(event.target.value.replace(/^@+/, "").toLowerCase())
+                            }
                             placeholder="your-handle"
-                            className="min-w-0 flex-1 bg-transparent px-2.5 py-2 font-mono text-xs text-[#111317] outline-none"
+                            className="min-w-0 flex-1 bg-transparent px-3 font-mono text-xs text-[#111317] outline-none placeholder:text-slate-400"
                           />
+                          {username.trim() && (
+                            <span className="pr-3">
+                              {usernameEval.ok ? (
+                                <CheckCircle2
+                                  className="h-4 w-4 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <AlertCircle className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                              )}
+                            </span>
+                          )}
                         </div>
-                        {usernameCheck && (
-                          <p
-                            className={`mt-1 truncate font-mono text-[10px] ${
-                              usernameCheck.ok ? "text-emerald-700" : "text-rose-600"
-                            }`}
-                          >
-                            {usernameCheck.ok
-                              ? `hiyelx.com/@${usernameCheck.username}`
-                              : usernameCheck.error}
-                          </p>
-                        )}
+
+                        {/* Live Username Rules Checklist */}
+                        <div
+                          aria-label="Username requirements"
+                          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1"
+                        >
+                          {usernameEval.rules.map((rule) => (
+                            <span
+                              key={rule.id}
+                              data-rule-id={rule.id}
+                              data-rule-met={String(rule.met)}
+                              className={`inline-flex items-center gap-1 text-[10.5px] transition ${
+                                rule.met ? "font-medium text-emerald-700" : "text-slate-400"
+                              }`}
+                            >
+                              {rule.met ? (
+                                <CheckCircle2
+                                  className="h-3 w-3 shrink-0 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Circle
+                                  className="h-3 w-3 shrink-0 text-slate-300"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {rule.label}
+                            </span>
+                          ))}
+                        </div>
                       </div>
 
                       <div>
-                        <label
-                          htmlFor="auth-fullname"
-                          className="block text-[11px] font-semibold text-slate-700"
-                        >
-                          Full Name
-                        </label>
+                        <div className="flex items-center justify-between">
+                          <label
+                            htmlFor="auth-fullname"
+                            className="block text-[11.5px] font-semibold text-slate-700"
+                          >
+                            Full Name
+                          </label>
+                          <span className="font-mono text-[10px] text-slate-400">Optional</span>
+                        </div>
                         <input
                           id="auth-fullname"
                           type="text"
+                          autoComplete="name"
                           value={fullName}
                           onChange={(event) => setFullName(event.target.value)}
                           placeholder="Ada Lovelace"
-                          className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-[#111317] outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
+                          className="mt-1 h-10 w-full rounded-xl border border-[#d6dae0] bg-[#f8fafc] px-3.5 text-xs text-[#111317] outline-none transition placeholder:text-slate-400 focus:border-[#2563eb] focus:bg-white focus:ring-2 focus:ring-[#2563eb]/15"
                         />
                       </div>
-                    </div>
+                    </>
                   )}
 
                   <div>
                     <label
                       htmlFor="auth-email"
-                      className="block text-[11px] font-semibold text-slate-700"
+                      className="block text-[11.5px] font-semibold text-slate-700"
                     >
                       Email
                     </label>
@@ -599,36 +745,127 @@ export function AuthGateView({
                       id="auth-email"
                       type="email"
                       required
+                      autoComplete="email"
                       value={email}
                       onChange={(event) => setEmail(event.target.value)}
                       placeholder="engineer@hiyelx.com"
-                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs text-[#111317] outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
+                      className="mt-1 h-10 w-full rounded-xl border border-[#d6dae0] bg-[#f8fafc] px-3.5 text-xs text-[#111317] outline-none transition placeholder:text-slate-400 focus:border-[#2563eb] focus:bg-white focus:ring-2 focus:ring-[#2563eb]/15"
                     />
                   </div>
 
                   <div>
                     <label
                       htmlFor="auth-password"
-                      className="block text-[11px] font-semibold text-slate-700"
+                      className="block text-[11.5px] font-semibold text-slate-700"
                     >
                       Password
                     </label>
-                    <input
-                      id="auth-password"
-                      type="password"
-                      required
-                      minLength={screenMode === "register" ? 8 : 4}
-                      value={password}
-                      onChange={(event) => setPassword(event.target.value)}
-                      placeholder={screenMode === "register" ? "Min. 8 characters" : "Enter password"}
-                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs text-[#111317] outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
-                    />
+                    <div className="mt-1 flex h-10 items-center overflow-hidden rounded-xl border border-[#d6dae0] bg-[#f8fafc] transition focus-within:border-[#2563eb] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#2563eb]/15">
+                      <input
+                        id="auth-password"
+                        type={showPassword ? "text" : "password"}
+                        required
+                        autoComplete={
+                          screenMode === "register" ? "new-password" : "current-password"
+                        }
+                        minLength={screenMode === "register" ? 8 : 4}
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        placeholder={
+                          screenMode === "register"
+                            ? "Create a strong password"
+                            : "Enter your password"
+                        }
+                        className="min-w-0 flex-1 bg-transparent px-3.5 text-xs text-[#111317] outline-none placeholder:text-slate-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        className="flex h-full items-center px-3 text-slate-400 transition hover:text-slate-700"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Explicit Password Requirements Checklist with Live Green Checkmarks */}
+                    {screenMode === "register" && (
+                      <div
+                        aria-label="Password requirements"
+                        className="mt-2.5 rounded-xl border border-[#e6e9ee] bg-[#f8fafc] p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                            Password Requirements
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <div
+                              className="flex items-center gap-1"
+                              aria-label={`Password strength: ${passwordEval.strengthLabel}`}
+                            >
+                              {([1, 2, 3, 4] as const).map((segment) => (
+                                <span
+                                  key={segment}
+                                  className={`h-1.5 w-5 rounded-full transition-colors ${
+                                    passwordEval.score >= segment
+                                      ? STRENGTH_BAR_COLORS[passwordEval.score]
+                                      : "bg-slate-200"
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <span
+                              className={`rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                STRENGTH_BADGE_STYLES[passwordEval.score]
+                              }`}
+                            >
+                              {passwordEval.strengthLabel}
+                            </span>
+                          </div>
+                        </div>
+
+                        <ul className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                          {passwordEval.rules.map((rule) => (
+                            <li
+                              key={rule.id}
+                              data-rule-id={rule.id}
+                              data-rule-met={String(rule.met)}
+                              className={`flex items-center gap-1.5 text-[11px] transition-colors ${
+                                rule.met ? "font-medium text-emerald-700" : "text-slate-500"
+                              }`}
+                            >
+                              {rule.met ? (
+                                <CheckCircle2
+                                  className="h-3.5 w-3.5 shrink-0 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Circle
+                                  className="h-3.5 w-3.5 shrink-0 text-slate-300"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>{rule.label}</span>
+                              {!rule.required && (
+                                <span className="ml-auto font-mono text-[9px] text-slate-400">
+                                  optional
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#111317] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-60"
+                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-[#111317] px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 disabled:opacity-60"
                   >
                     {screenMode === "register" ? (
                       <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -646,7 +883,7 @@ export function AuthGateView({
                   {screenMode === "register" && (
                     <p
                       aria-label="HIYELX legal consent notice"
-                      className="pt-1 text-center text-[11px] leading-relaxed text-slate-500"
+                      className="pt-0.5 text-center text-[11px] leading-relaxed text-slate-500"
                     >
                       By signing up, you agree to HIYELX&apos;s{" "}
                       <a
@@ -692,7 +929,7 @@ export function AuthGateView({
                   )}
                 </form>
 
-                <div className="mt-4 flex items-center justify-between text-xs text-slate-500">
+                <div className="mt-5 flex items-center justify-between border-t border-[#eceef1] pt-4 text-xs text-slate-500">
                   <span>
                     {screenMode === "register"
                       ? "Already have a HIYELX account?"
@@ -701,37 +938,54 @@ export function AuthGateView({
                   <button
                     type="button"
                     onClick={() => switchMode(screenMode === "register" ? "signin" : "register")}
-                    className="font-semibold text-[#111317] underline underline-offset-2 hover:text-[#2563eb]"
+                    className="font-semibold text-[#111317] underline underline-offset-2 transition hover:text-[#2563eb]"
                   >
                     {screenMode === "register" ? "Sign in" : "Create an account"}
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={onContinueLocal}
-                  className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/50 hover:text-blue-700"
-                >
-                  <Cpu className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                  Continue in Local-First Mode (127.0.0.1)
-                </button>
               </>
             )}
           </div>
-
-          <div className="mt-5 flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2.5">
-            <div className="min-w-0">
-              <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-                <ShieldCheck className="mr-1 inline h-3 w-3 text-emerald-600" aria-hidden="true" />
-                {controlPlane.configured ? "Supabase OAuth Endpoint" : "Google OIDC + PKCE Ready"}
-              </p>
-              <p className="mt-0.5 truncate font-mono text-[10px] text-slate-600" title={googleOidcUrl}>
-                {googleOidcUrl}
-              </p>
-            </div>
-          </div>
         </div>
-      </div>
+
+        {/* Calm Local-First Escape Hatch below the card */}
+        <div
+          className={`mt-4 w-full ${screenMode === "register" ? "max-w-[492px]" : "max-w-[432px]"}`}
+        >
+          <button
+            type="button"
+            onClick={onContinueLocal}
+            className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#e2e5e9] bg-white/90 px-4 py-2.5 text-left transition hover:border-[#2563eb]/40 hover:bg-white"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#eff6ff] text-[#2563eb]">
+                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+              <span>
+                <span className="block text-xs font-semibold text-[#111317]">
+                  Continue in Local-First Mode (127.0.0.1)
+                </span>
+                <span className="block text-[10.5px] text-slate-500">
+                  Run 50 Hz Pulse &amp; 500 Hz Forge offline — no cloud account required.
+                </span>
+              </span>
+            </span>
+            <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+          </button>
+        </div>
+      </main>
+
+      {/* Clean Precision Footer Strip */}
+      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e5e9] bg-white/90 px-5 py-3 font-mono text-[10px] text-slate-500 sm:px-8">
+        <span className="inline-flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+          HIYELX Pulse 50 Hz · HIYELX Forge 500 Hz · PolicyShield Local Safety
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <Lock className="h-3 w-3 text-slate-400" aria-hidden="true" />
+          {controlPlane.configured ? "Supabase Auth + RLS" : "OIDC PKCE Ready"}
+        </span>
+      </footer>
     </section>
   );
 }

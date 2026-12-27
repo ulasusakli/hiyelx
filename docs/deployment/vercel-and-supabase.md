@@ -13,11 +13,11 @@ HIYELX Runtime (`uv run hiyelx ...`) always remains **100% local-first** and nev
    - **Output Directory:** `apps/desktop/dist-cloud`
    - **SPA Rewrites:** `/signin`, `/register`, `/legal/*`, `/w/*`, `/community`, `/@*` all serve `index.html`.
 3. Configure Environment Variables in Vercel:
-   - `VITE_HIYELX_MODE=cloud`
-   - `VITE_AUTH_ORIGIN=https://auth.hiyelx.com` (or your temporary `https://<project>.vercel.app`)
-   - `VITE_APP_ORIGIN=https://app.hiyelx.com` (or your temporary `https://<project>.vercel.app`)
+   - `VITE_HIYELX_MODE=cloud` *(required for hosted auth gate)*
    - `VITE_SUPABASE_URL` *(optional — leave blank for zero-DB preview mode)*
-   - `VITE_SUPABASE_ANON_KEY` *(optional)*
+   - `VITE_SUPABASE_ANON_KEY` *(optional — supports both legacy JWT `anon` keys and modern `sb_publishable_...` keys)*
+   - `VITE_AUTH_ORIGIN` *(optional — auto-detects your active Vercel `window.location.origin` when omitted)*
+   - `VITE_APP_ORIGIN` *(optional — auto-detects your active Vercel `window.location.origin` when omitted)*
 
 Once deployed, the single Vercel project immediately serves:
 - `/signin` — Sign In (Google OAuth + Email/Password)
@@ -33,7 +33,7 @@ When DNS is ready, add **both** `app.hiyelx.com` and `auth.hiyelx.com` as custom
 
 ## 2. Enable Persistent Auth, Workspace RBAC & Community DB on Supabase
 
-1. Create a Supabase project and run [`supabase/migrations/0001_hiyelx_control_plane.sql`](../../supabase/migrations/0001_hiyelx_control_plane.sql) in the SQL Editor (or via `supabase db push`).
+1. Create a Supabase project and run [`supabase/migrations/0001_hiyelx_control_plane.sql`](../../supabase/migrations/0001_hiyelx_control_plane.sql) in the SQL Editor (or via `supabase db push`). If you already ran an earlier revision of `0001`, run [`supabase/migrations/0002_fix_signup_trigger_and_grants.sql`](../../supabase/migrations/0002_fix_signup_trigger_and_grants.sql) to update the signup trigger and PostgREST role grants.
 2. In **Authentication → Providers**:
    - Enable **Email** (password auth).
    - Enable **Google** OAuth and paste your Google Cloud OAuth Client ID & Secret.

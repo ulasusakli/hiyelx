@@ -101,6 +101,105 @@ export function validateUsername(
   return { ok: true, username: cleaned };
 }
 
+export interface ValidationRuleCheck {
+  readonly id: string;
+  readonly label: string;
+  readonly met: boolean;
+  readonly required: boolean;
+}
+
+export interface PasswordEvaluation {
+  readonly rules: readonly ValidationRuleCheck[];
+  readonly ok: boolean;
+  readonly score: 0 | 1 | 2 | 3 | 4;
+  readonly strengthLabel: "Empty" | "Weak" | "Fair" | "Good" | "Strong";
+  readonly firstError: string | null;
+}
+
+export interface UsernameEvaluation {
+  readonly cleaned: string;
+  readonly rules: readonly ValidationRuleCheck[];
+  readonly ok: boolean;
+  readonly error: string | null;
+}
+
+export function evaluatePasswordRules(password: string): PasswordEvaluation {
+  const minLength = password.length >= 8;
+  const hasLetter = /[a-zA-Z]/.test(password);
+  const hasNumber = /[0-9]/.test(password);
+  const hasUppercase = /[A-Z]/.test(password);
+  const hasSymbol = /[^a-zA-Z0-9\s]/.test(password);
+
+  const rules: readonly ValidationRuleCheck[] = [
+    { id: "min_length", label: "At least 8 characters", met: minLength, required: true },
+    { id: "has_letter", label: "Contains a letter (a–z)", met: hasLetter, required: true },
+    { id: "has_number", label: "Contains a number (0–9)", met: hasNumber, required: true },
+    { id: "has_uppercase", label: "Uppercase letter (A–Z)", met: hasUppercase, required: false },
+    { id: "has_symbol", label: "Special character (!@#$…)", met: hasSymbol, required: false },
+  ];
+
+  const ok = minLength && hasLetter && hasNumber;
+  let firstError: string | null = null;
+  if (!minLength) {
+    firstError = "Password must be at least 8 characters.";
+  } else if (!hasLetter) {
+    firstError = "Password must include at least one letter.";
+  } else if (!hasNumber) {
+    firstError = "Password must include at least one number.";
+  }
+
+  let score: 0 | 1 | 2 | 3 | 4 = 0;
+  let strengthLabel: PasswordEvaluation["strengthLabel"] = "Empty";
+  if (password.length > 0) {
+    const bonusCount = (hasUppercase ? 1 : 0) + (hasSymbol ? 1 : 0) + (password.length >= 12 ? 1 : 0);
+    if (!ok) {
+      score = 1;
+      strengthLabel = "Weak";
+    } else if (bonusCount === 0) {
+      score = 2;
+      strengthLabel = "Fair";
+    } else if (bonusCount === 1) {
+      score = 3;
+      strengthLabel = "Good";
+    } else {
+      score = 4;
+      strengthLabel = "Strong";
+    }
+  }
+
+  return { rules, ok, score, strengthLabel, firstError };
+}
+
+export function evaluateUsernameRules(
+  raw: string,
+  takenUsernames: readonly string[] = [],
+  currentUsername?: string | null,
+): UsernameEvaluation {
+  const cleaned = raw.trim().replace(/^@+/, "").toLowerCase();
+  const lengthOk = cleaned.length >= 3 && cleaned.length <= 30;
+  const charsetOk = cleaned.length > 0 && USERNAME_PATTERN.test(cleaned);
+  const normalizedCurrent = currentUsername ? currentUsername.trim().toLowerCase() : null;
+  const takenSet = new Set(takenUsernames.map((u) => u.trim().toLowerCase()));
+  const notReservedOrTaken =
+    cleaned.length > 0 &&
+    !RESERVED_USERNAMES.has(cleaned) &&
+    (cleaned === normalizedCurrent || !takenSet.has(cleaned));
+
+  const rules: readonly ValidationRuleCheck[] = [
+    { id: "length", label: "3–30 characters", met: lengthOk, required: true },
+    { id: "charset", label: "Lowercase a–z, 0–9, - or _", met: charsetOk, required: true },
+    { id: "available", label: "Unique & not reserved", met: notReservedOrTaken, required: true },
+  ];
+
+  const validation = validateUsername(raw, takenUsernames, currentUsername);
+  return {
+    cleaned,
+    rules,
+    ok: validation.ok,
+    error: validation.ok ? null : validation.error,
+  };
+}
+
 export function deriveUniqueUsername(
   seed: string,
   takenUsernames: readonly string[] = [],

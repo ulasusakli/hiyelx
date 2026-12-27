@@ -3,6 +3,7 @@ import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
 import {
   DEFAULT_COMMUNITY_MACHINES,
   deriveUniqueUsername,
+  evaluatePasswordRules,
   normalizeUsername,
   validateUsername,
   type CommunityMachinePackage,
@@ -497,12 +498,46 @@ export interface WorkspacePlatformState {
 const LEGACY_STORAGE_KEY_V2 = "hiyelx.studio.workspace.v2";
 const STORAGE_KEY = "hiyelx.studio.workspace.v5";
 
-export function resolveStudioRuntimeEnv(): StudioRuntimeEnv {
-  const envRecord = (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
+function detectHostedBrowserOrigin(): string | null {
+  if (typeof window === "undefined") return null;
+  const origin = window.location?.origin;
+  if (!origin || origin === "null") return null;
+  try {
+    const parsed = new URL(origin);
+    const isLoopback =
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]";
+    if ((parsed.protocol === "https:" || parsed.protocol === "http:") && !isLoopback) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function resolveStudioRuntimeEnv(options?: {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly browserOrigin?: string | null;
+}): StudioRuntimeEnv {
+  const envRecord =
+    options?.env ??
+    (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
   const rawMode = envRecord?.["VITE_HIYELX_MODE"]?.toLowerCase();
   const mode: StudioDeployMode = rawMode === "cloud" ? "cloud" : "local";
-  const authOrigin = envRecord?.["VITE_AUTH_ORIGIN"]?.trim() || DEFAULT_AUTH_ORIGIN;
-  const appOrigin = envRecord?.["VITE_APP_ORIGIN"]?.trim() || DEFAULT_APP_ORIGIN;
+  const configuredAuth = envRecord?.["VITE_AUTH_ORIGIN"]?.trim().replace(/\/+$/, "");
+  const configuredApp = envRecord?.["VITE_APP_ORIGIN"]?.trim().replace(/\/+$/, "");
+  const hostedOrigin =
+    options && "browserOrigin" in options
+      ? options.browserOrigin?.trim().replace(/\/+$/, "") || null
+      : detectHostedBrowserOrigin();
+
+  const authOrigin =
+    configuredAuth || (mode === "cloud" && hostedOrigin ? hostedOrigin : DEFAULT_AUTH_ORIGIN);
+  const appOrigin =
+    configuredApp || (mode === "cloud" && hostedOrigin ? hostedOrigin : DEFAULT_APP_ORIGIN);
   return { mode, authOrigin, appOrigin };
 }
 
@@ -678,8 +713,12 @@ export function registerEmailAccount(options: {
   | { readonly ok: false; readonly error: string } {
   const cleanEmail = options.email.trim().toLowerCase();
   if (!cleanEmail.includes("@")) return { ok: false, error: "Please enter a valid email address." };
-  if (options.password.length < 8) {
-    return { ok: false, error: "Password must be at least 8 characters." };
+  const passwordEval = evaluatePasswordRules(options.password);
+  if (!passwordEval.ok) {
+    return {
+      ok: false,
+      error: passwordEval.firstError ?? "Password does not meet security requirements.",
+    };
   }
   if (options.acceptedTerms === false) {
     return {
@@ -761,6 +800,62 @@ export function registerEmailAccount(options: {
     },
   };
   return { ok: true, account, session };
+}
+
+export function createRemoteEmailAuthSession(options: {
+  readonly userId?: string;
+  readonly email: string;
+  readonly username?: string;
+  readonly fullName?: string;
+  readonly authOrigin?: string;
+}): AuthSession {
+  const now = new Date().toISOString();
+  const cleanEmail = options.email.trim().toLowerCase();
+  const resolvedUsername =
+    options.username?.trim().toLowerCase() ||
+    deriveUniqueUsername(options.fullName?.trim() || cleanEmail.split("@")[0] || "developer");
+  const cleanName =
+    options.fullName?.trim() ||
+    resolvedUsername
+      .replace(/[-_]+/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+  const userId =
+    options.userId?.trim() ||
+    `usr-email-${slugifyName(resolvedUsername)}-${Date.now().toString(36).slice(-3)}`;
+
+  return {
+    authenticated: true,
+    issuedAt: now,
+    sessionOrigin: options.authOrigin ?? DEFAULT_AUTH_ORIGIN,
+    profile: {
+      userId,
+      username: resolvedUsername,
+      fullName: cleanName,
+      email: cleanEmail,
+      avatarInitials: computeInitials(cleanName),
+      roleTitle: "Robotics Engineer",
+      authMode: "cloud_sso",
+      authProvider: "email",
+      emailVerified: true,
+      acceptedTermsAt: now,
+      preferences: {
+        defaultPhysicsEngine: "mujoco",
+        defaultMotionProfile: "toppra",
+        telemetryHz: 30,
+        confirmSafeStopOnHardware: true,
+      },
+      apiKeys: [
+        {
+          id: `key-email-${Date.now().toString(36)}`,
+          name: "Personal HIYELX CLI Token",
+          prefix: "hiyelx_pat_e82b",
+          scopes: ["read:fleet", "write:config", "deploy:staging", "deploy:stable"],
+          createdAt: now,
+          lastUsedAt: null,
+        },
+      ],
+    },
+  };
 }
 
 export function signInEmailAccount(options: {

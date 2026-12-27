@@ -1,10 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  SupabaseControlPlane,
   addOrUpdateWorkspaceMember,
   canUserAccessMachine,
   createDefaultWorkspacePlatformState,
+  evaluatePasswordRules,
   getVisibleMachinesForUser,
   getVisibleTeamsForUser,
   removeWorkspaceMember,
@@ -117,6 +119,132 @@ describe("ADR 0010 — Auth (/signin & /register + @username + Legal), Workspace
     fireEvent.click(screen.getByRole("button", { name: /Create Account with Email/ }));
     expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "@ulas_dev" })).toBeInTheDocument();
+  });
+
+  it("auto-detects Vercel origin without VITE_AUTH_ORIGIN/VITE_APP_ORIGIN, handles Supabase publishable keys without false username rejection, and shows live green-check password rules", async () => {
+    // 1. Optional VITE_AUTH_ORIGIN & VITE_APP_ORIGIN: auto-detect hosted Vercel origin in cloud mode
+    const vercelEnv = resolveStudioRuntimeEnv({
+      env: { VITE_HIYELX_MODE: "cloud" },
+      browserOrigin: "https://hiyelx-studio.vercel.app",
+    });
+    expect(vercelEnv).toEqual({
+      mode: "cloud",
+      authOrigin: "https://hiyelx-studio.vercel.app",
+      appOrigin: "https://hiyelx-studio.vercel.app",
+    });
+    const explicitDomainEnv = resolveStudioRuntimeEnv({
+      env: {
+        VITE_HIYELX_MODE: "cloud",
+        VITE_AUTH_ORIGIN: "https://auth.hiyelx.com/",
+        VITE_APP_ORIGIN: "https://app.hiyelx.com/",
+      },
+      browserOrigin: "https://hiyelx-studio.vercel.app",
+    });
+    expect(explicitDomainEnv).toEqual({
+      mode: "cloud",
+      authOrigin: "https://auth.hiyelx.com",
+      appOrigin: "https://app.hiyelx.com",
+    });
+
+    // 2. Supabase publishable key (`sb_publishable_...`) never sends invalid Bearer header &
+    //    HTTP errors on checkUsernameAvailable return `error` instead of falsely saying `taken`
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const repo = new SupabaseControlPlane({
+        url: "https://demo-project.supabase.co",
+        anonKey: "sb_publishable_demo_key_1234567890",
+        enabled: true,
+      });
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const avail = await repo.checkUsernameAvailable("ulas_dev");
+      expect(avail).toEqual({ status: "available" });
+      const [, reqInit] = fetchSpy.mock.calls[0]!;
+      const sentHeaders = (reqInit?.headers ?? {}) as Record<string, string>;
+      expect(sentHeaders["apikey"]).toBe("sb_publishable_demo_key_1234567890");
+      expect(sentHeaders["Authorization"]).toBeUndefined();
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: "permission denied" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      const errRes = await repo.checkUsernameAvailable("ulas_dev");
+      expect(errRes.status).toBe("error");
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "00000000-0000-0000-0000-000000000001",
+            email: "ulas@hiyelx.com",
+            identities: [{ id: "id-1" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      const signupRes = await repo.signUpWithEmail({
+        email: "ulas@hiyelx.com",
+        password: "Hiyelx2026!",
+        username: "ulas_dev",
+        fullName: "Ulas Usakli",
+      });
+      expect(signupRes.ok).toBe(true);
+      expect(signupRes.requiresEmailConfirmation).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // 3. Live password checklist updates green-check flags (`data-rule-met`) + visibility toggle
+    expect(evaluatePasswordRules("abc").ok).toBe(false);
+    expect(evaluatePasswordRules("supersecure99").ok).toBe(true);
+    expect(evaluatePasswordRules("Hiyelx2026!").strengthLabel).toBe("Strong");
+
+    const base = createDefaultWorkspacePlatformState(resolveStudioRuntimeEnv());
+    saveWorkspacePlatformState({
+      ...base,
+      session: { ...base.session, authenticated: false, profile: null },
+    });
+    render(<StudioApp />);
+    fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
+
+    const pwChecklist = screen.getByLabelText("Password requirements");
+    const pwInput = screen.getByLabelText("Password") as HTMLInputElement;
+    expect(pwInput.type).toBe("password");
+
+    // Toggle password visibility
+    fireEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(pwInput.type).toBe("text");
+
+    // Type weak password (only letters, < 8 chars)
+    fireEvent.change(pwInput, { target: { value: "hiyelx" } });
+    expect(pwChecklist.querySelector('[data-rule-id="min_length"]')).toHaveAttribute(
+      "data-rule-met",
+      "false",
+    );
+    expect(pwChecklist.querySelector('[data-rule-id="has_letter"]')).toHaveAttribute(
+      "data-rule-met",
+      "true",
+    );
+    expect(pwChecklist.querySelector('[data-rule-id="has_number"]')).toHaveAttribute(
+      "data-rule-met",
+      "false",
+    );
+
+    // Type strong password -> all 5 rules turn green (`data-rule-met="true"`)
+    fireEvent.change(pwInput, { target: { value: "Hiyelx2026!" } });
+    for (const ruleId of ["min_length", "has_letter", "has_number", "has_uppercase", "has_symbol"]) {
+      expect(pwChecklist.querySelector(`[data-rule-id="${ruleId}"]`)).toHaveAttribute(
+        "data-rule-met",
+        "true",
+      );
+    }
+    expect(pwChecklist).toHaveTextContent("Strong");
   });
 
   it("removes redundant + Provision Machine & header Import YAML clutter and enforces Workspace -> Team -> User RBAC isolation", () => {

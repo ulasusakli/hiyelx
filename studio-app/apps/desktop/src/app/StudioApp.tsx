@@ -82,6 +82,7 @@ import {
   createGoogleAuthSession,
   createLocalDeveloperSession,
   createMachineRecord,
+  createRemoteEmailAuthSession,
   ensureMachineRecordForProject,
   findMachineByProjectId,
   findRobotTemplate,
@@ -1147,7 +1148,24 @@ function StudioWorkbench() {
     readonly password: string;
     readonly roleTitle: string;
     readonly acceptedTerms: boolean;
+    readonly remoteUser?: {
+      readonly userId?: string;
+      readonly email: string;
+      readonly username?: string;
+      readonly fullName?: string;
+    };
   }): string | null {
+    if (payload.remoteUser) {
+      const remoteSession = createRemoteEmailAuthSession({
+        ...(payload.remoteUser.userId ? { userId: payload.remoteUser.userId } : {}),
+        email: payload.remoteUser.email,
+        username: payload.remoteUser.username ?? payload.username,
+        fullName: payload.remoteUser.fullName ?? payload.fullName,
+        authOrigin: runtimeEnv.authOrigin,
+      });
+      applyAuthenticatedOwner(remoteSession);
+      return null;
+    }
     const result = registerEmailAccount({
       fullName: payload.fullName,
       username: payload.username,
@@ -1204,7 +1222,24 @@ function StudioWorkbench() {
   function handleSignInEmail(payload: {
     readonly email: string;
     readonly password: string;
+    readonly remoteUser?: {
+      readonly userId?: string;
+      readonly email: string;
+      readonly username?: string;
+      readonly fullName?: string;
+    };
   }): string | null {
+    if (payload.remoteUser) {
+      const remoteSession = createRemoteEmailAuthSession({
+        ...(payload.remoteUser.userId ? { userId: payload.remoteUser.userId } : {}),
+        email: payload.remoteUser.email,
+        ...(payload.remoteUser.username ? { username: payload.remoteUser.username } : {}),
+        ...(payload.remoteUser.fullName ? { fullName: payload.remoteUser.fullName } : {}),
+        authOrigin: runtimeEnv.authOrigin,
+      });
+      applyAuthenticatedOwner(remoteSession);
+      return null;
+    }
     const result = signInEmailAccount({
       email: payload.email,
       password: payload.password,

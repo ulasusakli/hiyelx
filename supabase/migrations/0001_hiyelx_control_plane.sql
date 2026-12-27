@@ -227,16 +227,47 @@ security definer
 set search_path = public
 as $$
 declare
+  v_raw_handle text;
   v_username text;
   v_display text;
+  v_ws_slug_base text;
+  v_ws_slug text;
   v_ws_id uuid;
   v_team_id uuid;
 begin
-  v_username := lower(coalesce(
-    nullif(new.raw_user_meta_data ->> 'username', ''),
-    regexp_replace(split_part(new.email, '@', 1), '[^a-z0-9_-]', '-', 'g') || '-' || substr(new.id::text, 1, 4)
-  ));
-  v_display := coalesce(nullif(new.raw_user_meta_data ->> 'full_name', ''), v_username);
+  v_raw_handle := lower(trim(leading '@' from coalesce(new.raw_user_meta_data ->> 'username', '')));
+  if v_raw_handle = '' then
+    v_raw_handle := lower(regexp_replace(split_part(coalesce(new.email, 'dev'), '@', 1), '[^a-z0-9_-]+', '-', 'g'));
+    v_raw_handle := trim(both '-_' from v_raw_handle);
+    if length(v_raw_handle) < 3 then
+      v_raw_handle := 'dev-' || substr(new.id::text, 1, 6);
+    else
+      v_raw_handle := left(v_raw_handle, 24) || '-' || substr(new.id::text, 1, 4);
+    end if;
+  end if;
+
+  if v_raw_handle !~ '^[a-z0-9][a-z0-9_-]{2,29}$' then
+    v_raw_handle := 'dev-' || substr(new.id::text, 1, 8);
+  end if;
+
+  if v_raw_handle in (
+    'admin','api','app','auth','community','docs','explore','legal',
+    'login','privacy','register','settings','signin','signup','studio',
+    'support','team','teams','terms','w','workspace','workspaces'
+  ) then
+    v_raw_handle := left(v_raw_handle, 20) || '-' || substr(new.id::text, 1, 4);
+  end if;
+
+  v_username := v_raw_handle;
+  v_display := coalesce(nullif(trim(new.raw_user_meta_data ->> 'full_name'), ''), v_username);
+
+  -- workspaces.slug allows only [a-z0-9-] (no underscores), length 2..63, and must be unique.
+  v_ws_slug_base := lower(regexp_replace(v_username, '[^a-z0-9-]+', '-', 'g'));
+  v_ws_slug_base := trim(both '-' from v_ws_slug_base);
+  if v_ws_slug_base = '' or v_ws_slug_base !~ '^[a-z0-9]' then
+    v_ws_slug_base := 'lab';
+  end if;
+  v_ws_slug := left(v_ws_slug_base, 50) || '-lab-' || substr(new.id::text, 1, 4);
 
   insert into public.profiles (id, email, username, display_name, auth_provider)
   values (
@@ -248,7 +279,7 @@ begin
   );
 
   insert into public.workspaces (name, slug, description, created_by)
-  values (v_display || ' Workspace', v_username || '-lab', 'Personal HIYELX Robotics Workspace', new.id)
+  values (v_display || ' Workspace', v_ws_slug, 'Personal HIYELX Robotics Workspace', new.id)
   returning id into v_ws_id;
 
   insert into public.workspace_members (workspace_id, user_id, role, all_teams_access)
@@ -270,6 +301,26 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_auth_user();
 
+-- Explicit PostgREST role grants (RLS enforces row-level authorization)
+grant usage on schema public to anon, authenticated;
+grant select on public.profiles, public.community_machines, public.community_stars to anon, authenticated;
+grant select, insert, update, delete on
+  public.profiles,
+  public.workspaces,
+  public.teams,
+  public.workspace_members,
+  public.team_members,
+  public.machines,
+  public.machine_heartbeats,
+  public.community_machines,
+  public.community_stars
+to authenticated;
+grant execute on function
+  public.is_workspace_admin(uuid),
+  public.can_access_team(uuid, uuid),
+  public.can_edit_team(uuid, uuid)
+to anon, authenticated;
+
 -- Enable RLS across all Control Plane tables
 alter table public.profiles enable row level security;
 alter table public.workspaces enable row level security;
@@ -282,60 +333,83 @@ alter table public.community_machines enable row level security;
 alter table public.community_stars enable row level security;
 
 -- Public Developer Profiles (`/@username`) readable by everyone; editable only by owner
+drop policy if exists "profiles_public_read" on public.profiles;
 create policy "profiles_public_read" on public.profiles for select using (true);
+drop policy if exists "profiles_owner_update" on public.profiles;
 create policy "profiles_owner_update" on public.profiles for update using (auth.uid() = id);
 
 -- Workspaces visible strictly to active members
+drop policy if exists "workspaces_member_read" on public.workspaces;
 create policy "workspaces_member_read" on public.workspaces for select
   using (exists (select 1 from public.workspace_members wm where wm.workspace_id = id and wm.user_id = auth.uid()));
+drop policy if exists "workspaces_admin_update" on public.workspaces;
 create policy "workspaces_admin_update" on public.workspaces for update
   using (public.is_workspace_admin(id));
+drop policy if exists "workspaces_authenticated_insert" on public.workspaces;
 create policy "workspaces_authenticated_insert" on public.workspaces for insert
   with check (auth.uid() = created_by);
 
 -- Teams visible strictly to permitted workspace/team members
+drop policy if exists "teams_scoped_read" on public.teams;
 create policy "teams_scoped_read" on public.teams for select
   using (public.can_access_team(workspace_id, id));
+drop policy if exists "teams_admin_write" on public.teams;
 create policy "teams_admin_write" on public.teams for all
   using (public.is_workspace_admin(workspace_id));
 
 -- Workspace Memberships
+drop policy if exists "workspace_members_read" on public.workspace_members;
 create policy "workspace_members_read" on public.workspace_members for select
   using (exists (select 1 from public.workspace_members self where self.workspace_id = workspace_id and self.user_id = auth.uid()));
+drop policy if exists "workspace_members_admin_write" on public.workspace_members;
 create policy "workspace_members_admin_write" on public.workspace_members for all
   using (public.is_workspace_admin(workspace_id));
 
 -- Team Memberships
+drop policy if exists "team_members_read" on public.team_members;
 create policy "team_members_read" on public.team_members for select
   using (exists (select 1 from public.teams t where t.id = team_id and public.can_access_team(t.workspace_id, t.id)));
+drop policy if exists "team_members_admin_write" on public.team_members;
 create policy "team_members_admin_write" on public.team_members for all
   using (exists (select 1 from public.teams t where t.id = team_id and public.is_workspace_admin(t.workspace_id)));
 
 -- Workspace-Owned Machines (Strict Team-Scoped Isolation)
+drop policy if exists "machines_scoped_read" on public.machines;
 create policy "machines_scoped_read" on public.machines for select
   using (public.can_access_team(workspace_id, team_id));
+drop policy if exists "machines_engineer_write" on public.machines;
 create policy "machines_engineer_write" on public.machines for insert
   with check (public.can_edit_team(workspace_id, team_id));
+drop policy if exists "machines_engineer_update" on public.machines;
 create policy "machines_engineer_update" on public.machines for update
   using (public.can_edit_team(workspace_id, team_id));
+drop policy if exists "machines_admin_delete" on public.machines;
 create policy "machines_admin_delete" on public.machines for delete
   using (public.is_workspace_admin(workspace_id));
 
 -- Machine Live Heartbeats
+drop policy if exists "heartbeats_scoped_read" on public.machine_heartbeats;
 create policy "heartbeats_scoped_read" on public.machine_heartbeats for select
   using (exists (select 1 from public.machines m where m.id = machine_id and public.can_access_team(m.workspace_id, m.team_id)));
+drop policy if exists "heartbeats_member_upsert" on public.machine_heartbeats;
 create policy "heartbeats_member_upsert" on public.machine_heartbeats for all
   using (exists (select 1 from public.machines m where m.id = machine_id and public.can_access_team(m.workspace_id, m.team_id)));
 
 -- Open Community Hub (Public Read; Publisher-Owned Write)
+drop policy if exists "community_machines_public_read" on public.community_machines;
 create policy "community_machines_public_read" on public.community_machines for select using (true);
+drop policy if exists "community_machines_publisher_write" on public.community_machines;
 create policy "community_machines_publisher_write" on public.community_machines for insert
   with check (auth.uid() = publisher_user_id);
+drop policy if exists "community_machines_publisher_update" on public.community_machines;
 create policy "community_machines_publisher_update" on public.community_machines for update
   using (auth.uid() = publisher_user_id);
+drop policy if exists "community_machines_publisher_delete" on public.community_machines;
 create policy "community_machines_publisher_delete" on public.community_machines for delete
   using (auth.uid() = publisher_user_id);
 
+drop policy if exists "community_stars_public_read" on public.community_stars;
 create policy "community_stars_public_read" on public.community_stars for select using (true);
+drop policy if exists "community_stars_owner_write" on public.community_stars;
 create policy "community_stars_owner_write" on public.community_stars for all
   using (auth.uid() = user_id);
