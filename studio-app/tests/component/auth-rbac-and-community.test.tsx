@@ -321,6 +321,80 @@ describe("ADR 0010 — Auth (/signin & /register + @username + Legal), Workspace
     expect(window.location.pathname).toBe("/register");
   });
 
+  it("strictly isolates Local-First Mode and every registered account so machines like 'iyke' NEVER leak across accounts", () => {
+    const base = createDefaultWorkspacePlatformState(resolveStudioRuntimeEnv());
+    saveWorkspacePlatformState({
+      ...base,
+      session: { ...base.session, authenticated: false, profile: null },
+    });
+
+    render(<StudioApp />);
+
+    // 1. Enter Local-First Mode -> starts fresh -> create machine "iyke"
+    fireEvent.click(screen.getByRole("button", { name: /Continue in Local-First Mode/ }));
+    expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
+    const localDialog = screen.getByRole("dialog", { name: "Create New Machine" });
+    fireEvent.change(within(localDialog).getByLabelText("Machine Name"), {
+      target: { value: "iyke" },
+    });
+    fireEvent.click(within(localDialog).getByRole("button", { name: "Create Machine" }));
+    expect(screen.getByLabelText("Machine Configuration Studio")).toBeInTheDocument();
+
+    // Return to Fleet and confirm "iyke" exists in Local-First Mode
+    fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
+    expect(screen.getByRole("button", { name: "iyke" })).toBeInTheDocument();
+
+    // 2. Sign Out -> Register brand-new Account A (@ulas_fresh) -> MUST start with 0 machines (NO "iyke"!)
+    fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign Out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ulas_fresh" } });
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Ulas Fresh" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ulas.fresh@hiyelx.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Hiyelx2026!" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Account with Email/ }));
+
+    expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
+    expect(screen.queryByText("iyke")).not.toBeInTheDocument();
+
+    // 3. Create "alpha-cell" inside Account A
+    fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
+    const accADialog = screen.getByRole("dialog", { name: "Create New Machine" });
+    fireEvent.change(within(accADialog).getByLabelText("Machine Name"), {
+      target: { value: "alpha-cell" },
+    });
+    fireEvent.click(within(accADialog).getByRole("button", { name: "Create Machine" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
+    expect(screen.getByRole("button", { name: "alpha-cell" })).toBeInTheDocument();
+    expect(screen.queryByText("iyke")).not.toBeInTheDocument();
+
+    // 4. Sign Out -> Register brand-new Account B (@selin_fresh) -> MUST have 0 machines (NO "iyke", NO "alpha-cell"!)
+    fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign Out" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create an account" }));
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "selin_fresh" } });
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Selin Fresh" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "selin.fresh@hiyelx.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Hiyelx2026!" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Account with Email/ }));
+
+    expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
+    expect(screen.queryByText("iyke")).not.toBeInTheDocument();
+    expect(screen.queryByText("alpha-cell")).not.toBeInTheDocument();
+
+    // 5. Sign Out -> Sign back into Account A -> sees ONLY "alpha-cell" (never "iyke")
+    fireEvent.click(screen.getByRole("button", { name: "Open User Profile" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign Out" }));
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "ulas.fresh@hiyelx.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "Hiyelx2026!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+
+    expect(screen.getByLabelText("HIYELX Studio Projects Hub")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "alpha-cell" })).toBeInTheDocument();
+    expect(screen.queryByText("iyke")).not.toBeInTheDocument();
+  });
+
   it("removes redundant + Provision Machine & header Import YAML clutter and enforces Workspace -> Team -> User RBAC isolation", () => {
     render(<StudioApp />);
 

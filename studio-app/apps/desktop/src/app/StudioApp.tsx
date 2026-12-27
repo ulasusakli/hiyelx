@@ -71,7 +71,6 @@ import {
 } from "@hiyelx/workflow-engine";
 import {
   DEFAULT_COMMUNITY_MACHINES,
-  addOrUpdateWorkspaceMember,
   buildCommunityMachinePackage,
   compileMachineToJsonV3,
   compileMachineToYamlV3,
@@ -97,6 +96,7 @@ import {
   parseSupabaseOAuthHash,
   promoteFragmentTag,
   registerEmailAccount,
+  resolveAccountStorageScope,
   resolveStudioRuntimeEnv,
   saveWorkspacePlatformState,
   signInEmailAccount,
@@ -182,6 +182,11 @@ import {
 } from "../../../../features/projects/projectLibrary.ts";
 import { ProjectsHubView } from "../../../../features/projects/ProjectsHubView.tsx";
 import { ReplayTimelineView } from "../../../../features/replay/ReplayTimelineView.tsx";
+import {
+  buildFreshTenantSnapshot,
+  loadTenantAccountSnapshot,
+  saveTenantAccountSnapshot,
+} from "../../../../features/shell/accountIsolationStore.ts";
 import { CommandPalette, type PaletteCommand } from "../../../../features/shell/CommandPalette.tsx";
 import {
   INITIAL_HOST_HEALTH,
@@ -189,6 +194,7 @@ import {
 } from "../../../../features/shell/hostHealth.ts";
 import { MachineStatusPopover } from "../../../../features/shell/MachineStatusPopover.tsx";
 import {
+  createDefaultEnvironmentsByMachine,
   executeOrderedStudioHostSync,
   loadEnvironmentsByMachine,
   loadLocalReplayTimelinesByMachine,
@@ -263,17 +269,98 @@ function nodeKindForCategory(category: BuiltInModelSpec["category"]): StudioNode
 }
 
 function StudioWorkbench() {
-  // Persistent local project library (localStorage backed, zero terminal required)
-  const [projects, setProjects] = useState<readonly StoredStudioProject[]>(() =>
-    loadProjectLibrary(),
+  const runtimeEnv = useMemo(() => resolveStudioRuntimeEnv(), []);
+
+  // Fail-closed per-account tenant bootstrap:
+  // - Signed-out ("anonymous"): zero projects, zero machines, zero replays mounted.
+  // - Local-First ("local"): loads strictly `tenant.local` (or legacy local keys on first upgrade).
+  // - Registered cloud/email/Google account ("acct_<userId>"): loads strictly `tenant.<scope>`,
+  //   or provisions a clean 0-machine personal workspace so Local-First machines NEVER leak in.
+  const initialBootstrap = useMemo(() => {
+    const baseWs = loadWorkspacePlatformState(runtimeEnv);
+    const scope = baseWs.session.authenticated
+      ? resolveAccountStorageScope(baseWs.session.profile)
+      : "anonymous";
+
+    if (scope === "anonymous") {
+      return {
+        workspaceState: {
+          ...baseWs,
+          machines: {},
+          rolloutAudit: [],
+        },
+        projects: [] as readonly StoredStudioProject[],
+        environmentsByMachine: createDefaultEnvironmentsByMachine(),
+        localReplayTimelinesByMachine: {} as Readonly<Record<string, readonly ReplayTimeline[]>>,
+        customDesigns: [] as readonly LibraryDesignDetail[],
+      };
+    }
+
+    const existingTenant = loadTenantAccountSnapshot(scope);
+    if (existingTenant) {
+      return {
+        workspaceState: {
+          ...baseWs,
+          workspaces: existingTenant.workspaces,
+          activeWorkspaceId: existingTenant.activeWorkspaceId,
+          locations: existingTenant.locations,
+          machines: existingTenant.machines,
+          fragments: existingTenant.fragments,
+          rolloutAudit: existingTenant.rolloutAudit,
+          favoriteTemplateIds: existingTenant.favoriteTemplateIds,
+          starredCommunityIds: existingTenant.starredCommunityIds,
+        },
+        projects: existingTenant.projects,
+        environmentsByMachine: existingTenant.environmentsByMachine,
+        localReplayTimelinesByMachine: existingTenant.localReplayTimelinesByMachine,
+        customDesigns: existingTenant.customDesigns,
+      };
+    }
+
+    if (scope === "local") {
+      return {
+        workspaceState: baseWs,
+        projects: loadProjectLibrary(),
+        environmentsByMachine: loadEnvironmentsByMachine(),
+        localReplayTimelinesByMachine: loadLocalReplayTimelinesByMachine(),
+        customDesigns: loadCustomRobotDesigns(),
+      };
+    }
+
+    // Authenticated cloud/email/Google account with no isolated tenant snapshot yet:
+    // self-heal by starting strictly clean with 0 machines and its own personal workspace.
+    const fresh = buildFreshTenantSnapshot(baseWs.session, runtimeEnv);
+    saveTenantAccountSnapshot(scope, fresh);
+    return {
+      workspaceState: {
+        ...baseWs,
+        onboardingRequired: false,
+        workspaces: fresh.workspaces,
+        activeWorkspaceId: fresh.activeWorkspaceId,
+        locations: fresh.locations,
+        machines: fresh.machines,
+        fragments: fresh.fragments,
+        rolloutAudit: fresh.rolloutAudit,
+        favoriteTemplateIds: fresh.favoriteTemplateIds,
+        starredCommunityIds: fresh.starredCommunityIds,
+      },
+      projects: fresh.projects,
+      environmentsByMachine: fresh.environmentsByMachine,
+      localReplayTimelinesByMachine: fresh.localReplayTimelinesByMachine,
+      customDesigns: fresh.customDesigns,
+    };
+  }, [runtimeEnv]);
+
+  // Persistent per-account project library (strictly isolated per authenticated scope)
+  const [projects, setProjects] = useState<readonly StoredStudioProject[]>(
+    () => initialBootstrap.projects,
   );
   const initialProject = useMemo(
     () =>
-      projects.find((p) => p.id === "hiyelx-discobolus-a6") ??
-      projects[0] ??
+      initialBootstrap.projects.find((p) => p.id === "hiyelx-discobolus-a6") ??
+      initialBootstrap.projects[0] ??
       createBlankFallbackProject(),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
+    [initialBootstrap.projects],
   );
 
   const [activeProjectId, setActiveProjectId] = useState<string>(initialProject.id);
@@ -293,9 +380,8 @@ function StudioWorkbench() {
   });
 
   // Persistent Workspace, Profile, Flat Locations (= Teams), Multi-Part & Fragments state
-  const runtimeEnv = useMemo(() => resolveStudioRuntimeEnv(), []);
-  const [workspaceState, setWorkspaceState] = useState<WorkspacePlatformState>(() =>
-    loadWorkspacePlatformState(runtimeEnv),
+  const [workspaceState, setWorkspaceState] = useState<WorkspacePlatformState>(
+    () => initialBootstrap.workspaceState,
   );
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [createWorkspaceOpen, setCreateWorkspaceOpen] = useState(false);
@@ -370,10 +456,10 @@ function StudioWorkbench() {
     return chain.length > 0 ? chain.map((l) => l.name).join(" › ") : "Core Robotics Team";
   }, [activeMachineRecord.locationId, workspaceState.locations]);
 
-  // Per-Machine Working Environment v2 (keyed by canonical activeMachineId, with legacy projectId fallback)
+  // Per-Machine Working Environment v2 (strictly isolated per account scope)
   const [environmentsByMachine, setEnvironmentsByMachine] = useState<
     Readonly<Record<string, SharedSimulationScene>>
-  >(() => loadEnvironmentsByMachine());
+  >(() => initialBootstrap.environmentsByMachine);
   const sharedScene: SharedSimulationScene = useMemo(
     () =>
       resolveMachineEnvironment(environmentsByMachine, {
@@ -390,10 +476,13 @@ function StudioWorkbench() {
     }));
   }
 
-  // Workspace-scoped custom / imported Robot Designs (persisted in localStorage)
-  const [customDesigns, setCustomDesigns] = useState<readonly LibraryDesignDetail[]>(() =>
-    loadCustomRobotDesigns(),
+  // Workspace-scoped custom / imported Robot Designs (strictly isolated per account scope)
+  const [customDesigns, setCustomDesigns] = useState<readonly LibraryDesignDetail[]>(
+    () => initialBootstrap.customDesigns,
   );
+  const [localReplayTimelinesByMachine, setLocalReplayTimelinesByMachine] = useState<
+    Readonly<Record<string, readonly ReplayTimeline[]>>
+  >(() => initialBootstrap.localReplayTimelinesByMachine);
   function handleRegisterCustomDesign(design: LibraryDesignDetail) {
     setCustomDesigns((prev) => upsertCustomRobotDesign(prev, design));
   }
@@ -457,22 +546,61 @@ function StudioWorkbench() {
   const [undoStack, setUndoStack] = useState<readonly BuilderHistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<readonly BuilderHistorySnapshot[]>([]);
 
-  // Persist project library, workspace state, environments, custom designs & local replays
-  useEffect(() => {
-    saveProjectLibrary(projects);
-  }, [projects]);
+  // Persist per-account isolated tenant snapshot + global session shell (never leak across accounts!)
+  const activeAccountScope = workspaceState.session.authenticated
+    ? resolveAccountStorageScope(workspaceState.session.profile)
+    : "anonymous";
 
   useEffect(() => {
-    saveWorkspacePlatformState(workspaceState);
+    if (workspaceState.session.authenticated) {
+      saveWorkspacePlatformState(workspaceState);
+    } else {
+      // Never leave private machines or workspaces inside the shared session key while signed out.
+      saveWorkspacePlatformState({
+        ...workspaceState,
+        machines: {},
+        rolloutAudit: [],
+      });
+    }
   }, [workspaceState]);
 
   useEffect(() => {
-    saveEnvironmentsByMachine(environmentsByMachine);
-  }, [environmentsByMachine]);
-
-  useEffect(() => {
-    saveCustomRobotDesigns(customDesigns);
-  }, [customDesigns]);
+    if (activeAccountScope === "anonymous") return;
+    saveTenantAccountSnapshot(activeAccountScope, {
+      workspaces: workspaceState.workspaces,
+      activeWorkspaceId: workspaceState.activeWorkspaceId,
+      locations: workspaceState.locations,
+      machines: workspaceState.machines,
+      fragments: workspaceState.fragments,
+      rolloutAudit: workspaceState.rolloutAudit,
+      favoriteTemplateIds: workspaceState.favoriteTemplateIds ?? [],
+      starredCommunityIds: workspaceState.starredCommunityIds ?? [],
+      projects,
+      environmentsByMachine,
+      localReplayTimelinesByMachine,
+      customDesigns,
+    });
+    if (activeAccountScope === "local") {
+      saveProjectLibrary(projects);
+      saveEnvironmentsByMachine(environmentsByMachine);
+      saveCustomRobotDesigns(customDesigns);
+      saveLocalReplayTimelinesByMachine(localReplayTimelinesByMachine);
+    }
+  }, [
+    activeAccountScope,
+    customDesigns,
+    environmentsByMachine,
+    localReplayTimelinesByMachine,
+    projects,
+    workspaceState.activeWorkspaceId,
+    workspaceState.favoriteTemplateIds,
+    workspaceState.fragments,
+    workspaceState.locations,
+    workspaceState.machines,
+    workspaceState.rolloutAudit,
+    workspaceState.starredCommunityIds,
+    workspaceState.workspaces,
+  ]);
 
   // Bounded telemetry ring buffer + live 127.0.0.1 SSE connection state (strictly isolated per machine!)
   const telemetryBufferRef = useRef(new TelemetryRingBuffer<TelemetryFrame>(120));
@@ -519,9 +647,6 @@ function StudioWorkbench() {
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
   const [observeProof, setObserveProof] = useState<ObserveProofResponse | null>(null);
   const [localHilReports, setLocalHilReports] = useState<readonly HilComparisonReport[]>([]);
-  const [localReplayTimelinesByMachine, setLocalReplayTimelinesByMachine] = useState<
-    Readonly<Record<string, readonly ReplayTimeline[]>>
-  >(() => loadLocalReplayTimelinesByMachine());
   const [pendingObserveRunId, setPendingObserveRunId] = useState<string | null>(null);
   const [forgeKernelStatus, setForgeKernelStatus] = useState<ForgeKernelStatus | null>(null);
 
@@ -543,9 +668,7 @@ function StudioWorkbench() {
     }));
   }
 
-  useEffect(() => {
-    saveLocalReplayTimelinesByMachine(localReplayTimelinesByMachine);
-  }, [localReplayTimelinesByMachine]);
+  // Local replays are persisted inside the unified per-account tenant persistence effect above.
 
   // Reset per-sample velocity derivatives & auto-diag revision cursor when switching machines
   useEffect(() => {
@@ -900,6 +1023,7 @@ function StudioWorkbench() {
     void repo.getUserFromAccessToken(oauth.accessToken).then((res) => {
       if (!res.ok || !res.email) return;
       handleSignInGoogle({
+        ...(res.userId ? { userId: res.userId } : {}),
         ...(res.fullName ? { fullName: res.fullName } : {}),
         email: res.email,
         ...(res.username ? { username: res.username } : {}),
@@ -1071,84 +1195,112 @@ function StudioWorkbench() {
     });
   }
 
-  function applyAuthenticatedOwner(nextSession: WorkspacePlatformState["session"]) {
+  function resetEditorToProject(project: StoredStudioProject) {
+    const parsedGraph = parseRobotGraphYaml(project.graphYaml);
+    const parsedConfig = validateRobotConfigYaml(project.robotYaml);
+    setActiveProjectId(project.id);
+    setManifest(project.manifest);
+    setSavedRobotYaml(project.robotYaml);
+    setWorkingRobotYaml(project.robotYaml);
+    setGraph(parsedGraph);
+    setSavedGraphYaml(serializeRobotGraphYaml(parsedGraph));
+    setLayout(project.layout);
+    setWorkflow(createStarterWorkflow(parsedConfig.ok ? parsedConfig.config : null));
+  }
+
+  function flushCurrentTenantSnapshot() {
+    if (!workspaceState.session.authenticated || !workspaceState.session.profile) return;
+    const currentScope = resolveAccountStorageScope(workspaceState.session.profile);
+    if (currentScope === "anonymous") return;
+    saveTenantAccountSnapshot(currentScope, {
+      workspaces: workspaceState.workspaces,
+      activeWorkspaceId: workspaceState.activeWorkspaceId,
+      locations: workspaceState.locations,
+      machines: workspaceState.machines,
+      fragments: workspaceState.fragments,
+      rolloutAudit: workspaceState.rolloutAudit,
+      favoriteTemplateIds: workspaceState.favoriteTemplateIds ?? [],
+      starredCommunityIds: workspaceState.starredCommunityIds ?? [],
+      projects,
+      environmentsByMachine,
+      localReplayTimelinesByMachine,
+      customDesigns,
+    });
+  }
+
+  function applyAuthenticatedOwner(
+    nextSession: WorkspacePlatformState["session"],
+    options?: {
+      readonly forceFresh?: boolean;
+      readonly extraAccount?: WorkspacePlatformState["registeredAccounts"][number];
+    },
+  ) {
     setPublicHomeOpen(false);
     setPublicCommunityOpen(false);
     setActiveLegalDoc(null);
-    setWorkspaceState((prev) => {
-      const profile = nextSession.profile;
-      if (!profile) return { ...prev, session: nextSession };
-      // Preserve multi-member Workspace RBAC while ensuring the signed-in user has access
-      return {
-        ...prev,
-        session: nextSession,
-        workspaces: prev.workspaces.map((ws) => {
-          const hasMember = ws.members.some(
-            (m) =>
-              m.userId === profile.userId ||
-              m.email.toLowerCase() === profile.email.toLowerCase(),
-          );
-          if (hasMember) {
-            return {
-              ...ws,
-              members: ws.members.map((m) =>
-                m.userId === profile.userId || m.email.toLowerCase() === profile.email.toLowerCase()
-                  ? {
-                      ...m,
-                      userId: profile.userId,
-                      username: profile.username,
-                      fullName: profile.fullName,
-                      email: profile.email,
-                    }
-                  : m,
-              ),
-            };
-          }
-          // Replace placeholder default local-owner seat when a real account signs in on a fresh workspace
-          if (ws.members.length === 1 && ws.members[0]?.userId === "usr-local-owner") {
-            return {
-              ...ws,
-              members: [
-                {
-                  userId: profile.userId,
-                  username: profile.username,
-                  fullName: profile.fullName,
-                  email: profile.email,
-                  role: "workspace_owner",
-                  locationScopeId: null,
-                  allTeamsAccess: true,
-                },
-              ],
-            };
-          }
-          return addOrUpdateWorkspaceMember(ws, {
-            userId: profile.userId,
-            username: profile.username,
-            fullName: profile.fullName,
-            email: profile.email,
-            role: "workspace_owner",
-            locationScopeId: null,
-            allTeamsAccess: true,
-          });
-        }),
-      };
-    });
-    syncBrowserPath(buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug }));
+
+    const nextScope = resolveAccountStorageScope(nextSession.profile);
+    const prevScope = workspaceState.session.authenticated
+      ? resolveAccountStorageScope(workspaceState.session.profile)
+      : "anonymous";
+    if (prevScope !== "anonymous" && prevScope !== nextScope) {
+      flushCurrentTenantSnapshot();
+    }
+
+    // Strict per-account isolation: every new account starts with 0 machines in its own
+    // personal Workspace, and returning accounts load ONLY their own scoped snapshot.
+    const existingTenant = options?.forceFresh ? null : loadTenantAccountSnapshot(nextScope);
+    const tenant = existingTenant ?? buildFreshTenantSnapshot(nextSession, runtimeEnv);
+    saveTenantAccountSnapshot(nextScope, tenant);
+
+    setProjects(tenant.projects);
+    setEnvironmentsByMachine(tenant.environmentsByMachine);
+    setLocalReplayTimelinesByMachine(tenant.localReplayTimelinesByMachine);
+    setCustomDesigns(tenant.customDesigns);
+    setDiagnosticLogsByMachine({});
+    setMotionHandoffsByMachine({});
+    setLiveMachineSamplesByMachine({});
+    resetEditorToProject(tenant.projects[0] ?? createBlankFallbackProject());
+    setActiveView("projects");
+
+    setWorkspaceState((prev) => ({
+      ...prev,
+      session: nextSession,
+      onboardingRequired: false,
+      registeredAccounts: options?.extraAccount
+        ? [...prev.registeredAccounts, options.extraAccount]
+        : prev.registeredAccounts,
+      workspaces: tenant.workspaces,
+      activeWorkspaceId: tenant.activeWorkspaceId,
+      locations: tenant.locations,
+      machines: tenant.machines,
+      fragments: tenant.fragments,
+      rolloutAudit: tenant.rolloutAudit,
+      favoriteTemplateIds: tenant.favoriteTemplateIds,
+      starredCommunityIds: tenant.starredCommunityIds,
+    }));
+
+    const targetSlug = tenant.workspaces[0]?.slug ?? "workspace";
+    syncBrowserPath(buildStudioPath({ kind: "workspace", workspaceSlug: targetSlug }));
   }
 
   function handleSignInGoogle(payload?: {
+    readonly userId?: string;
     readonly fullName?: string;
     readonly email?: string;
     readonly username?: string;
     readonly isRegistration?: boolean;
   }) {
     const googleSession = createGoogleAuthSession({
+      ...(payload?.userId ? { userId: payload.userId } : {}),
       ...(payload?.fullName ? { fullName: payload.fullName } : {}),
       ...(payload?.email ? { email: payload.email } : {}),
       ...(payload?.username ? { username: payload.username } : {}),
       authOrigin: runtimeEnv.authOrigin,
     });
-    applyAuthenticatedOwner(googleSession);
+    applyAuthenticatedOwner(googleSession, {
+      forceFresh: payload?.isRegistration === true,
+    });
   }
 
   const allTakenUsernames = useMemo(() => {
@@ -1191,7 +1343,7 @@ function StudioWorkbench() {
         fullName: payload.remoteUser.fullName ?? payload.fullName,
         authOrigin: runtimeEnv.authOrigin,
       });
-      applyAuthenticatedOwner(remoteSession);
+      applyAuthenticatedOwner(remoteSession, { forceFresh: true });
       return null;
     }
     const result = registerEmailAccount({
@@ -1206,45 +1358,10 @@ function StudioWorkbench() {
       authOrigin: runtimeEnv.authOrigin,
     });
     if (!result.ok) return result.error;
-    setPublicHomeOpen(false);
-    setPublicCommunityOpen(false);
-    setActiveLegalDoc(null);
-    setWorkspaceState((prev) => {
-      const profile = result.session.profile!;
-      return {
-        ...prev,
-        registeredAccounts: [...prev.registeredAccounts, result.account],
-        session: result.session,
-        workspaces: prev.workspaces.map((ws) => {
-          if (ws.members.length === 1 && ws.members[0]?.userId === "usr-local-owner") {
-            return {
-              ...ws,
-              members: [
-                {
-                  userId: profile.userId,
-                  username: profile.username,
-                  fullName: profile.fullName,
-                  email: profile.email,
-                  role: "workspace_owner",
-                  locationScopeId: null,
-                  allTeamsAccess: true,
-                },
-              ],
-            };
-          }
-          return addOrUpdateWorkspaceMember(ws, {
-            userId: profile.userId,
-            username: profile.username,
-            fullName: profile.fullName,
-            email: profile.email,
-            role: "workspace_owner",
-            locationScopeId: null,
-            allTeamsAccess: true,
-          });
-        }),
-      };
+    applyAuthenticatedOwner(result.session, {
+      forceFresh: true,
+      extraAccount: result.account,
     });
-    syncBrowserPath(buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug }));
     return null;
   }
 
@@ -1282,7 +1399,6 @@ function StudioWorkbench() {
 
   function handleContinueLocal() {
     applyAuthenticatedOwner(createLocalDeveloperSession());
-    setWorkspaceState((prev) => ({ ...prev, onboardingRequired: false }));
   }
 
   function handleCompleteFirstRunOnboarding(payload: FirstRunOnboardingPayload) {
@@ -1391,12 +1507,23 @@ function StudioWorkbench() {
   }
 
   function handleSignOut() {
+    flushCurrentTenantSnapshot();
     setAccountMenuOpen(false);
     setPublicHomeOpen(false);
     setPublicCommunityOpen(false);
     setAuthScreenMode("signin");
+    setProjects([]);
+    setEnvironmentsByMachine(createDefaultEnvironmentsByMachine());
+    setLocalReplayTimelinesByMachine({});
+    setCustomDesigns([]);
+    setDiagnosticLogsByMachine({});
+    setMotionHandoffsByMachine({});
+    setLiveMachineSamplesByMachine({});
+    resetEditorToProject(createBlankFallbackProject());
     setWorkspaceState((prev) => ({
       ...prev,
+      machines: {},
+      rolloutAudit: [],
       session: {
         authenticated: false,
         profile: null,

@@ -645,6 +645,7 @@ export function createLocalDeveloperSession(options?: {
 }
 
 export function createGoogleAuthSession(options?: {
+  readonly userId?: string;
   readonly fullName?: string;
   readonly email?: string;
   readonly username?: string;
@@ -653,17 +654,19 @@ export function createGoogleAuthSession(options?: {
 }): AuthSession {
   const now = new Date().toISOString();
   const cleanName = options?.fullName?.trim() || "HIYELX User";
-  const cleanEmail = options?.email?.trim() || "user@hiyelx.com";
+  const cleanEmail = (options?.email?.trim() || "user@hiyelx.com").toLowerCase();
   const derivedUsername =
     options?.username && options.username.trim()
       ? normalizeUsername(options.username)
       : deriveUniqueUsername(cleanEmail.split("@")[0] || cleanName, ["hiyelx"]);
+  const resolvedUserId =
+    options?.userId?.trim() || `usr-google-${slugifyName(cleanEmail || "owner")}`;
   return {
     authenticated: true,
     issuedAt: now,
     sessionOrigin: options?.authOrigin ?? DEFAULT_AUTH_ORIGIN,
     profile: {
-      userId: `usr-google-${slugifyName(cleanEmail.split("@")[0] ?? "owner")}`,
+      userId: resolvedUserId,
       username: derivedUsername,
       fullName: cleanName,
       email: cleanEmail,
@@ -691,6 +694,113 @@ export function createGoogleAuthSession(options?: {
         },
       ],
     },
+  };
+}
+
+export function resolveAccountStorageScope(profile: UserProfile | null | undefined): string {
+  if (!profile) return "anonymous";
+  if (profile.authProvider === "local" || profile.userId === "usr-local-owner") {
+    return "local";
+  }
+  const cleanId = profile.userId.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  if (cleanId) return `acct_${cleanId}`;
+  const cleanEmail = profile.email.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  return `acct_${cleanEmail || "user"}`;
+}
+
+/**
+ * Provisions a completely clean, isolated personal Workspace (0 machines, 1 Core Robotics Team)
+ * strictly owned by `session.profile`. Used for every newly registered account and every fresh
+ * Local-First session so zero machines or projects ever leak across accounts.
+ */
+export function createFreshPersonalWorkspaceState(
+  session: AuthSession,
+  runtimeEnv: StudioRuntimeEnv = resolveStudioRuntimeEnv(),
+): {
+  readonly workspaces: readonly Workspace[];
+  readonly activeWorkspaceId: string;
+  readonly locations: readonly LocationNode[];
+  readonly machines: Readonly<Record<string, MachineFleetRecord>>;
+  readonly fragments: readonly FragmentDefinition[];
+  readonly rolloutAudit: readonly RolloutAuditEntry[];
+  readonly favoriteTemplateIds: readonly string[];
+  readonly starredCommunityIds: readonly string[];
+} {
+  const now = new Date().toISOString();
+  const owner = session.profile ?? createLocalDeveloperSession().profile!;
+  const isLocal = owner.authProvider === "local" || owner.userId === "usr-local-owner";
+  const handleSlug = slugifyName(owner.username || owner.fullName || "workspace");
+  const idSuffix = owner.userId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(-6) || "0001";
+  const workspaceId = isLocal ? "ws-hiyelx-local" : `ws-${handleSlug}-${idSuffix}`;
+  const workspaceSlug = isLocal ? "hiyelx-local" : slugifyName(`${handleSlug}-lab`);
+  const workspaceName = isLocal
+    ? "HIYELX Local Workspace"
+    : `${owner.fullName.trim() || owner.username} Workspace`;
+
+  const workspace: Workspace = {
+    id: workspaceId,
+    name: workspaceName,
+    slug: workspaceSlug,
+    description: isLocal
+      ? "Local-first robotics workspace · Workspace → Teams → Machines."
+      : `Personal HIYELX Robotics Workspace owned by @${owner.username}.`,
+    planTier: "local",
+    dataRegion: !isLocal && runtimeEnv.mode === "cloud" ? "eu-central" : "local-only",
+    seatLimit: PRESEED_WORKSPACE_SEAT_LIMIT,
+    invitePolicy: "post_seed_locked",
+    defaultPhysicsEngine: "kinematic",
+    defaultMotionProfile: "toppra",
+    billing: {
+      planName: "Pre-Seed Local Developer",
+      billingEmail: owner.email,
+      companyName: workspaceName,
+      taxId: "",
+      country: "TR",
+      monthlyUsd: 0,
+      paymentStatus: "preseed_free",
+      cardLast4: null,
+    },
+    createdAt: now,
+    members: [
+      {
+        userId: owner.userId,
+        username: owner.username,
+        fullName: owner.fullName,
+        email: owner.email,
+        role: "workspace_owner",
+        locationScopeId: null,
+        allTeamsAccess: true,
+      },
+    ],
+  };
+
+  const locations: readonly LocationNode[] = [
+    {
+      id: `${workspaceId}-loc-core`,
+      workspaceId,
+      parentId: null,
+      name: "Core Robotics Team",
+      slug: "core-robotics",
+      description: "Primary robotics engineering team",
+      environment: "lab",
+      depth: 1,
+      maintenanceWindow: createDefaultMaintenanceWindow("lab"),
+    },
+  ];
+  const fragments = buildCanonicalFragmentsForWorkspace(workspaceId, workspaceSlug, owner.fullName);
+
+  return {
+    workspaces: [workspace],
+    activeWorkspaceId: workspaceId,
+    locations,
+    machines: {},
+    fragments,
+    rolloutAudit: [],
+    favoriteTemplateIds: [],
+    starredCommunityIds: [],
   };
 }
 
