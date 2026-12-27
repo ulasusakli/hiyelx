@@ -50,6 +50,7 @@ from hiyelx.studio.application import (
 )
 from hiyelx.studio.machine_bridge import LiveMachineControlStore, MachineBridgeError
 from hiyelx.studio.observe_proof import ObserveProofError, ObserveProofStore
+from hiyelx.studio.project_sync import LocalProjectSyncStore, ProjectSyncError
 from hiyelx.studio.replay import ReplayRunSummary, ReplayTimeline
 from hiyelx.studio.telemetry import (
     DEFAULT_TELEMETRY_BUFFER_LIMIT,
@@ -119,6 +120,7 @@ _STATUS_REASONS = {
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
+    409: "Conflict",
     413: "Content Too Large",
     421: "Misdirected Request",
     422: "Unprocessable Content",
@@ -131,6 +133,12 @@ _ERRORS = {
     "not_found": (404, "Studio resource was not found."),
     "session_not_running": (404, "The selected session is not running."),
     "method_not_allowed": (405, "Studio request method is not allowed."),
+    "conflict": (409, "Project file changed on disk since last sync."),
+    "file_exists": (409, "Project file already exists on disk."),
+    "project_sync_disabled": (
+        403,
+        "Local project folder sync is not enabled on this StudioHost.",
+    ),
     "request_too_large": (413, "Studio request is too large."),
     "host_rejected": (421, "Studio request was rejected."),
     "preview_unsupported": (
@@ -266,6 +274,7 @@ class StudioHost:
         hil_reports_dir: Path | None = None,
         allowed_origins: tuple[str, ...] = (),
         workspace_store_path: Path | None = None,
+        project_dir: Path | None = None,
         stream_interval_seconds: float = 0.5,
         stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
@@ -317,6 +326,10 @@ class StudioHost:
         self._forge_sessions = ForgeSessionManager(library_root=self._library_root)
         self._machine_control = LiveMachineControlStore()
         self._observe_proof = ObserveProofStore(hil_reports_dir=hil_reports_dir)
+        try:
+            self._project_sync = LocalProjectSyncStore(project_dir)
+        except ProjectSyncError as error:
+            raise StudioHostConfigurationError from error
 
     @property
     def address(self) -> tuple[str, int]:
@@ -560,6 +573,21 @@ class StudioHost:
             if request.method == "POST":
                 return await asyncio.to_thread(
                     self._workspace_snapshot_save_response,
+                    request.body,
+                )
+            return _error_response(
+                "method_not_allowed",
+                extra_headers=(("Allow", "GET, HEAD, POST"),),
+            )
+
+        if request.target == "/api/v1/project/files":
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            if request.method in {"GET", "HEAD"}:
+                return await asyncio.to_thread(self._project_files_get_response)
+            if request.method == "POST":
+                return await asyncio.to_thread(
+                    self._project_files_write_response,
                     request.body,
                 )
             return _error_response(
@@ -915,6 +943,39 @@ class StudioHost:
             else MAX_API_RESPONSE_BYTES
         )
         return _json_response(result, max_bytes=max_bytes)
+
+    def _project_files_get_response(self) -> _Response:
+        try:
+            doc = self._project_sync.snapshot(schema_version=STUDIO_SCHEMA_VERSION)
+        except ProjectSyncError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(doc, max_bytes=MAX_WORKSPACE_SNAPSHOT_BYTES)
+
+    def _project_files_write_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = self._project_sync.handle_write(
+                cast(Mapping[str, object], decoded),
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except ProjectSyncError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_WORKSPACE_SNAPSHOT_BYTES)
 
     def _motion_plans_list_response(self) -> _Response:
         try:
@@ -1435,6 +1496,7 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 "/api/v1/machine/command",
                 "/api/v1/observe/hil-compare",
                 "/api/v1/workspace-snapshot",
+                "/api/v1/project/files",
             }:
                 raise _RequestInvalid
             max_body_bytes = (
@@ -1442,7 +1504,7 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 if target == "/api/v1/library/designs"
                 else (
                     MAX_WORKSPACE_SNAPSHOT_BYTES
-                    if target == "/api/v1/workspace-snapshot"
+                    if target in {"/api/v1/workspace-snapshot", "/api/v1/project/files"}
                     else (
                         MAX_REPLAY_RESPONSE_BYTES
                         if target == "/api/v1/observe/hil-compare"

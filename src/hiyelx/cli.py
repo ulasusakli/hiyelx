@@ -257,6 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             port=int(arguments.port),
             write_credentials=arguments.write_credentials,
             allow_origins=tuple(arguments.allow_origin or ()),
+            project_dir=arguments.project_dir,
         )
     if arguments.command == "connect":
         if arguments.connect == "init":
@@ -706,6 +707,15 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help="opt-in exact HTTPS origin (e.g. https://app.hiyelx.com) allowed for loopback API",
+    )
+    studio_parser.add_argument(
+        "--project-dir",
+        type=Path,
+        default=None,
+        help=(
+            "local IDE project directory for 2-way robot.yaml / environment.yaml sync "
+            "(defaults to the --write-credentials directory when provided)"
+        ),
     )
 
     runtime = commands.add_parser(
@@ -1397,6 +1407,7 @@ def _studio(
     port: int = 0,
     write_credentials: Path | None = None,
     allow_origins: tuple[str, ...] = (),
+    project_dir: Path | None = None,
 ) -> int:
     running = False
     web_app_root: Path | None = None
@@ -1416,6 +1427,23 @@ def _studio(
         # and Python SDK scripts (`--write-credentials api-key.json`) connect immediately.
         web_app_root = resolve_web_app_root(None)
 
+    effective_project_dir: Path | None = None
+    if project_dir is not None:
+        candidate_dir = project_dir.expanduser()
+        if candidate_dir.is_symlink() or not candidate_dir.is_dir():
+            print(
+                f"error: project directory is not a valid local directory: {project_dir}",
+                file=sys.stderr,
+            )
+            return FAILURE
+        effective_project_dir = candidate_dir.resolve()
+    elif write_credentials is not None:
+        inferred_dir = write_credentials.expanduser().resolve().parent
+        if not inferred_dir.exists():
+            inferred_dir.mkdir(parents=True, exist_ok=True)
+        if not inferred_dir.is_symlink() and inferred_dir.is_dir():
+            effective_project_dir = inferred_dir
+
     is_plain_local = (
         not web
         and app_dir is None
@@ -1423,12 +1451,15 @@ def _studio(
         and port == 0
         and write_credentials is None
         and not allow_origins
+        and effective_project_dir is None
     )
 
     def on_launch_url(url: str) -> None:
         print(f"launch_url={url}", flush=True)
         if write_credentials is not None:
             print(f"credentials_file={write_credentials}", flush=True)
+        if effective_project_dir is not None:
+            print(f"project_dir={effective_project_dir}", flush=True)
         if allow_origins:
             print(f"allowed_origins={','.join(allow_origins)}", flush=True)
 
@@ -1449,6 +1480,7 @@ def _studio(
                     port=port,
                     credentials_path=write_credentials,
                     allowed_origins=allow_origins,
+                    project_dir=effective_project_dir,
                     open_browser=not bool(allow_origins),
                 )
             )

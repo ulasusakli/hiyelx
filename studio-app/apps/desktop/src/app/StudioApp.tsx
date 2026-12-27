@@ -206,6 +206,14 @@ import {
   saveLocalReplayTimelinesByMachine,
   type StudioHostSyncTracker,
 } from "../../../../features/shell/machineStateStore.ts";
+import {
+  INITIAL_PROJECT_FOLDER_SYNC_STATE,
+  diffIncomingDiskSnapshot,
+  reconcileInitialProjectSnapshot,
+  type ProjectFileConflict,
+  type ProjectFolderSyncState,
+  type SyncedProjectFilename,
+} from "../../../../features/shell/projectFolderSync.ts";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import {
@@ -649,6 +657,20 @@ function StudioWorkbench() {
   const [localHilReports, setLocalHilReports] = useState<readonly HilComparisonReport[]>([]);
   const [pendingObserveRunId, setPendingObserveRunId] = useState<string | null>(null);
   const [forgeKernelStatus, setForgeKernelStatus] = useState<ForgeKernelStatus | null>(null);
+  const [projectSyncState, setProjectSyncState] = useState<ProjectFolderSyncState>(
+    INITIAL_PROJECT_FOLDER_SYNC_STATE,
+  );
+  const projectSyncStateRef = useRef<ProjectFolderSyncState>(projectSyncState);
+  projectSyncStateRef.current = projectSyncState;
+  const knownProjectShaRef = useRef<Partial<Record<SyncedProjectFilename, string | null>>>({});
+  const lastSyncedProjectContentRef = useRef<Partial<Record<SyncedProjectFilename, string | null>>>(
+    {},
+  );
+  const projectSyncReadyRef = useRef(false);
+  const workingRobotYamlRef = useRef(workingRobotYaml);
+  workingRobotYamlRef.current = workingRobotYaml;
+  const sharedSceneRef = useRef(sharedScene);
+  sharedSceneRef.current = sharedScene;
 
   const activeDiagnosticLogs = diagnosticLogsByMachine[activeMachineId] ?? [];
   const activeLiveMachineSamples = liveMachineSamplesByMachine[activeMachineId] ?? [];
@@ -877,6 +899,286 @@ function StudioWorkbench() {
       window.clearInterval(timer);
     };
   }, [connectedOrigin, activeCapabilityToken]);
+
+  // ADR 0011 Phase A: Local-First Bidirectional Studio <-> IDE Project Folder Sync
+  // Reconciles `robot.yaml` & `environment.yaml` on connect (auto-pushing missing files,
+  // never silently clobbering existing differing files) and polls disk every 1.2s for IDE edits.
+  useEffect(() => {
+    const client = apiClientRef.current;
+    if (!client || !connectedOrigin) {
+      projectSyncReadyRef.current = false;
+      knownProjectShaRef.current = {};
+      lastSyncedProjectContentRef.current = {};
+      setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+      return;
+    }
+
+    let cancelled = false;
+    let pollInFlight = false;
+    projectSyncReadyRef.current = false;
+    knownProjectShaRef.current = {};
+    lastSyncedProjectContentRef.current = {};
+
+    const initializeProjectSync = async () => {
+      let snapshot;
+      try {
+        snapshot = await client.fetchProjectFiles();
+      } catch {
+        // Older StudioHost without /api/v1/project/files stays cleanly disabled.
+        if (!cancelled) {
+          setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+        }
+        return;
+      }
+      if (cancelled) return;
+      if (!snapshot.enabled) {
+        setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+        return;
+      }
+
+      const currentRobotYaml = workingRobotYamlRef.current;
+      const currentRobotValid = validateRobotConfigYaml(currentRobotYaml).ok;
+      const currentEnvYaml = serializeEnvironmentYaml(sharedSceneRef.current);
+      const studioContents: Record<SyncedProjectFilename, string | null> = {
+        "robot.yaml": currentRobotValid ? currentRobotYaml : null,
+        "environment.yaml": currentEnvYaml,
+      };
+
+      const decisions = reconcileInitialProjectSnapshot(snapshot, studioContents);
+      const conflicts: ProjectFileConflict[] = [];
+      let pushedAnyFile: string | null = null;
+
+      for (const decision of decisions) {
+        if (cancelled) return;
+        if (decision.kind === "in_sync") {
+          knownProjectShaRef.current[decision.filename] = decision.sha256;
+          lastSyncedProjectContentRef.current[decision.filename] =
+            studioContents[decision.filename];
+        } else if (decision.kind === "push_to_ide") {
+          const content = studioContents[decision.filename];
+          if (content === null) continue;
+          try {
+            const writeSnap = await client.writeProjectFile({
+              filename: decision.filename,
+              content,
+              expected_sha256: null,
+              overwrite: true,
+            });
+            if (cancelled) return;
+            knownProjectShaRef.current[decision.filename] =
+              writeSnap.written_file?.sha256 ?? writeSnap.files[decision.filename]?.sha256 ?? null;
+            lastSyncedProjectContentRef.current[decision.filename] = content;
+            pushedAnyFile = decision.filename;
+          } catch {
+            // Leave file unsynced if disk write was rejected; steady-state retry or manual action remains available.
+          }
+        } else if (decision.kind === "conflict") {
+          conflicts.push(decision.conflict);
+        }
+      }
+
+      if (cancelled) return;
+      projectSyncReadyRef.current = true;
+      setProjectSyncState({
+        enabled: true,
+        projectDirName: snapshot.project_dir_name,
+        status: conflicts.length > 0 ? "conflict" : "synced",
+        lastDirection: pushedAnyFile ? "studio_to_ide" : null,
+        lastSyncedFile: pushedAnyFile,
+        lastSyncedAt: pushedAnyFile ? new Date().toISOString() : null,
+        conflicts,
+        diskErrors: {},
+      });
+    };
+
+    const pollDiskForIdeEdits = async () => {
+      if (cancelled || pollInFlight || !projectSyncReadyRef.current) return;
+      if (!projectSyncStateRef.current.enabled) return;
+      pollInFlight = true;
+      try {
+        const snap = await client.fetchProjectFiles();
+        if (cancelled || !snap.enabled) return;
+        const conflictedNames = new Set(
+          projectSyncStateRef.current.conflicts.map((c) => c.filename),
+        );
+        const changes = diffIncomingDiskSnapshot(
+          snap,
+          knownProjectShaRef.current,
+          conflictedNames,
+        );
+        if (changes.length === 0) return;
+
+        let appliedFile: string | null = null;
+        const nextDiskErrors: Record<string, string> = {
+          ...projectSyncStateRef.current.diskErrors,
+        };
+
+        for (const change of changes) {
+          if (change.kind === "disk_invalid") {
+            nextDiskErrors[change.filename] = change.error;
+            continue;
+          }
+          delete nextDiskErrors[change.filename];
+          if (change.filename === "robot.yaml") {
+            const parsed = validateRobotConfigYaml(change.content);
+            if (!parsed.ok) {
+              nextDiskErrors["robot.yaml"] = parsed.diagnostics[0]?.message ?? "Invalid robot.yaml.";
+              continue;
+            }
+            knownProjectShaRef.current["robot.yaml"] = change.sha256;
+            lastSyncedProjectContentRef.current["robot.yaml"] = change.content;
+            handleYamlChange(change.content);
+            setSavedRobotYaml(change.content);
+            setSavedConfigRevision((prev) => prev + 1);
+            appliedFile = "robot.yaml";
+          } else if (change.filename === "environment.yaml") {
+            const parsedEnv = parseEnvironmentYaml(change.content);
+            if (!parsedEnv.ok) {
+              nextDiskErrors["environment.yaml"] = parsedEnv.error;
+              continue;
+            }
+            knownProjectShaRef.current["environment.yaml"] = change.sha256;
+            lastSyncedProjectContentRef.current["environment.yaml"] = serializeEnvironmentYaml(
+              parsedEnv.scene,
+            );
+            setSharedScene(parsedEnv.scene);
+            appliedFile = "environment.yaml";
+          }
+        }
+
+        setProjectSyncState((prev) => ({
+          ...prev,
+          status: prev.conflicts.length > 0 ? "conflict" : "synced",
+          lastDirection: appliedFile ? "ide_to_studio" : prev.lastDirection,
+          lastSyncedFile: appliedFile ?? prev.lastSyncedFile,
+          lastSyncedAt: appliedFile ? new Date().toISOString() : prev.lastSyncedAt,
+          diskErrors: nextDiskErrors,
+        }));
+      } catch {
+        // Ignore transient poll errors; 25 Hz machine heartbeat owns disconnect detection.
+      } finally {
+        pollInFlight = false;
+      }
+    };
+
+    void initializeProjectSync();
+    const timer = window.setInterval(() => {
+      void pollDiskForIdeEdits();
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectedOrigin, activeCapabilityToken, activeMachineId]);
+
+  // ADR 0011 Phase A: Debounced Studio -> IDE auto-write for valid Configure & Working Environment edits.
+  useEffect(() => {
+    const client = apiClientRef.current;
+    if (
+      !client ||
+      !connectedOrigin ||
+      !projectSyncState.enabled ||
+      !projectSyncReadyRef.current
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const pushChangedFiles = async () => {
+        const conflicted = new Set(projectSyncStateRef.current.conflicts.map((c) => c.filename));
+        const candidates: Array<{
+          readonly filename: SyncedProjectFilename;
+          readonly content: string;
+        }> = [];
+
+        if (validation.ok && !conflicted.has("robot.yaml")) {
+          const prevRobot = lastSyncedProjectContentRef.current["robot.yaml"] ?? "";
+          if (workingRobotYaml.trim() !== prevRobot.trim()) {
+            candidates.push({ filename: "robot.yaml", content: workingRobotYaml });
+          }
+        }
+        if (!conflicted.has("environment.yaml")) {
+          const envText = serializeEnvironmentYaml(sharedScene);
+          const prevEnv = lastSyncedProjectContentRef.current["environment.yaml"] ?? "";
+          if (envText.trim() !== prevEnv.trim()) {
+            candidates.push({ filename: "environment.yaml", content: envText });
+          }
+        }
+
+        for (const item of candidates) {
+          if (cancelled) return;
+          try {
+            const expectedSha = knownProjectShaRef.current[item.filename];
+            const res = await client.writeProjectFile({
+              filename: item.filename,
+              content: item.content,
+              ...(expectedSha !== undefined ? { expected_sha256: expectedSha } : {}),
+              overwrite: true,
+            });
+            if (cancelled) return;
+            knownProjectShaRef.current[item.filename] =
+              res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+            lastSyncedProjectContentRef.current[item.filename] = item.content;
+            setProjectSyncState((prev) => {
+              const nextErrors = { ...prev.diskErrors };
+              delete nextErrors[item.filename];
+              return {
+                ...prev,
+                status: prev.conflicts.length > 0 ? "conflict" : "synced",
+                lastDirection: "studio_to_ide",
+                lastSyncedFile: item.filename,
+                lastSyncedAt: new Date().toISOString(),
+                diskErrors: nextErrors,
+              };
+            });
+          } catch (err) {
+            if (cancelled) return;
+            if (err instanceof StudioApiError && err.status === 409) {
+              try {
+                const latest = await client.fetchProjectFiles();
+                const diskEntry = latest.files[item.filename];
+                if (diskEntry?.exists && diskEntry.sha256) {
+                  setProjectSyncState((prev) => ({
+                    ...prev,
+                    status: "conflict",
+                    conflicts: [
+                      ...prev.conflicts.filter((c) => c.filename !== item.filename),
+                      {
+                        filename: item.filename,
+                        diskContent: diskEntry.content ?? "",
+                        diskSha256: diskEntry.sha256 ?? "",
+                        diskValid: diskEntry.valid,
+                        diskError: diskEntry.error,
+                      },
+                    ],
+                  }));
+                }
+              } catch {
+                // Keep previous state on transient conflict refresh failure.
+              }
+            }
+          }
+        }
+      };
+      void pushChangedFiles();
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    connectedOrigin,
+    activeCapabilityToken,
+    projectSyncState.enabled,
+    projectSyncState.status,
+    workingRobotYaml,
+    validation.ok,
+    sharedScene,
+  ]);
   // Feed live machine updates into Observe -> Monitor multi-joint ring buffer & Auto-Diagnostics
   useEffect(() => {
     if (!liveExternalState) return;
@@ -3404,6 +3706,143 @@ function StudioWorkbench() {
     setConnectionError(null);
     setStreamStatus("disconnected");
     setHostHealth(INITIAL_HOST_HEALTH);
+    projectSyncReadyRef.current = false;
+    knownProjectShaRef.current = {};
+    lastSyncedProjectContentRef.current = {};
+    setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+  }
+
+  async function handleResolveProjectConflict(
+    filename: SyncedProjectFilename,
+    resolution: "load_from_ide" | "push_to_ide",
+  ): Promise<void> {
+    const client = apiClientRef.current;
+    const conflict = projectSyncStateRef.current.conflicts.find((c) => c.filename === filename);
+    if (!client || !conflict) return;
+
+    if (resolution === "load_from_ide") {
+      if (filename === "robot.yaml") {
+        const parsed = validateRobotConfigYaml(conflict.diskContent);
+        if (!parsed.ok) {
+          setProjectSyncState((prev) => ({
+            ...prev,
+            diskErrors: {
+              ...prev.diskErrors,
+              "robot.yaml":
+                parsed.diagnostics[0]?.message ?? "IDE robot.yaml has validation errors.",
+            },
+          }));
+          return;
+        }
+        knownProjectShaRef.current["robot.yaml"] = conflict.diskSha256;
+        lastSyncedProjectContentRef.current["robot.yaml"] = conflict.diskContent;
+        handleYamlChange(conflict.diskContent);
+        setSavedRobotYaml(conflict.diskContent);
+        setSavedConfigRevision((prev) => prev + 1);
+      } else {
+        const parsedEnv = parseEnvironmentYaml(conflict.diskContent);
+        if (!parsedEnv.ok) {
+          setProjectSyncState((prev) => ({
+            ...prev,
+            diskErrors: {
+              ...prev.diskErrors,
+              "environment.yaml": parsedEnv.error,
+            },
+          }));
+          return;
+        }
+        knownProjectShaRef.current["environment.yaml"] = conflict.diskSha256;
+        lastSyncedProjectContentRef.current["environment.yaml"] = serializeEnvironmentYaml(
+          parsedEnv.scene,
+        );
+        setSharedScene(parsedEnv.scene);
+      }
+      setProjectSyncState((prev) => {
+        const remaining = prev.conflicts.filter((c) => c.filename !== filename);
+        const nextErrors = { ...prev.diskErrors };
+        delete nextErrors[filename];
+        return {
+          ...prev,
+          status: remaining.length > 0 ? "conflict" : "synced",
+          lastDirection: "ide_to_studio",
+          lastSyncedFile: filename,
+          lastSyncedAt: new Date().toISOString(),
+          conflicts: remaining,
+          diskErrors: nextErrors,
+        };
+      });
+      return;
+    }
+
+    const content =
+      filename === "robot.yaml"
+        ? workingRobotYamlRef.current
+        : serializeEnvironmentYaml(sharedSceneRef.current);
+    try {
+      const res = await client.writeProjectFile({
+        filename,
+        content,
+        overwrite: true,
+      });
+      knownProjectShaRef.current[filename] =
+        res.written_file?.sha256 ?? res.files[filename]?.sha256 ?? null;
+      lastSyncedProjectContentRef.current[filename] = content;
+      setProjectSyncState((prev) => {
+        const remaining = prev.conflicts.filter((c) => c.filename !== filename);
+        const nextErrors = { ...prev.diskErrors };
+        delete nextErrors[filename];
+        return {
+          ...prev,
+          status: remaining.length > 0 ? "conflict" : "synced",
+          lastDirection: "studio_to_ide",
+          lastSyncedFile: filename,
+          lastSyncedAt: new Date().toISOString(),
+          conflicts: remaining,
+          diskErrors: nextErrors,
+        };
+      });
+    } catch (err) {
+      setProjectSyncState((prev) => ({
+        ...prev,
+        diskErrors: {
+          ...prev.diskErrors,
+          [filename]: err instanceof Error ? err.message : `Failed to write ${filename}.`,
+        },
+      }));
+    }
+  }
+
+  async function handleWriteProjectFile(
+    filename: string,
+    content: string,
+    overwrite = false,
+  ): Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }> {
+    const client = apiClientRef.current;
+    if (!client || !projectSyncStateRef.current.enabled) {
+      return { ok: false, error: "Local project folder sync is not active." };
+    }
+    try {
+      await client.writeProjectFile({ filename, content, overwrite });
+      setProjectSyncState((prev) => ({
+        ...prev,
+        lastDirection: "studio_to_ide",
+        lastSyncedFile: filename,
+        lastSyncedAt: new Date().toISOString(),
+      }));
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof StudioApiError && err.code === "file_exists") {
+        return {
+          ok: false,
+          conflict: true,
+          error: `${filename} already exists in ${projectSyncStateRef.current.projectDirName ?? "your project folder"}.`,
+        };
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : `Could not write ${filename}.`,
+      };
+    }
   }
 
   function handleClearTelemetry() {
@@ -4407,6 +4846,11 @@ function StudioWorkbench() {
                 connectionError={connectionError}
                 apiClient={apiClientRef.current}
                 localApiKeyHint={activeCapabilityToken}
+                projectSync={projectSyncState}
+                onResolveProjectConflict={(filename, resolution) => {
+                  void handleResolveProjectConflict(filename, resolution);
+                }}
+                onWriteProjectFile={handleWriteProjectFile}
                 onConnectLaunchUrl={(url) => {
                   void handleConnectLaunchUrl(url);
                 }}

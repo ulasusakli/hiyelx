@@ -33,6 +33,10 @@ import {
   type HostConnectionHealth,
   type StudioHostLaunchMode,
 } from "../shell/hostHealth.ts";
+import type {
+  ProjectFolderSyncState,
+  SyncedProjectFilename,
+} from "../shell/projectFolderSync.ts";
 import {
   evaluateDynamicWorld,
   getSceneZones,
@@ -54,6 +58,16 @@ interface PythonConnectPanelProps {
   readonly connectionError?: string | null;
   readonly apiClient?: StudioApiClient | null;
   readonly localApiKeyHint?: string | null;
+  readonly projectSync?: ProjectFolderSyncState | null;
+  readonly onResolveProjectConflict?: (
+    filename: SyncedProjectFilename,
+    resolution: "load_from_ide" | "push_to_ide",
+  ) => void;
+  readonly onWriteProjectFile?: (
+    filename: string,
+    content: string,
+    overwrite?: boolean,
+  ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }>;
   readonly onConnectLaunchUrl?: (url: string) => void;
   readonly onReconnectHost?: () => void;
   readonly onDisconnectLiveHost?: () => void;
@@ -258,6 +272,9 @@ export function PythonConnectPanel({
   connectionError = null,
   apiClient = null,
   localApiKeyHint = null,
+  projectSync = null,
+  onResolveProjectConflict,
+  onWriteProjectFile,
   onConnectLaunchUrl,
   onReconnectHost,
   onDisconnectLiveHost,
@@ -277,6 +294,12 @@ export function PythonConnectPanel({
   const [actionLog, setActionLog] = useState<readonly ActionLogEntry[]>([]);
   const [launchUrlDraft, setLaunchUrlDraft] = useState("");
   const [activeTemplateId, setActiveTemplateId] = useState<TemplateId>("primary_motion");
+  const [writeScriptFeedback, setWriteScriptFeedback] = useState<{
+    readonly filename: string;
+    readonly status: "saved" | "exists" | "error";
+    readonly message: string;
+  } | null>(null);
+  const [writingToIde, setWritingToIde] = useState(false);
   const [progress, setProgress] = useState<{ ide: boolean; script: boolean }>({
     ide: false,
     script: false,
@@ -1671,13 +1694,93 @@ if __name__ == "__main__":
               </pre>
             </div>
 
+            {/* Live Bidirectional Studio <-> IDE Project Folder Sync Status (ADR 0011 Phase A) */}
+            {projectSync?.enabled && (
+              <div
+                aria-label="Local IDE project folder sync status"
+                className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-3 text-xs text-emerald-950"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    2-Way IDE Sync Active ·{" "}
+                    <code className="font-mono text-emerald-800">
+                      {projectSync.projectDirName ?? "project"}/
+                    </code>
+                  </span>
+                  <span className="font-mono text-[10px] text-emerald-700">
+                    {projectSync.lastSyncedFile
+                      ? `${projectSync.lastDirection === "ide_to_studio" ? "IDE → Studio" : "Studio → IDE"} · ${projectSync.lastSyncedFile}`
+                      : "robot.yaml & environment.yaml auto-synced"}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-emerald-900/80">
+                  Changes in <strong className="font-semibold">Configure</strong> or{" "}
+                  <strong className="font-semibold">Working Environment</strong> automatically update{" "}
+                  <code className="font-mono">robot.yaml</code> &amp;{" "}
+                  <code className="font-mono">environment.yaml</code> in your IDE folder — and IDE edits
+                  flow right back into Studio.
+                </p>
+
+                {projectSync.conflicts.map((conflict) => (
+                  <div
+                    key={conflict.filename}
+                    role="alert"
+                    aria-label={`Sync conflict for ${conflict.filename}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950"
+                  >
+                    <span className="font-medium">
+                      <code className="font-mono font-semibold">{conflict.filename}</code> differs
+                      between Studio and{" "}
+                      <code className="font-mono">{projectSync.projectDirName ?? "IDE"}</code>.
+                    </span>
+                    {onResolveProjectConflict && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!conflict.diskValid}
+                          onClick={() =>
+                            onResolveProjectConflict(conflict.filename, "load_from_ide")
+                          }
+                          className={studioButtonClass("secondary", "xs")}
+                        >
+                          Load IDE → Studio
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onResolveProjectConflict(conflict.filename, "push_to_ide")
+                          }
+                          className={studioButtonClass("primary", "xs")}
+                        >
+                          Push Studio → IDE
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {Object.entries(projectSync.diskErrors).map(([fname, errMsg]) => (
+                  <div
+                    key={fname}
+                    role="alert"
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-mono text-[10.5px] text-rose-800"
+                  >
+                    IDE syntax warning ({fname}): {errMsg}
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* Clean Inline Download Files Row */}
             <div
               aria-label="Download workspace project bundle"
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eceef1] bg-[#f8f9fb] px-3.5 py-2.5"
             >
               <span className="text-[11px] font-medium text-slate-600">
-                Download active config files
+                {projectSync?.enabled
+                  ? "Manual export / backup files"
+                  : "Download active config files"}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1987,10 +2090,64 @@ if __name__ == "__main__":
             ariaLabel="Python starter script recipes"
             size="sm"
             activeId={activeTemplate.id}
-            onChange={setActiveTemplateId}
+            onChange={(nextId) => {
+              setActiveTemplateId(nextId);
+              setWriteScriptFeedback(null);
+            }}
             tabs={templates.map((tpl) => ({ id: tpl.id, label: tpl.label }))}
           />
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {projectSync?.enabled && onWriteProjectFile && (
+              <button
+                type="button"
+                disabled={writingToIde}
+                aria-label={`Save ${activeTemplate.filename} to IDE folder`}
+                onClick={() => {
+                  void (async () => {
+                    setWritingToIde(true);
+                    const forceOverwrite =
+                      writeScriptFeedback?.filename === activeTemplate.filename &&
+                      writeScriptFeedback.status === "exists";
+                    const res = await onWriteProjectFile(
+                      activeTemplate.filename,
+                      activeTemplate.code,
+                      forceOverwrite,
+                    );
+                    setWritingToIde(false);
+                    if (res.ok) {
+                      setProgress((p) => ({ ...p, script: true }));
+                      setWriteScriptFeedback({
+                        filename: activeTemplate.filename,
+                        status: "saved",
+                        message: `Saved ${activeTemplate.filename} directly to ${projectSync.projectDirName ?? "project"}/.`,
+                      });
+                      onStatusMessage?.(
+                        `Saved ${activeTemplate.filename} to ${projectSync.projectDirName ?? "IDE folder"}/.`,
+                      );
+                    } else if (res.conflict) {
+                      setWriteScriptFeedback({
+                        filename: activeTemplate.filename,
+                        status: "exists",
+                        message: `${activeTemplate.filename} already exists in ${projectSync.projectDirName ?? "project"}/ — click again to overwrite.`,
+                      });
+                    } else {
+                      setWriteScriptFeedback({
+                        filename: activeTemplate.filename,
+                        status: "error",
+                        message: res.error ?? `Could not write ${activeTemplate.filename}.`,
+                      });
+                    }
+                  })();
+                }}
+                className={studioButtonClass("primary", "xs")}
+              >
+                <FolderCode className="h-3 w-3" aria-hidden="true" />
+                {writeScriptFeedback?.filename === activeTemplate.filename &&
+                writeScriptFeedback.status === "exists"
+                  ? `Overwrite ${activeTemplate.filename}`
+                  : `Save to ${projectSync.projectDirName ?? "IDE"}/`}
+              </button>
+            )}
             <button
               type="button"
               aria-label="Copy Python connect script"
@@ -2012,13 +2169,28 @@ if __name__ == "__main__":
                 setProgress((p) => ({ ...p, script: true }));
                 onStatusMessage?.(`Downloaded ${activeTemplate.filename}.`);
               }}
-              className={studioButtonClass("primary", "xs")}
+              className={studioButtonClass(projectSync?.enabled ? "secondary" : "primary", "xs")}
             >
               <Download className="h-3 w-3" aria-hidden="true" />
               {activeTemplate.filename}
             </button>
           </div>
         </div>
+
+        {writeScriptFeedback && writeScriptFeedback.filename === activeTemplate.filename && (
+          <div
+            role="status"
+            className={`border-b px-5 py-2 font-mono text-[10.5px] ${
+              writeScriptFeedback.status === "saved"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : writeScriptFeedback.status === "exists"
+                  ? "border-amber-200 bg-amber-50 text-amber-900"
+                  : "border-rose-200 bg-rose-50 text-rose-800"
+            }`}
+          >
+            {writeScriptFeedback.message}
+          </div>
+        )}
 
         {/* Standardized Recipe Summary + Copyable Dark Run Terminal Strip (matches Step 01 & 02) */}
         <div className="space-y-3 border-b border-[#eceef1] bg-[#f8f9fb] px-5 py-3.5">

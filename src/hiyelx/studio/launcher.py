@@ -164,6 +164,7 @@ async def launch_studio(
     port: int = 0,
     credentials_path: Path | None = None,
     allowed_origins: tuple[str, ...] = (),
+    project_dir: Path | None = None,
     open_browser: bool = True,
 ) -> None:
     """Run one foreground Studio Host from private installed-asset copies."""
@@ -171,12 +172,13 @@ async def launch_studio(
     factory: StudioHostFactory
     if host_factory is not None:
         factory = host_factory
-    elif web_app_root is None and port == 0 and not allowed_origins:
+    elif web_app_root is None and port == 0 and not allowed_origins and project_dir is None:
         factory = StudioHost
     else:
         resolved_web_root = web_app_root
         requested_port = port
         configured_origins = allowed_origins
+        configured_project_dir = project_dir
 
         def _configured_factory(asset_root: Path) -> StudioHostHandle:
             return StudioHost(
@@ -184,6 +186,7 @@ async def launch_studio(
                 port=requested_port,
                 web_app_root=resolved_web_root,
                 allowed_origins=configured_origins,
+                project_dir=configured_project_dir,
             )
 
         factory = _configured_factory

@@ -1018,6 +1018,49 @@ export type LiveBasePose2D = z.infer<typeof liveBasePose2DSchema>;
 export type LiveNamedPoseSlot = z.infer<typeof liveNamedPoseSlotSchema>;
 export type LiveMachineState = z.infer<typeof liveMachineStateSchema>;
 
+export const projectFileEntrySchema = z
+  .object({
+    name: z.string().min(1),
+    exists: z.boolean(),
+    sha256: z.string().nullable(),
+    size_bytes: z.number().int().nonnegative(),
+    mtime_ns: z.number().int().nonnegative().nullable(),
+    valid: z.boolean(),
+    error: z.string().nullable(),
+    content: z.string().nullable(),
+  })
+  .strict();
+
+export const writtenProjectFileSchema = z
+  .object({
+    name: z.string().min(1),
+    sha256: z.string().min(1),
+    size_bytes: z.number().int().nonnegative(),
+    mtime_ns: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export const projectFilesSnapshotSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    enabled: z.boolean(),
+    project_dir_name: z.string().min(1).nullable(),
+    files: z.record(z.string(), projectFileEntrySchema),
+    written_file: writtenProjectFileSchema.optional(),
+  })
+  .strict();
+
+export type ProjectFileEntry = z.infer<typeof projectFileEntrySchema>;
+export type WrittenProjectFile = z.infer<typeof writtenProjectFileSchema>;
+export type ProjectFilesSnapshot = z.infer<typeof projectFilesSnapshotSchema>;
+
+export interface WriteProjectFilePayload {
+  readonly filename: string;
+  readonly content: string;
+  readonly expected_sha256?: string | null;
+  readonly overwrite?: boolean;
+}
+
 export type LiveMachineCommandPayload =
   | {
       readonly action: "sync_config";
@@ -1291,6 +1334,90 @@ export class StudioApiClient {
    */
   async fetchMachineState(signal?: AbortSignal): Promise<LiveMachineState> {
     return this.getJson("/api/v1/machine/state", liveMachineStateSchema, signal);
+  }
+
+  /**
+   * Reads the local IDE project folder sync snapshot (`GET /api/v1/project/files`, ADR 0011).
+   */
+  async fetchProjectFiles(signal?: AbortSignal): Promise<ProjectFilesSnapshot> {
+    return this.getJson("/api/v1/project/files", projectFilesSnapshotSchema, signal);
+  }
+
+  /**
+   * Atomically writes one strictly allowlisted file into the bound local IDE project folder
+   * (`POST /api/v1/project/files`, ADR 0011).
+   */
+  async writeProjectFile(
+    payload: WriteProjectFilePayload,
+    signal?: AbortSignal,
+  ): Promise<ProjectFilesSnapshot> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/project/files`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify({
+          action: "write",
+          filename: payload.filename,
+          content: payload.content,
+          ...(payload.expected_sha256 !== undefined
+            ? { expected_sha256: payload.expected_sha256 }
+            : {}),
+          ...(payload.overwrite !== undefined ? { overwrite: payload.overwrite } : {}),
+        }),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach local Studio Host project folder sync bridge.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host project sync returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = projectFilesSnapshotSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host project files response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
   }
 
   /**
