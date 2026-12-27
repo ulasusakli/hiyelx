@@ -1,6 +1,11 @@
-import type { ProjectFileEntry, ProjectFilesSnapshot } from "@hiyelx/api-client";
+import type {
+  ProjectFileEntry,
+  ProjectFilesSnapshot,
+  ProjectRouteSummary,
+  ProjectSceneSummary,
+} from "@hiyelx/api-client";
 
-export const SYNCED_PROJECT_FILENAMES = ["robot.yaml", "environment.yaml"] as const;
+export const SYNCED_PROJECT_FILENAMES = ["robot.yaml", "environment.yaml", "poses.yaml"] as const;
 export type SyncedProjectFilename = (typeof SYNCED_PROJECT_FILENAMES)[number];
 
 export interface ProjectFileConflict {
@@ -20,6 +25,8 @@ export interface ProjectFolderSyncState {
   readonly lastSyncedAt: string | null;
   readonly conflicts: readonly ProjectFileConflict[];
   readonly diskErrors: Readonly<Record<string, string>>;
+  readonly routes: readonly ProjectRouteSummary[];
+  readonly scenes: readonly ProjectSceneSummary[];
 }
 
 export const INITIAL_PROJECT_FOLDER_SYNC_STATE: ProjectFolderSyncState = {
@@ -31,6 +38,8 @@ export const INITIAL_PROJECT_FOLDER_SYNC_STATE: ProjectFolderSyncState = {
   lastSyncedAt: null,
   conflicts: [],
   diskErrors: {},
+  routes: [],
+  scenes: [],
 };
 
 export type InitialFileDecision =

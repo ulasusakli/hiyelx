@@ -22,6 +22,7 @@ import {
 import type {
   LibraryDesignDetail,
   LiveMachineState,
+  ProjectRunStatus,
   ReplayTimeline,
   ReplayTimelineFrame,
   StudioApiClient,
@@ -33,6 +34,7 @@ import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
+import type { ProjectFolderSyncState } from "../shell/projectFolderSync.ts";
 import { useStudioUiStore } from "../shell/uiStore.ts";
 import { StageViewportToolbar } from "../simulation/StageViewportToolbar.tsx";
 import {
@@ -102,6 +104,7 @@ import {
   type OperateLiveCommandEvent,
 } from "./OperateRightDrawer.tsx";
 import {
+  buildStarterProjectScenePython,
   clampPoseJointDeg,
   getCustomPoseLimit,
   loadSavedPoses,
@@ -185,6 +188,18 @@ export interface KinematicsLabViewProps {
   readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly workspacePlanTier?: WorkspacePlanTier;
   readonly configRevision?: number;
+  readonly posesExternalRevision?: number;
+  readonly onSavedPosesChanged?: () => void;
+  readonly projectSync?: ProjectFolderSyncState | null;
+  readonly projectRunStatus?: ProjectRunStatus | null;
+  readonly onWriteProjectFile?: (
+    filename: string,
+    content: string,
+    overwrite?: boolean,
+  ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }>;
+  readonly onRunProjectRoute?: (routePath: string) => void;
+  readonly onRunProjectScene?: (file: string, symbol: string) => void;
+  readonly onStopProjectRun?: () => void;
   readonly sharedScene?: SharedSimulationScene;
   readonly onChangeSharedScene?: (next: SharedSimulationScene) => void;
   readonly onRecordLocalRun?: (timeline: ReplayTimeline) => void;
@@ -311,6 +326,14 @@ function KinematicsLabWorkspace({
   workspacePhysicsEngine = "kinematic",
   workspacePlanTier = "local",
   configRevision = 0,
+  posesExternalRevision = 0,
+  onSavedPosesChanged,
+  projectSync = null,
+  projectRunStatus = null,
+  onWriteProjectFile,
+  onRunProjectRoute,
+  onRunProjectScene,
+  onStopProjectRun,
   sharedScene: externalScene,
   onChangeSharedScene,
   onRecordLocalRun,
@@ -538,12 +561,14 @@ function KinematicsLabWorkspace({
   const savedPosesRef = useRef<readonly SavedPoseRecord[]>(savedPoses);
   savedPosesRef.current = savedPoses;
 
-  // Reload saved poses ONLY when the machine identity, archetype, or joint signature actually changes
+  // Reload saved poses when machine identity, archetype, joint signature, or IDE `poses.yaml` updates
   useEffect(() => {
     setSavedPoses(loadSavedPoses(poseStorageKey, chain, archetype, legacyPoseKeys));
-    setActivePoseSlot(1);
+    if (posesExternalRevision === 0) {
+      setActivePoseSlot(1);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [archetype, jointNamesKey, poseStorageKey]);
+  }, [archetype, jointNamesKey, poseStorageKey, posesExternalRevision]);
 
   // Sync Studio's saved poses to StudioHost whenever connected, switching machines, or host finishes config sync
   // (skipped when StudioApp owns the ordered host sync pipeline to prevent duplicate/racing calls)
@@ -1467,6 +1492,7 @@ function KinematicsLabWorkspace({
     savedPosesRef.current = next;
     setSavedPoses(next);
     persistSavedPoses(poseStorageKey, next);
+    onSavedPosesChanged?.();
     setActivePoseSlot(slot);
 
     if (isOnline && apiClient) {
@@ -1518,6 +1544,7 @@ function KinematicsLabWorkspace({
     savedPosesRef.current = next;
     setSavedPoses(next);
     persistSavedPoses(poseStorageKey, next);
+    onSavedPosesChanged?.();
     setActivePoseSlot(slotNum);
 
     if (isOnline && apiClient) {
@@ -1540,6 +1567,7 @@ function KinematicsLabWorkspace({
     savedPosesRef.current = next;
     setSavedPoses(next);
     persistSavedPoses(poseStorageKey, next);
+    onSavedPosesChanged?.();
     setActivePoseSlot((prev) => (prev === slotNum ? 1 : prev));
 
     if (isOnline && apiClient) {
@@ -1725,6 +1753,46 @@ function KinematicsLabWorkspace({
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     flashActionFeedback(`Exported routes/${slug}.yaml`);
+  }
+
+  async function handleSaveSequenceToProjectRoute() {
+    if (!onWriteProjectFile || !projectSync?.enabled) return;
+    const label = sequenceName.trim() || "motion-sequence";
+    const yaml = serializeSequenceToRouteYaml(label, steps, {
+      profile,
+      maxSpeed,
+      targetFrame: activeTargetFrame.id,
+    });
+    const slug =
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 40) || "motion-sequence";
+    const relPath = `routes/${slug}.yaml`;
+    const res = await onWriteProjectFile(relPath, yaml, true);
+    if (res.ok) {
+      flashActionFeedback(
+        `Saved ${relPath} to ${projectSync.projectDirName ?? "project"}/`,
+      );
+    } else {
+      flashActionFeedback(res.error ?? `Failed to write ${relPath}`);
+    }
+  }
+
+  async function handleCreateStarterProjectScene() {
+    if (!onWriteProjectFile || !projectSync?.enabled) return;
+    const content = buildStarterProjectScenePython(activeMachineLabel, chain);
+    const res = await onWriteProjectFile("scenes/demo_scene.py", content, false);
+    if (res.ok) {
+      flashActionFeedback(
+        `Created scenes/demo_scene.py in ${projectSync.projectDirName ?? "project"}/`,
+      );
+    } else if (res.conflict) {
+      flashActionFeedback("scenes/demo_scene.py already exists in your project folder.");
+    } else {
+      flashActionFeedback(res.error ?? "Failed to create scenes/demo_scene.py");
+    }
   }
 
   function handleRecordWaypoint() {
@@ -3264,6 +3332,21 @@ function KinematicsLabWorkspace({
           onNewSequence={handleNewSequence}
           onDeleteSequence={handleDeleteSavedSequence}
           onExportSequenceYaml={handleExportSequenceYaml}
+          {...(projectSync ? { projectSync } : {})}
+          {...(projectRunStatus ? { projectRunStatus } : {})}
+          {...(onWriteProjectFile && projectSync?.enabled
+            ? {
+                onSaveSequenceToProjectRoute: () => {
+                  void handleSaveSequenceToProjectRoute();
+                },
+                onCreateStarterProjectScene: () => {
+                  void handleCreateStarterProjectScene();
+                },
+              }
+            : {})}
+          {...(onRunProjectRoute ? { onRunProjectRoute } : {})}
+          {...(onRunProjectScene ? { onRunProjectScene } : {})}
+          {...(onStopProjectRun ? { onStopProjectRun } : {})}
           onAddPoseToSequence={handleAddPoseToSequence}
           onToggleStepSpace={handleToggleStepSpace}
           onChangeRunName={setRunName}

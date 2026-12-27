@@ -21,6 +21,7 @@ import {
   type LibraryDesignDetail,
   type LiveMachineState,
   type ObserveProofResponse,
+  type ProjectRunStatus,
   type ReplayRunSummary,
   type ReplayTimeline,
 } from "@hiyelx/api-client";
@@ -214,6 +215,13 @@ import {
   type ProjectFolderSyncState,
   type SyncedProjectFilename,
 } from "../../../../features/shell/projectFolderSync.ts";
+import {
+  loadSavedPoses,
+  parsePosesYaml,
+  persistSavedPoses,
+  serializePosesForHost,
+  serializePosesYaml,
+} from "../../../../features/kinematics/savedPoses.ts";
 import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/uiStore.ts";
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import {
@@ -662,6 +670,9 @@ function StudioWorkbench() {
   );
   const projectSyncStateRef = useRef<ProjectFolderSyncState>(projectSyncState);
   projectSyncStateRef.current = projectSyncState;
+  const [projectRunStatus, setProjectRunStatus] = useState<ProjectRunStatus | null>(null);
+  const [posesExternalRevision, setPosesExternalRevision] = useState(0);
+  const [posesLocalRevision, setPosesLocalRevision] = useState(0);
   const knownProjectShaRef = useRef<Partial<Record<SyncedProjectFilename, string | null>>>({});
   const lastSyncedProjectContentRef = useRef<Partial<Record<SyncedProjectFilename, string | null>>>(
     {},
@@ -671,6 +682,40 @@ function StudioWorkbench() {
   workingRobotYamlRef.current = workingRobotYaml;
   const sharedSceneRef = useRef(sharedScene);
   sharedSceneRef.current = sharedScene;
+  const effectiveRobotConfigRef = useRef<RobotConfig | null>(null);
+  const customDesignsRef = useRef(customDesigns);
+  customDesignsRef.current = customDesigns;
+  const activeMachineRecordRef = useRef(activeMachineRecord);
+  activeMachineRecordRef.current = activeMachineRecord;
+  const activeProjectIdRef = useRef(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+
+  function resolveActivePoseChainContext() {
+    const cfg = effectiveRobotConfigRef.current;
+    if (!cfg) return null;
+    const design = resolveRobotDesignForConfig(cfg, customDesignsRef.current);
+    const chain = buildKinematicChainFromRobotConfig(cfg, design);
+    if (!chain) return null;
+    const archetype = resolveChainArchetype(chain);
+    const legacyPoseKeys = [
+      cfg.robot.id,
+      activeMachineRecordRef.current.name,
+      activeProjectIdRef.current,
+    ].filter((k): k is string => Boolean(k && k.trim()));
+    return { chain, archetype, legacyPoseKeys };
+  }
+
+  function readCurrentPosesYamlForActiveMachine(): string | null {
+    const ctx = resolveActivePoseChainContext();
+    if (!ctx) return null;
+    const poses = loadSavedPoses(
+      activeMachineIdRef.current,
+      ctx.chain,
+      ctx.archetype,
+      ctx.legacyPoseKeys,
+    );
+    return serializePosesYaml(poses);
+  }
 
   const activeDiagnosticLogs = diagnosticLogsByMachine[activeMachineId] ?? [];
   const activeLiveMachineSamples = liveMachineSamplesByMachine[activeMachineId] ?? [];
@@ -741,6 +786,7 @@ function StudioWorkbench() {
     : savedValidation.ok
       ? savedValidation.config
       : null;
+  effectiveRobotConfigRef.current = effectiveRobotConfig;
   const previewFallbackToSaved = !validation.ok && savedValidation.ok;
 
   // Single authoritative, ordered, debounced StudioHost sync pipeline:
@@ -900,9 +946,10 @@ function StudioWorkbench() {
     };
   }, [connectedOrigin, activeCapabilityToken]);
 
-  // ADR 0011 Phase A: Local-First Bidirectional Studio <-> IDE Project Folder Sync
-  // Reconciles `robot.yaml` & `environment.yaml` on connect (auto-pushing missing files,
-  // never silently clobbering existing differing files) and polls disk every 1.2s for IDE edits.
+  // ADR 0011 Phase A+B: Local-First Bidirectional Studio <-> IDE Project Folder Sync
+  // Reconciles `robot.yaml`, `environment.yaml`, and `poses.yaml` on connect (auto-pushing missing
+  // files, never silently clobbering existing differing files) and polls disk every 1.2s for IDE
+  // config edits plus discovered `routes/*.yaml` and `scenes/*.py`.
   useEffect(() => {
     const client = apiClientRef.current;
     if (!client || !connectedOrigin) {
@@ -910,6 +957,7 @@ function StudioWorkbench() {
       knownProjectShaRef.current = {};
       lastSyncedProjectContentRef.current = {};
       setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+      setProjectRunStatus(null);
       return;
     }
 
@@ -927,26 +975,31 @@ function StudioWorkbench() {
         // Older StudioHost without /api/v1/project/files stays cleanly disabled.
         if (!cancelled) {
           setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+          setProjectRunStatus(null);
         }
         return;
       }
       if (cancelled) return;
       if (!snapshot.enabled) {
         setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
+        setProjectRunStatus(null);
         return;
       }
 
       const currentRobotYaml = workingRobotYamlRef.current;
       const currentRobotValid = validateRobotConfigYaml(currentRobotYaml).ok;
       const currentEnvYaml = serializeEnvironmentYaml(sharedSceneRef.current);
+      const currentPosesYaml = readCurrentPosesYamlForActiveMachine();
       const studioContents: Record<SyncedProjectFilename, string | null> = {
         "robot.yaml": currentRobotValid ? currentRobotYaml : null,
         "environment.yaml": currentEnvYaml,
+        "poses.yaml": currentPosesYaml,
       };
 
       const decisions = reconcileInitialProjectSnapshot(snapshot, studioContents);
       const conflicts: ProjectFileConflict[] = [];
       let pushedAnyFile: string | null = null;
+      let latestSnapshot = snapshot;
 
       for (const decision of decisions) {
         if (cancelled) return;
@@ -965,6 +1018,7 @@ function StudioWorkbench() {
               overwrite: true,
             });
             if (cancelled) return;
+            latestSnapshot = writeSnap;
             knownProjectShaRef.current[decision.filename] =
               writeSnap.written_file?.sha256 ?? writeSnap.files[decision.filename]?.sha256 ?? null;
             lastSyncedProjectContentRef.current[decision.filename] = content;
@@ -977,17 +1031,26 @@ function StudioWorkbench() {
         }
       }
 
+      try {
+        const runSnap = await client.fetchProjectRunStatus();
+        if (!cancelled) setProjectRunStatus(runSnap);
+      } catch {
+        // Ignore if host is an older Phase A build without /api/v1/project/run.
+      }
+
       if (cancelled) return;
       projectSyncReadyRef.current = true;
       setProjectSyncState({
         enabled: true,
-        projectDirName: snapshot.project_dir_name,
+        projectDirName: latestSnapshot.project_dir_name,
         status: conflicts.length > 0 ? "conflict" : "synced",
         lastDirection: pushedAnyFile ? "studio_to_ide" : null,
         lastSyncedFile: pushedAnyFile,
         lastSyncedAt: pushedAnyFile ? new Date().toISOString() : null,
         conflicts,
         diskErrors: {},
+        routes: latestSnapshot.routes,
+        scenes: latestSnapshot.scenes,
       });
     };
 
@@ -1006,7 +1069,12 @@ function StudioWorkbench() {
           knownProjectShaRef.current,
           conflictedNames,
         );
-        if (changes.length === 0) return;
+        const routesKeyPrev = JSON.stringify(projectSyncStateRef.current.routes);
+        const scenesKeyPrev = JSON.stringify(projectSyncStateRef.current.scenes);
+        const discoveryChanged =
+          JSON.stringify(snap.routes) !== routesKeyPrev ||
+          JSON.stringify(snap.scenes) !== scenesKeyPrev;
+        if (changes.length === 0 && !discoveryChanged) return;
 
         let appliedFile: string | null = null;
         const nextDiskErrors: Record<string, string> = {
@@ -1043,6 +1111,27 @@ function StudioWorkbench() {
             );
             setSharedScene(parsedEnv.scene);
             appliedFile = "environment.yaml";
+          } else if (change.filename === "poses.yaml") {
+            const ctx = resolveActivePoseChainContext();
+            if (!ctx) continue;
+            const parsedPoses = parsePosesYaml(change.content, ctx.chain, ctx.archetype);
+            if (!parsedPoses.ok) {
+              nextDiskErrors["poses.yaml"] = parsedPoses.error;
+              continue;
+            }
+            knownProjectShaRef.current["poses.yaml"] = change.sha256;
+            lastSyncedProjectContentRef.current["poses.yaml"] = serializePosesYaml(
+              parsedPoses.poses,
+            );
+            persistSavedPoses(activeMachineIdRef.current, parsedPoses.poses);
+            setPosesExternalRevision((prev) => prev + 1);
+            void client
+              .sendMachineCommand({
+                action: "sync_named_poses",
+                poses: serializePosesForHost(parsedPoses.poses),
+              })
+              .catch(() => {});
+            appliedFile = "poses.yaml";
           }
         }
 
@@ -1053,6 +1142,8 @@ function StudioWorkbench() {
           lastSyncedFile: appliedFile ?? prev.lastSyncedFile,
           lastSyncedAt: appliedFile ? new Date().toISOString() : prev.lastSyncedAt,
           diskErrors: nextDiskErrors,
+          routes: snap.routes,
+          scenes: snap.scenes,
         }));
       } catch {
         // Ignore transient poll errors; 25 Hz machine heartbeat owns disconnect detection.
@@ -1073,7 +1164,34 @@ function StudioWorkbench() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectedOrigin, activeCapabilityToken, activeMachineId]);
 
-  // ADR 0011 Phase A: Debounced Studio -> IDE auto-write for valid Configure & Working Environment edits.
+  // Poll active project scene/route run status at 350ms while running so Operate stays live.
+  useEffect(() => {
+    const client = apiClientRef.current;
+    if (!client || !connectedOrigin || projectRunStatus?.status !== "running") return;
+    let cancelled = false;
+    let inFlight = false;
+    const pollRun = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const snap = await client.fetchProjectRunStatus();
+        if (!cancelled) setProjectRunStatus(snap);
+      } catch {
+        // Ignore transient poll error.
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => {
+      void pollRun();
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [connectedOrigin, projectRunStatus?.status]);
+
+  // ADR 0011 Phase A+B: Debounced Studio -> IDE auto-write for Configure, Working Environment & Saved Poses.
   useEffect(() => {
     const client = apiClientRef.current;
     if (
@@ -1107,6 +1225,15 @@ function StudioWorkbench() {
             candidates.push({ filename: "environment.yaml", content: envText });
           }
         }
+        if (!conflicted.has("poses.yaml")) {
+          const posesText = readCurrentPosesYamlForActiveMachine();
+          if (posesText !== null) {
+            const prevPoses = lastSyncedProjectContentRef.current["poses.yaml"] ?? "";
+            if (posesText.trim() !== prevPoses.trim()) {
+              candidates.push({ filename: "poses.yaml", content: posesText });
+            }
+          }
+        }
 
         for (const item of candidates) {
           if (cancelled) return;
@@ -1132,6 +1259,8 @@ function StudioWorkbench() {
                 lastSyncedFile: item.filename,
                 lastSyncedAt: new Date().toISOString(),
                 diskErrors: nextErrors,
+                routes: res.routes,
+                scenes: res.scenes,
               };
             });
           } catch (err) {
@@ -1170,6 +1299,7 @@ function StudioWorkbench() {
       cancelled = true;
       window.clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     connectedOrigin,
     activeCapabilityToken,
@@ -1178,6 +1308,7 @@ function StudioWorkbench() {
     workingRobotYaml,
     validation.ok,
     sharedScene,
+    posesLocalRevision,
   ]);
   // Feed live machine updates into Observe -> Monitor multi-joint ring buffer & Auto-Diagnostics
   useEffect(() => {
@@ -3739,7 +3870,7 @@ function StudioWorkbench() {
         handleYamlChange(conflict.diskContent);
         setSavedRobotYaml(conflict.diskContent);
         setSavedConfigRevision((prev) => prev + 1);
-      } else {
+      } else if (filename === "environment.yaml") {
         const parsedEnv = parseEnvironmentYaml(conflict.diskContent);
         if (!parsedEnv.ok) {
           setProjectSyncState((prev) => ({
@@ -3756,6 +3887,30 @@ function StudioWorkbench() {
           parsedEnv.scene,
         );
         setSharedScene(parsedEnv.scene);
+      } else if (filename === "poses.yaml") {
+        const ctx = resolveActivePoseChainContext();
+        if (!ctx) return;
+        const parsedPoses = parsePosesYaml(conflict.diskContent, ctx.chain, ctx.archetype);
+        if (!parsedPoses.ok) {
+          setProjectSyncState((prev) => ({
+            ...prev,
+            diskErrors: {
+              ...prev.diskErrors,
+              "poses.yaml": parsedPoses.error,
+            },
+          }));
+          return;
+        }
+        knownProjectShaRef.current["poses.yaml"] = conflict.diskSha256;
+        lastSyncedProjectContentRef.current["poses.yaml"] = serializePosesYaml(parsedPoses.poses);
+        persistSavedPoses(activeMachineIdRef.current, parsedPoses.poses);
+        setPosesExternalRevision((prev) => prev + 1);
+        void client
+          .sendMachineCommand({
+            action: "sync_named_poses",
+            poses: serializePosesForHost(parsedPoses.poses),
+          })
+          .catch(() => {});
       }
       setProjectSyncState((prev) => {
         const remaining = prev.conflicts.filter((c) => c.filename !== filename);
@@ -3777,7 +3932,10 @@ function StudioWorkbench() {
     const content =
       filename === "robot.yaml"
         ? workingRobotYamlRef.current
-        : serializeEnvironmentYaml(sharedSceneRef.current);
+        : filename === "environment.yaml"
+          ? serializeEnvironmentYaml(sharedSceneRef.current)
+          : (readCurrentPosesYamlForActiveMachine() ??
+            'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n');
     try {
       const res = await client.writeProjectFile({
         filename,
@@ -3822,12 +3980,14 @@ function StudioWorkbench() {
       return { ok: false, error: "Local project folder sync is not active." };
     }
     try {
-      await client.writeProjectFile({ filename, content, overwrite });
+      const res = await client.writeProjectFile({ filename, content, overwrite });
       setProjectSyncState((prev) => ({
         ...prev,
         lastDirection: "studio_to_ide",
         lastSyncedFile: filename,
         lastSyncedAt: new Date().toISOString(),
+        routes: res.routes,
+        scenes: res.scenes,
       }));
       return { ok: true };
     } catch (err) {
@@ -3842,6 +4002,72 @@ function StudioWorkbench() {
         ok: false,
         error: err instanceof Error ? err.message : `Could not write ${filename}.`,
       };
+    }
+  }
+
+  async function handleRunProjectRoute(routePath: string): Promise<void> {
+    const client = apiClientRef.current;
+    if (!client || !projectSyncStateRef.current.enabled) return;
+    try {
+      const status = await client.runProjectTarget({
+        action: "run_route",
+        path: routePath,
+        realtime: true,
+      });
+      setProjectRunStatus(status);
+    } catch (err) {
+      setProjectRunStatus((prev) => ({
+        schema_version: "1",
+        status: "failed",
+        kind: "route",
+        target_id: routePath,
+        label: routePath,
+        run_seq: (prev?.run_seq ?? 0) + 1,
+        started_at_utc: new Date().toISOString(),
+        ended_at_utc: new Date().toISOString(),
+        duration_ms: 0,
+        error: err instanceof Error ? err.message : "Could not start route run.",
+        output_tail: "",
+      }));
+    }
+  }
+
+  async function handleRunProjectScene(file: string, symbol: string): Promise<void> {
+    const client = apiClientRef.current;
+    if (!client || !projectSyncStateRef.current.enabled) return;
+    try {
+      const status = await client.runProjectTarget({
+        action: "run_scene",
+        file,
+        symbol,
+        realtime: true,
+      });
+      setProjectRunStatus(status);
+    } catch (err) {
+      setProjectRunStatus((prev) => ({
+        schema_version: "1",
+        status: "failed",
+        kind: "scene",
+        target_id: `${file}::${symbol}`,
+        label: symbol,
+        run_seq: (prev?.run_seq ?? 0) + 1,
+        started_at_utc: new Date().toISOString(),
+        ended_at_utc: new Date().toISOString(),
+        duration_ms: 0,
+        error: err instanceof Error ? err.message : "Could not start scene run.",
+        output_tail: "",
+      }));
+    }
+  }
+
+  async function handleStopProjectRun(): Promise<void> {
+    const client = apiClientRef.current;
+    if (!client) return;
+    try {
+      const status = await client.runProjectTarget({ action: "stop" });
+      setProjectRunStatus(status);
+    } catch {
+      // Ignore if host already stopped.
     }
   }
 
@@ -4778,6 +5004,20 @@ function StudioWorkbench() {
             workspacePhysicsEngine={workspacePhysicsEngine}
             workspacePlanTier={activeWorkspace.planTier}
             configRevision={savedConfigRevision}
+            posesExternalRevision={posesExternalRevision}
+            onSavedPosesChanged={() => setPosesLocalRevision((prev) => prev + 1)}
+            projectSync={projectSyncState}
+            projectRunStatus={projectRunStatus}
+            onWriteProjectFile={handleWriteProjectFile}
+            onRunProjectRoute={(path) => {
+              void handleRunProjectRoute(path);
+            }}
+            onRunProjectScene={(file, symbol) => {
+              void handleRunProjectScene(file, symbol);
+            }}
+            onStopProjectRun={() => {
+              void handleStopProjectRun();
+            }}
             sharedScene={sharedScene}
             onChangeSharedScene={setSharedScene}
             onRecordLocalRun={(timeline) => {

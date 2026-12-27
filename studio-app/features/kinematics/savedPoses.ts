@@ -1,3 +1,4 @@
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { LiveNamedPoseSlot } from "@hiyelx/api-client";
 import type {
   KinematicChainSpec,
@@ -8,6 +9,7 @@ import type {
 import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
 
 export const FREE_CUSTOM_POSE_LIMIT = 3;
+export const MAX_SAVED_POSES_TOTAL = 12;
 export const MAX_HOST_SAVED_POSES = 128;
 
 export interface SavedPoseRecord {
@@ -560,8 +562,206 @@ export function persistSavedSequences(
 }
 
 /**
- * Serializes a named Motion Sequence into portable `routes/<slug>.yaml` format compatible
- * with `hiyelx route validate` / `hiyelx route run` and Git version control.
+ * Serializes custom saved poses (slots >= 2) into portable `poses.yaml` v1 format
+ * synced bidirectionally between Operate Quick Locations, IDE Git folders, and `cell.poses`.
+ */
+export function serializePosesYaml(poses: readonly SavedPoseRecord[]): string {
+  const customEntries = poses
+    .filter((p) => !p.builtin && p.slot >= 2)
+    .slice()
+    .sort((a, b) => a.slot - b.slot)
+    .map((p) => {
+      const jointsDeg: Record<string, number> = {};
+      for (const [k, v] of Object.entries(p.jointsDeg)) {
+        if (Number.isFinite(v)) {
+          jointsDeg[k] = Number(v.toFixed(4));
+        }
+      }
+      return {
+        slot: p.slot,
+        name: p.name.trim().slice(0, 48),
+        joints_deg: jointsDeg,
+        ...(p.gripperApertureM !== undefined && Number.isFinite(p.gripperApertureM)
+          ? { gripper_aperture_m: Number(p.gripperApertureM.toFixed(4)) }
+          : {}),
+        ...(p.basePose2D
+          ? {
+              base_pose_2d: {
+                x: Number(p.basePose2D.x.toFixed(6)),
+                y: Number(p.basePose2D.y.toFixed(6)),
+                theta: Number(p.basePose2D.theta.toFixed(6)),
+              },
+            }
+          : {}),
+      };
+    });
+
+  return stringifyYaml({
+    schema_version: "1",
+    kind: "hiyelx.saved_poses",
+    poses: customEntries,
+  });
+}
+
+/**
+ * Parses and validates a local IDE `poses.yaml` v1 document into Studio `SavedPoseRecord[]`
+ * (always keeping built-in slot 1 `Zero` pinned at index 0).
+ */
+export function parsePosesYaml(
+  yamlText: string,
+  chain: KinematicChainSpec,
+  archetype: RobotArchetype,
+):
+  | { readonly ok: true; readonly poses: readonly SavedPoseRecord[] }
+  | { readonly ok: false; readonly error: string } {
+  let raw: unknown;
+  try {
+    raw = parseYaml(yamlText);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Invalid poses.yaml syntax: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "poses.yaml root must be a YAML mapping." };
+  }
+  const doc = raw as Record<string, unknown>;
+  if (String(doc.schema_version) !== "1") {
+    return { ok: false, error: 'poses.yaml schema_version must be "1".' };
+  }
+  if (doc.kind !== undefined && doc.kind !== "hiyelx.saved_poses") {
+    return { ok: false, error: 'poses.yaml kind must be "hiyelx.saved_poses".' };
+  }
+  const rawPoses = doc.poses ?? [];
+  if (!Array.isArray(rawPoses)) {
+    return { ok: false, error: "poses.yaml 'poses' must be a list." };
+  }
+  if (rawPoses.length > MAX_SAVED_POSES_TOTAL) {
+    return { ok: false, error: `poses.yaml supports at most ${MAX_SAVED_POSES_TOTAL} saved poses.` };
+  }
+
+  const zeroPose = createBuiltinZeroPose(chain, archetype);
+  const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+  const maxGrip = chain.gripper?.maxApertureM ?? 0.08;
+  const seenSlots = new Set<number>();
+  const customPoses: SavedPoseRecord[] = [];
+
+  for (let i = 0; i < rawPoses.length; i += 1) {
+    const item = rawPoses[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, error: `poses[${i}] must be a mapping.` };
+    }
+    const rec = item as Record<string, unknown>;
+    const slot = rec.slot;
+    if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 1 || slot > MAX_SAVED_POSES_TOTAL) {
+      return { ok: false, error: `poses[${i}].slot must be an integer between 1 and ${MAX_SAVED_POSES_TOTAL}.` };
+    }
+    if (seenSlots.has(slot)) {
+      return { ok: false, error: `Duplicate pose slot ${slot} in poses.yaml.` };
+    }
+    seenSlots.add(slot);
+    if (slot === 1) continue;
+
+    if (typeof rec.name !== "string" || !rec.name.trim()) {
+      return { ok: false, error: `poses[${i}].name must be a non-empty string.` };
+    }
+    const rawJoints = rec.joints_deg ?? {};
+    if (!rawJoints || typeof rawJoints !== "object" || Array.isArray(rawJoints)) {
+      return { ok: false, error: `poses[${i}].joints_deg must be a mapping.` };
+    }
+    const jointsMap = rawJoints as Record<string, unknown>;
+    const jointsDeg: Record<string, number> = {};
+    for (const joint of chain.joints) {
+      const candidate = jointsMap[joint.name];
+      const deg = typeof candidate === "number" && Number.isFinite(candidate) ? candidate : 0;
+      jointsDeg[joint.name] = clampPoseJointDeg(chain, joint.name, deg);
+    }
+
+    let gripperApertureM: number | undefined;
+    if (rec.gripper_aperture_m !== undefined && rec.gripper_aperture_m !== null) {
+      if (typeof rec.gripper_aperture_m !== "number" || !Number.isFinite(rec.gripper_aperture_m)) {
+        return { ok: false, error: `poses[${i}].gripper_aperture_m must be finite.` };
+      }
+      if (chain.gripper) {
+        gripperApertureM = Number(Math.max(0, Math.min(maxGrip, rec.gripper_aperture_m)).toFixed(4));
+      }
+    }
+
+    let basePose2D: Pose2D | undefined;
+    if (rec.base_pose_2d !== undefined && rec.base_pose_2d !== null) {
+      if (typeof rec.base_pose_2d !== "object" || Array.isArray(rec.base_pose_2d)) {
+        return { ok: false, error: `poses[${i}].base_pose_2d must be a mapping.` };
+      }
+      const bp = rec.base_pose_2d as Record<string, unknown>;
+      const bx = typeof bp.x === "number" && Number.isFinite(bp.x) ? bp.x : 0;
+      const by = typeof bp.y === "number" && Number.isFinite(bp.y) ? bp.y : 0;
+      const bt = typeof bp.theta === "number" && Number.isFinite(bp.theta) ? bp.theta : 0;
+      if (includeBase) {
+        basePose2D = { x: bx, y: by, theta: bt };
+      }
+    } else if (includeBase) {
+      basePose2D = { x: 0, y: 0, theta: 0 };
+    }
+
+    customPoses.push({
+      slot,
+      name: rec.name.trim().slice(0, 48),
+      builtin: false,
+      jointsDeg,
+      ...(gripperApertureM !== undefined ? { gripperApertureM } : {}),
+      ...(basePose2D ? { basePose2D } : {}),
+      updatedBy: rec.updated_by === "python_sdk" ? "python_sdk" : "studio",
+    });
+  }
+
+  customPoses.sort((a, b) => a.slot - b.slot);
+  return { ok: true, poses: [zeroPose, ...customPoses] };
+}
+
+/**
+ * Generates a clean, runnable HIYELX v2.0 `@scene` starter module for `scenes/<name>.py`.
+ */
+export function buildStarterProjectScenePython(
+  machineName: string,
+  chain: KinematicChainSpec,
+): string {
+  const firstJoint = chain.joints[0]?.name ?? "joint_1";
+  const secondJoint = chain.joints[1]?.name ?? "joint_2";
+  return [
+    '"""HIYELX Project Scene Module — discovered automatically by HIYELX Studio Operate.',
+    "",
+    "Any function decorated with `@hiyelx.scene` (or named `async def scene_*`) inside",
+    "`scenes/*.py` appears automatically in Operate -> Project Scenes & Routes.",
+    '"""',
+    "",
+    "from __future__ import annotations",
+    "",
+    "import hiyelx",
+    "from hiyelx import JointPose, MotionSpeed, RobotCell",
+    "",
+    "",
+    `@hiyelx.scene(name="Home & Wave", description="Move ${machineName} to Zero, wave gently, and return home.")`,
+    "async def home_and_wave(cell: RobotCell) -> None:",
+    "    await cell.home(speed=MotionSpeed.NOMINAL)",
+    "    await cell.move_joints(",
+    `        JointPose.from_map({"${firstJoint}": 25.0, "${secondJoint}": -20.0}),`,
+    '        label="wave-left",',
+    "        speed=MotionSpeed.NOMINAL,",
+    "    )",
+    "    await cell.move_joints(",
+    `        JointPose.from_map({"${firstJoint}": -25.0, "${secondJoint}": -15.0}),`,
+    '        label="wave-right",',
+    "        speed=MotionSpeed.NOMINAL,",
+    "    )",
+    "    await cell.home(speed=MotionSpeed.NOMINAL)",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Serializes a named Motion Sequence into portable `routes/<slug>.yaml` format strictly
+ * validated by Python `hiyelx.motion.routes.MotionRouteSpec` (`hiyelx route run` & Operate).
  */
 export function serializeSequenceToRouteYaml(
   name: string,
@@ -578,27 +778,60 @@ export function serializeSequenceToRouteYaml(
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .slice(0, 40) || "motion-sequence";
+  const safeProfile =
+    options?.profile === "toppra" ||
+    options?.profile === "s_curve" ||
+    options?.profile === "trapezoidal"
+      ? options.profile
+      : "s_curve";
+  const clampedRouteSpeed = Math.max(0.06, Math.min(1.0, options?.maxSpeed ?? 0.68));
   const lines = [
     'schema_version: "1"',
     `route_id: ${routeId}`,
     `name: ${JSON.stringify(name)}`,
-    `profile: ${options?.profile ?? "s_curve"}`,
-    `max_speed: ${(options?.maxSpeed ?? 0.68).toFixed(2)}`,
+    `profile: ${safeProfile}`,
+    `max_speed: ${clampedRouteSpeed.toFixed(2)}`,
     `target_frame: ${options?.targetFrame ?? "tool0"}`,
     "steps:",
   ];
+
   for (const step of steps) {
-    lines.push(`  - name: ${JSON.stringify(step.name)}`);
-    lines.push(`    space: ${step.space}`);
-    lines.push(`    action: ${step.action}`);
-    lines.push(`    gripper_aperture_m: ${step.gripperApertureM.toFixed(4)}`);
-    lines.push(`    speed_scale: ${step.speedScale.toFixed(2)}`);
-    if (step.dwellS > 0) {
-      lines.push(`    dwell_s: ${step.dwellS.toFixed(2)}`);
+    const stepSpeed = Math.max(0.06, Math.min(1.0, step.speedScale));
+    const jointEntries = Object.entries(step.joints);
+    if (step.basePose2D && jointEntries.length === 0) {
+      lines.push(`  - name: ${JSON.stringify(step.name)}`);
+      lines.push("    action: base_move");
+      lines.push(`    x: ${step.basePose2D.x.toFixed(4)}`);
+      lines.push(`    y: ${step.basePose2D.y.toFixed(4)}`);
+      lines.push(`    theta: ${step.basePose2D.theta.toFixed(4)}`);
+    } else if (step.action === "grasp" && jointEntries.length === 0) {
+      lines.push(`  - name: ${JSON.stringify(step.name)}`);
+      lines.push("    action: grip");
+    } else if (step.action === "release" && jointEntries.length === 0) {
+      lines.push(`  - name: ${JSON.stringify(step.name)}`);
+      lines.push("    action: release");
+    } else {
+      lines.push(`  - name: ${JSON.stringify(step.name)}`);
+      lines.push("    action: move_joints");
+      lines.push("    units: rad");
+      lines.push(`    max_speed: ${stepSpeed.toFixed(2)}`);
+      lines.push(`    gripper_aperture_m: ${Math.max(0, Math.min(1, step.gripperApertureM)).toFixed(4)}`);
+      lines.push("    values:");
+      for (const [jName, rad] of jointEntries) {
+        lines.push(`      ${jName}: ${rad.toFixed(5)}`);
+      }
+      if (step.action === "grasp") {
+        lines.push(`  - name: ${JSON.stringify(`${step.name} (grip)`)}`);
+        lines.push("    action: grip");
+      } else if (step.action === "release") {
+        lines.push(`  - name: ${JSON.stringify(`${step.name} (release)`)}`);
+        lines.push("    action: release");
+      }
     }
-    lines.push("    joints_rad:");
-    for (const [jName, rad] of Object.entries(step.joints)) {
-      lines.push(`      ${jName}: ${rad.toFixed(5)}`);
+    if (step.dwellS > 0) {
+      lines.push(`  - name: ${JSON.stringify(`${step.name} (dwell)`)}`);
+      lines.push("    action: wait");
+      lines.push(`    duration_s: ${Math.min(60, step.dwellS).toFixed(2)}`);
     }
   }
   return lines.join("\n") + "\n";

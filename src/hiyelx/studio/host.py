@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -50,6 +51,7 @@ from hiyelx.studio.application import (
 )
 from hiyelx.studio.machine_bridge import LiveMachineControlStore, MachineBridgeError
 from hiyelx.studio.observe_proof import ObserveProofError, ObserveProofStore
+from hiyelx.studio.project_runner import LocalProjectRunner
 from hiyelx.studio.project_sync import LocalProjectSyncStore, ProjectSyncError
 from hiyelx.studio.replay import ReplayRunSummary, ReplayTimeline
 from hiyelx.studio.telemetry import (
@@ -135,6 +137,7 @@ _ERRORS = {
     "method_not_allowed": (405, "Studio request method is not allowed."),
     "conflict": (409, "Project file changed on disk since last sync."),
     "file_exists": (409, "Project file already exists on disk."),
+    "project_run_busy": (409, "A project scene or route is already running."),
     "project_sync_disabled": (
         403,
         "Local project folder sync is not enabled on this StudioHost.",
@@ -330,6 +333,17 @@ class StudioHost:
             self._project_sync = LocalProjectSyncStore(project_dir)
         except ProjectSyncError as error:
             raise StudioHostConfigurationError from error
+        self._project_runner = LocalProjectRunner(self._project_sync, self._machine_control)
+        initial_poses = self._project_sync.load_initial_poses()
+        if initial_poses:
+            with contextlib.suppress(MachineBridgeError):
+                self._machine_control.handle_command(
+                    {
+                        "action": "sync_named_poses",
+                        "poses": initial_poses,
+                    },
+                    schema_version=STUDIO_SCHEMA_VERSION,
+                )
 
     @property
     def address(self) -> tuple[str, int]:
@@ -437,6 +451,7 @@ class StudioHost:
 
     async def _close(self) -> None:
         self._closing = True
+        await self._project_runner.close()
         server = self._server
         if server is not None:
             # Let callbacks for connections already accepted by the kernel run
@@ -590,6 +605,21 @@ class StudioHost:
                     self._project_files_write_response,
                     request.body,
                 )
+            return _error_response(
+                "method_not_allowed",
+                extra_headers=(("Allow", "GET, HEAD, POST"),),
+            )
+
+        if request.target == "/api/v1/project/run":
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            if request.method in {"GET", "HEAD"}:
+                return _json_response(
+                    self._project_runner.snapshot(schema_version=STUDIO_SCHEMA_VERSION),
+                    max_bytes=MAX_API_RESPONSE_BYTES,
+                )
+            if request.method == "POST":
+                return await self._project_run_post_response(request.body)
             return _error_response(
                 "method_not_allowed",
                 extra_headers=(("Allow", "GET, HEAD, POST"),),
@@ -926,9 +956,10 @@ class StudioHost:
             return _error_response("invalid_request")
         if not isinstance(decoded, Mapping):
             return _error_response("invalid_request")
+        decoded_map = cast(Mapping[str, object], decoded)
         try:
             result = self._machine_control.handle_command(
-                cast(Mapping[str, object], decoded),
+                decoded_map,
                 schema_version=STUDIO_SCHEMA_VERSION,
             )
         except MachineBridgeError as error:
@@ -937,6 +968,21 @@ class StudioHost:
             return _error_response("invalid_request")
         except Exception:
             return _error_response("application_error")
+        action_name = decoded_map.get("action")
+        source_name = decoded_map.get("source")
+        if (
+            self._project_sync.enabled
+            and action_name in {"set_named_pose", "delete_named_pose"}
+            and source_name != "studio"
+        ):
+            raw_poses = result.get("named_poses")
+            if isinstance(raw_poses, list):
+                pose_mappings = [
+                    cast(Mapping[str, object], item)
+                    for item in cast(list[object], raw_poses)
+                    if isinstance(item, Mapping)
+                ]
+                self._project_sync.persist_poses_from_host(pose_mappings)
         max_bytes = (
             MAX_REPLAY_RESPONSE_BYTES
             if "planned_trajectory" in result
@@ -976,6 +1022,67 @@ class StudioHost:
         except Exception:
             return _error_response("application_error")
         return _json_response(result, max_bytes=MAX_WORKSPACE_SNAPSHOT_BYTES)
+
+    async def _project_run_post_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        payload = cast(Mapping[str, object], decoded)
+        action = payload.get("action")
+        if action == "stop":
+            result = await self._project_runner.stop(
+                engage_safe_stop=True,
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+            return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
+
+        capability = self._capability
+        if capability is None:
+            return _error_response("application_error")
+
+        raw_realtime = payload.get("realtime", True)
+        if not isinstance(raw_realtime, bool):
+            return _error_response("invalid_request")
+
+        try:
+            if action == "run_route":
+                raw_path = payload.get("path")
+                if not isinstance(raw_path, str):
+                    return _error_response("invalid_request")
+                result = await self._project_runner.start_route(
+                    raw_path,
+                    origin=self.origin,
+                    capability=capability,
+                    realtime=raw_realtime,
+                    schema_version=STUDIO_SCHEMA_VERSION,
+                )
+                return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
+            if action == "run_scene":
+                raw_file = payload.get("file")
+                raw_symbol = payload.get("symbol")
+                if not isinstance(raw_file, str) or not isinstance(raw_symbol, str):
+                    return _error_response("invalid_request")
+                result = await self._project_runner.start_scene(
+                    raw_file,
+                    raw_symbol,
+                    origin=self.origin,
+                    capability=capability,
+                    realtime=raw_realtime,
+                    schema_version=STUDIO_SCHEMA_VERSION,
+                )
+                return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
+            return _error_response("invalid_request")
+        except ProjectSyncError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
 
     def _motion_plans_list_response(self) -> _Response:
         try:
@@ -1497,6 +1604,7 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 "/api/v1/observe/hil-compare",
                 "/api/v1/workspace-snapshot",
                 "/api/v1/project/files",
+                "/api/v1/project/run",
             }:
                 raise _RequestInvalid
             max_body_bytes = (

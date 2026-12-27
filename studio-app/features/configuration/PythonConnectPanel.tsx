@@ -1711,15 +1711,19 @@ if __name__ == "__main__":
                   <span className="font-mono text-[10px] text-emerald-700">
                     {projectSync.lastSyncedFile
                       ? `${projectSync.lastDirection === "ide_to_studio" ? "IDE → Studio" : "Studio → IDE"} · ${projectSync.lastSyncedFile}`
-                      : "robot.yaml & environment.yaml auto-synced"}
+                      : "robot.yaml, environment.yaml & poses.yaml auto-synced"}
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-emerald-900/80">
-                  Changes in <strong className="font-semibold">Configure</strong> or{" "}
-                  <strong className="font-semibold">Working Environment</strong> automatically update{" "}
-                  <code className="font-mono">robot.yaml</code> &amp;{" "}
-                  <code className="font-mono">environment.yaml</code> in your IDE folder — and IDE edits
-                  flow right back into Studio.
+                  Changes in <strong className="font-semibold">Configure</strong>,{" "}
+                  <strong className="font-semibold">Working Environment</strong>, or{" "}
+                  <strong className="font-semibold">Quick Locations</strong> automatically update{" "}
+                  <code className="font-mono">robot.yaml</code>,{" "}
+                  <code className="font-mono">environment.yaml</code> &amp;{" "}
+                  <code className="font-mono">poses.yaml</code> — and{" "}
+                  <code className="font-mono">scenes/*.py</code> ({projectSync.scenes.length}) +{" "}
+                  <code className="font-mono">routes/*.yaml</code> ({projectSync.routes.length}) are
+                  runnable live from <strong className="font-semibold">Operate</strong>.
                 </p>
 
                 {projectSync.conflicts.map((conflict) => (

@@ -1040,18 +1040,68 @@ export const writtenProjectFileSchema = z
   })
   .strict();
 
+export const projectRouteSummarySchema = z
+  .object({
+    path: z.string().min(1),
+    route_id: z.string().min(1),
+    name: z.string().min(1),
+    step_count: z.number().int().nonnegative(),
+    profile: z.string().nullable(),
+    valid: z.boolean(),
+    error: z.string().nullable(),
+    sha256: z.string().nullable(),
+    mtime_ns: z.number().int().nonnegative().nullable(),
+  })
+  .strict();
+
+export const projectSceneSummarySchema = z
+  .object({
+    id: z.string().min(1),
+    file: z.string().min(1),
+    symbol: z.string(),
+    name: z.string().min(1),
+    description: z.string(),
+    kind: z.enum(["scene_fn", "program_class"]),
+    line: z.number().int().nonnegative(),
+    is_async: z.boolean(),
+    valid: z.boolean(),
+    error: z.string().nullable(),
+  })
+  .strict();
+
+export const projectRunStatusSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    status: z.enum(["idle", "running", "completed", "failed", "stopped"]),
+    kind: z.enum(["route", "scene"]).nullable(),
+    target_id: z.string().nullable(),
+    label: z.string().nullable(),
+    run_seq: z.number().int().nonnegative(),
+    started_at_utc: z.string().nullable(),
+    ended_at_utc: z.string().nullable(),
+    duration_ms: z.number().nonnegative().nullable(),
+    error: z.string().nullable(),
+    output_tail: z.string(),
+  })
+  .strict();
+
 export const projectFilesSnapshotSchema = z
   .object({
     schema_version: z.literal("1"),
     enabled: z.boolean(),
     project_dir_name: z.string().min(1).nullable(),
     files: z.record(z.string(), projectFileEntrySchema),
+    routes: z.array(projectRouteSummarySchema).default([]),
+    scenes: z.array(projectSceneSummarySchema).default([]),
     written_file: writtenProjectFileSchema.optional(),
   })
   .strict();
 
 export type ProjectFileEntry = z.infer<typeof projectFileEntrySchema>;
 export type WrittenProjectFile = z.infer<typeof writtenProjectFileSchema>;
+export type ProjectRouteSummary = z.infer<typeof projectRouteSummarySchema>;
+export type ProjectSceneSummary = z.infer<typeof projectSceneSummarySchema>;
+export type ProjectRunStatus = z.infer<typeof projectRunStatusSchema>;
 export type ProjectFilesSnapshot = z.infer<typeof projectFilesSnapshotSchema>;
 
 export interface WriteProjectFilePayload {
@@ -1060,6 +1110,16 @@ export interface WriteProjectFilePayload {
   readonly expected_sha256?: string | null;
   readonly overwrite?: boolean;
 }
+
+export type ProjectRunPayload =
+  | { readonly action: "run_route"; readonly path: string; readonly realtime?: boolean }
+  | {
+      readonly action: "run_scene";
+      readonly file: string;
+      readonly symbol: string;
+      readonly realtime?: boolean;
+    }
+  | { readonly action: "stop" };
 
 export type LiveMachineCommandPayload =
   | {
@@ -1227,7 +1287,11 @@ export class StudioApiClient {
     return this.capability;
   }
 
-  private async getJson<T>(path: string, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  private async getJson<T>(
+    path: string,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.origin}${path}`, {
@@ -1415,6 +1479,81 @@ export class StudioApiClient {
         response.status,
         "invalid_response",
         "Studio Host project files response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Reads the current/last local project scene or route run status (`GET /api/v1/project/run`).
+   */
+  async fetchProjectRunStatus(signal?: AbortSignal): Promise<ProjectRunStatus> {
+    return this.getJson("/api/v1/project/run", projectRunStatusSchema, signal);
+  }
+
+  /**
+   * Starts or stops a verified local `routes/*.yaml` or `scenes/*.py` run (`POST /api/v1/project/run`).
+   */
+  async runProjectTarget(
+    payload: ProjectRunPayload,
+    signal?: AbortSignal,
+  ): Promise<ProjectRunStatus> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/project/run`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach local Studio Host project runner.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host project runner returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = projectRunStatusSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host project run response failed strict schema validation.",
       );
     }
     return parsed.data;

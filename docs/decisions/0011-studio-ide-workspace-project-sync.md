@@ -43,9 +43,21 @@ We introduce a bounded **Local Project Folder Sync Bridge** on `StudioHost`, rol
      - `Studio → IDE`: Valid `Configure` / `Working Environment` edits debounce-write to disk and record the returned `sha256`.
      - `IDE → Studio`: Periodic loopback polling (`GET /api/v1/project/files`) detects disk `sha256` changes; valid edits immediately reconcile Builder (`handleYamlChange`) and Operate (`parseEnvironmentYaml`), while mid-edit syntax errors fail closed without corrupting Studio state.
 
-### Phase B (Planned Follow-Up): Portable `poses.yaml`, `routes/*.yaml` & Python `scenes/*.py` Discovery
+### Phase B (Implemented): Portable `poses.yaml`, `routes/*.yaml` & Python `scenes/*.py` Discovery and Execution
 
-- Extend the allowlist cleanly to `poses.yaml`, `routes/*.yaml`, and read-only AST discovery of `@hiyelx.scene` functions in `scenes/*.py` so Operate can list and trigger user-authored Python scenes directly from the local project folder.
+1. **2-Way `poses.yaml` Sync:**
+   - Added `"poses.yaml"` (`schema_version: "1"`, `kind: hiyelx.saved_poses`) to `SYNCED_CONFIG_FILENAMES` so Operate's **Quick Locations**, local IDE Git files, and Python SDK (`cell.poses`) stay aligned bidirectionally.
+   - `StudioHost` seeds `LiveMachineControlStore` from valid `poses.yaml` on startup and persists Python SDK `add_pose` / `delete_pose` mutations back to `poses.yaml`.
+
+2. **Portable `routes/*.yaml` Discovery, Save & Execution:**
+   - Extended strict path allowlisting to single-level `routes/[A-Za-z0-9][A-Za-z0-9_-]{0,47}.yaml` (non-symlink parent & file, validated with `MotionRouteSpec` schema v1).
+   - Aligned Operate's `serializeSequenceToRouteYaml` with `MotionRouteSpec` (`action: move_joints`, `units: rad`, `values`, optional `gripper_aperture_m` & `wait` dwell steps) and added a 1-click **Save to `routes/`** button in Operate.
+
+3. **AST-Only `scenes/*.py` Discovery & Capability-Gated Execution (`@hiyelx.scene`):**
+   - Exported `@hiyelx.scene` decorator in `hiyelx.program` and `hiyelx.__init__`.
+   - `GET /api/v1/project/files` statically parses `scenes/*.py` strictly via `ast.parse` (zero module import or code execution on scan) to discover `@scene` functions, `async def scene_*` functions, and `HiyelxProgram` subclasses.
+   - Added `GET`/`POST /api/v1/project/run` (`LocalProjectRunner` + isolated `python -m hiyelx.studio.scene_runner` subprocess passing loopback URL & capability token strictly via environment variables) allowing at most one active project run at a time (HTTP `409 project_run_busy` on concurrent trigger) with clean subprocess termination and fail-closed `safe_stop()` on operator `stop`.
+   - Added Operate's **Project Scenes & Routes** drawer panel (`Run` / `Stop`, bounded live console tail, `+ Scene` starter creation).
 
 ## Consequences
 

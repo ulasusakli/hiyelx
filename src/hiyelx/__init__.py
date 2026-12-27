@@ -43,8 +43,10 @@ from hiyelx.program import (  # noqa: E402
     Pose3D,
     ProgramRunReport,
     RobotCell,
+    SceneMetadata,
     StepRecord,
     Workpiece,
+    scene,
 )
 
 __all__ = [
@@ -77,6 +79,7 @@ __all__ = [
     "ProgramRunReport",
     "RobotCell",
     "SavedPoseSlot",
+    "SceneMetadata",
     "StepRecord",
     "StreamedMotionReport",
     "WorkingEnvironmentSpec",
@@ -87,4 +90,5 @@ __all__ = [
     "dump_working_environment_yaml",
     "load_working_environment",
     "parse_working_environment_yaml",
+    "scene",
 ]

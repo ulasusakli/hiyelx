@@ -27,11 +27,16 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  Square,
   Trash2,
   Waypoints,
   X,
 } from "lucide-react";
-import type { LiveMachineState, LiveWorldObject } from "@hiyelx/api-client";
+import type {
+  LiveMachineState,
+  LiveWorldObject,
+  ProjectRunStatus,
+} from "@hiyelx/api-client";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
 import {
   getRecommendedRoutinesForArchetype,
@@ -47,6 +52,7 @@ import { studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
 import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
 import { resolveHiyelxSimEngine } from "../configuration/simulationEngines.ts";
 import type { HostConnectionHealth } from "../shell/hostHealth.ts";
+import type { ProjectFolderSyncState } from "../shell/projectFolderSync.ts";
 import { getSceneZones, type SharedSimulationScene } from "../simulation/sceneTypes.ts";
 import {
   IdeCommandStreamPanel,
@@ -126,6 +132,13 @@ interface OperateRightDrawerProps {
   readonly onNewSequence: () => void;
   readonly onDeleteSequence: (seqId: string) => void;
   readonly onExportSequenceYaml: () => void;
+  readonly projectSync?: ProjectFolderSyncState | null;
+  readonly projectRunStatus?: ProjectRunStatus | null;
+  readonly onSaveSequenceToProjectRoute?: () => void;
+  readonly onCreateStarterProjectScene?: () => void;
+  readonly onRunProjectRoute?: (routePath: string) => void;
+  readonly onRunProjectScene?: (file: string, symbol: string) => void;
+  readonly onStopProjectRun?: () => void;
   readonly onAddPoseToSequence: (pose: SavedPoseRecord) => void;
   readonly onToggleStepSpace: (stepId: string) => void;
   readonly onChangeRunName: (next: string) => void;
@@ -226,6 +239,13 @@ export function OperateRightDrawer({
   onNewSequence,
   onDeleteSequence,
   onExportSequenceYaml,
+  projectSync = null,
+  projectRunStatus = null,
+  onSaveSequenceToProjectRoute,
+  onCreateStarterProjectScene,
+  onRunProjectRoute,
+  onRunProjectScene,
+  onStopProjectRun,
   onAddPoseToSequence,
   onToggleStepSpace,
   onChangeRunName,
@@ -1399,6 +1419,18 @@ export function OperateRightDrawer({
                         <Save className="h-3 w-3" aria-hidden="true" />
                         Save Seq
                       </button>
+                      {projectSync?.enabled && onSaveSequenceToProjectRoute && (
+                        <button
+                          type="button"
+                          aria-label="Save sequence to IDE routes folder"
+                          title={`Write routes/*.yaml directly into ${projectSync.projectDirName ?? "project"}/`}
+                          onClick={onSaveSequenceToProjectRoute}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 font-mono text-[9.5px] font-semibold text-emerald-800 transition hover:bg-emerald-600 hover:text-white"
+                        >
+                          <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                          routes/
+                        </button>
+                      )}
                     </form>
                   </div>
 
@@ -1734,6 +1766,235 @@ export function OperateRightDrawer({
                   </section>
                 );
               })()}
+
+              {/* SECTION 5 · PROJECT SCENES & ROUTES (ADR 0011 Phase B: Local IDE Sync Runner) */}
+              {projectSync?.enabled && (
+                <section
+                  aria-label="Project Scenes and Routes"
+                  className={studioCardClass(false, "overflow-hidden bg-white")}
+                >
+                  <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Code2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                      <span className="truncate font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                        5 · Project Scenes &amp; Routes (
+                        {projectSync.scenes.length + projectSync.routes.length})
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-700">
+                        {projectSync.projectDirName ?? "project"}/
+                      </span>
+                      {onCreateStarterProjectScene && (
+                        <button
+                          type="button"
+                          aria-label="Create starter scene in IDE project"
+                          title="Create scenes/demo_scene.py in your local IDE folder"
+                          onClick={onCreateStarterProjectScene}
+                          className={studioButtonClass("secondary", "xs", "px-1.5 py-0.5 text-[9px]")}
+                        >
+                          <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+                          Scene
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 p-3">
+                    {projectRunStatus && projectRunStatus.status !== "idle" && (
+                      <div
+                        aria-label="Active project run status"
+                        className={`space-y-1.5 rounded-lg border px-2.5 py-2 text-[10.5px] ${
+                          projectRunStatus.status === "running"
+                            ? "border-blue-200 bg-blue-50/70 text-blue-950"
+                            : projectRunStatus.status === "completed"
+                              ? "border-emerald-200 bg-emerald-50/70 text-emerald-950"
+                              : projectRunStatus.status === "stopped"
+                                ? "border-amber-200 bg-amber-50/80 text-amber-950"
+                                : "border-rose-200 bg-rose-50/80 text-rose-950"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-mono text-[9px] font-bold uppercase">
+                              {projectRunStatus.status}
+                            </span>
+                            {projectRunStatus.label && (
+                              <span className="ml-1.5 font-semibold">
+                                {projectRunStatus.label}
+                              </span>
+                            )}
+                            {projectRunStatus.duration_ms !== null && (
+                              <span className="ml-1.5 font-mono text-[9px] opacity-75">
+                                {(projectRunStatus.duration_ms / 1000).toFixed(2)}s
+                              </span>
+                            )}
+                          </div>
+                          {projectRunStatus.status === "running" && onStopProjectRun && (
+                            <button
+                              type="button"
+                              aria-label="Stop active project run"
+                              onClick={onStopProjectRun}
+                              className={studioButtonClass("danger", "xs", "shrink-0 font-semibold")}
+                            >
+                              <Square className="h-2.5 w-2.5" aria-hidden="true" />
+                              Stop
+                            </button>
+                          )}
+                        </div>
+                        {projectRunStatus.error && (
+                          <p className="font-mono text-[9.5px] text-rose-700">
+                            {projectRunStatus.error}
+                          </p>
+                        )}
+                        {projectRunStatus.output_tail.trim().length > 0 && (
+                          <pre className="max-h-24 overflow-y-auto rounded bg-[#111317] px-2 py-1.5 font-mono text-[9px] leading-relaxed whitespace-pre-wrap text-slate-200">
+                            {projectRunStatus.output_tail.trim()}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Discovered Python Scenes (scenes/*.py) */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between font-mono text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
+                        <span>Python Scenes (scenes/*.py)</span>
+                        <span>{projectSync.scenes.length}</span>
+                      </div>
+                      {projectSync.scenes.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-[#d6dae0] bg-[#fafafa] px-2.5 py-2 text-[10px] text-slate-500">
+                          No <code className="font-mono">scenes/*.py</code> discovered yet. Decorate
+                          any <code className="font-mono">async def</code> with{" "}
+                          <code className="font-mono">@hiyelx.scene</code> or click{" "}
+                          <strong className="font-semibold">+ Scene</strong>.
+                        </p>
+                      ) : (
+                        <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+                          {projectSync.scenes.map((sc) => {
+                            const isRunningAny = projectRunStatus?.status === "running";
+                            const isThisRunning =
+                              isRunningAny && projectRunStatus?.target_id === sc.id;
+                            return (
+                              <li
+                                key={sc.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5 text-[10.5px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate font-semibold text-[#111317]">
+                                      {sc.name}
+                                    </span>
+                                    <span className="shrink-0 rounded bg-slate-200/70 px-1 py-0.2 font-mono text-[8.5px] text-slate-600">
+                                      {sc.kind === "program_class" ? "Program" : "@scene"}
+                                    </span>
+                                  </div>
+                                  <div className="truncate font-mono text-[9px] text-slate-400">
+                                    {sc.file}:{sc.line}
+                                    {sc.description ? ` · ${sc.description}` : ""}
+                                  </div>
+                                  {!sc.valid && sc.error && (
+                                    <div className="truncate font-mono text-[9px] text-rose-600">
+                                      {sc.error}
+                                    </div>
+                                  )}
+                                </div>
+                                {isThisRunning && onStopProjectRun ? (
+                                  <button
+                                    type="button"
+                                    aria-label={`Stop scene ${sc.name}`}
+                                    onClick={onStopProjectRun}
+                                    className={studioButtonClass("danger", "xs", "shrink-0")}
+                                  >
+                                    <Square className="h-2.5 w-2.5" aria-hidden="true" />
+                                    Stop
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`Run scene ${sc.name}`}
+                                    disabled={!sc.valid || isRunningAny || !onRunProjectScene}
+                                    onClick={() => onRunProjectScene?.(sc.file, sc.symbol)}
+                                    className={studioButtonClass("primary", "xs", "shrink-0")}
+                                  >
+                                    <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                                    Run
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+
+                    {/* Discovered Portable Motion Routes (routes/*.yaml) */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between font-mono text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
+                        <span>Portable Routes (routes/*.yaml)</span>
+                        <span>{projectSync.routes.length}</span>
+                      </div>
+                      {projectSync.routes.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-[#d6dae0] bg-[#fafafa] px-2.5 py-2 text-[10px] text-slate-500">
+                          No <code className="font-mono">routes/*.yaml</code> yet. Click{" "}
+                          <strong className="font-semibold">routes/</strong> in Motion Sequence to
+                          save a portable route into your project.
+                        </p>
+                      ) : (
+                        <ul className="max-h-36 space-y-1.5 overflow-y-auto">
+                          {projectSync.routes.map((rt) => {
+                            const isRunningAny = projectRunStatus?.status === "running";
+                            const isThisRunning =
+                              isRunningAny && projectRunStatus?.target_id === rt.path;
+                            return (
+                              <li
+                                key={rt.path}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5 text-[10.5px]"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-semibold text-[#111317]">
+                                    {rt.name}
+                                  </div>
+                                  <div className="truncate font-mono text-[9px] text-slate-400">
+                                    {rt.path} · {rt.step_count} steps
+                                    {rt.profile ? ` · ${rt.profile}` : ""}
+                                  </div>
+                                  {!rt.valid && rt.error && (
+                                    <div className="truncate font-mono text-[9px] text-rose-600">
+                                      {rt.error}
+                                    </div>
+                                  )}
+                                </div>
+                                {isThisRunning && onStopProjectRun ? (
+                                  <button
+                                    type="button"
+                                    aria-label={`Stop route ${rt.name}`}
+                                    onClick={onStopProjectRun}
+                                    className={studioButtonClass("danger", "xs", "shrink-0")}
+                                  >
+                                    <Square className="h-2.5 w-2.5" aria-hidden="true" />
+                                    Stop
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    aria-label={`Run route ${rt.name}`}
+                                    disabled={!rt.valid || isRunningAny || !onRunProjectRoute}
+                                    onClick={() => onRunProjectRoute?.(rt.path)}
+                                    className={studioButtonClass("secondary", "xs", "shrink-0")}
+                                  >
+                                    <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                                    Run
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              )}
             </>
           )}
 

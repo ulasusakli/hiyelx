@@ -15,11 +15,11 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, overload
 
 from hiyelx.client import (
     ArmClient,
@@ -1066,6 +1066,60 @@ class HiyelxProgram:
         return 0
 
 
+@dataclass(frozen=True, slots=True)
+class SceneMetadata:
+    """Declarative metadata attached to Python robot scene callables via `@hiyelx.scene`."""
+
+    name: str
+    description: str = ""
+
+
+@overload
+def scene[F: Callable[..., object]](func: F, /) -> F: ...
+
+
+@overload
+def scene[F: Callable[..., object]](
+    *,
+    name: str | None = None,
+    description: str = "",
+) -> Callable[[F], F]: ...
+
+
+def scene[F: Callable[..., object]](
+    func: F | None = None,
+    /,
+    *,
+    name: str | None = None,
+    description: str = "",
+) -> F | Callable[[F], F]:
+    """Mark an async or sync `RobotCell` function as a HIYELX Studio-discoverable scene.
+
+    Supports both bare `@scene` and parameterized `@scene(name="...", description="...")`.
+    """
+
+    def _decorate(target: F) -> F:
+        raw_name = (name or getattr(target, "__name__", "scene")).strip() or "scene"
+        doc_first_line = ""
+        raw_doc = getattr(target, "__doc__", None)
+        if isinstance(raw_doc, str):
+            for line in raw_doc.splitlines():
+                stripped = line.strip()
+                if stripped:
+                    doc_first_line = stripped[:140]
+                    break
+        meta = SceneMetadata(
+            name=raw_name[:64],
+            description=(description.strip() or doc_first_line)[:140],
+        )
+        target.__hiyelx_scene__ = meta  # type: ignore[attr-defined]
+        return target
+
+    if func is not None:
+        return _decorate(func)
+    return _decorate
+
+
 __all__ = [
     "HiyelxProgram",
     "JointPose",
@@ -1074,6 +1128,8 @@ __all__ = [
     "Pose3D",
     "ProgramRunReport",
     "RobotCell",
+    "SceneMetadata",
     "StepRecord",
     "Workpiece",
+    "scene",
 ]

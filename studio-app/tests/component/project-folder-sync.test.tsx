@@ -1,10 +1,27 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StudioApiClient, type ProjectFilesSnapshot } from "@hiyelx/api-client";
+import {
+  StudioApiClient,
+  type ProjectFilesSnapshot,
+  type ProjectRunStatus,
+} from "@hiyelx/api-client";
 import { validateRobotConfigYaml } from "@hiyelx/config-engine";
+import {
+  buildKinematicChainFromRobotConfig,
+  resolveChainArchetype,
+  type MotionTaskStep,
+} from "@hiyelx/kinematics-engine";
 import { createMachineRecord } from "@hiyelx/workspace-engine";
 import { PythonConnectPanel } from "../../features/configuration/PythonConnectPanel.tsx";
+import { OperateRightDrawer } from "../../features/kinematics/OperateRightDrawer.tsx";
+import {
+  createBuiltinZeroPose,
+  parsePosesYaml,
+  serializePosesYaml,
+  serializeSequenceToRouteYaml,
+} from "../../features/kinematics/savedPoses.ts";
+import { createDefaultSharedScene } from "../../features/simulation/sceneTypes.ts";
 import {
   diffIncomingDiskSnapshot,
   reconcileInitialProjectSnapshot,
@@ -75,12 +92,25 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
           error: null,
           content: 'schema_version: "2"\nkind: hiyelx.working_environment\n',
         },
+        "poses.yaml": {
+          name: "poses.yaml",
+          exists: false,
+          sha256: null,
+          size_bytes: 0,
+          mtime_ns: null,
+          valid: false,
+          error: null,
+          content: null,
+        },
       },
+      routes: [],
+      scenes: [],
     };
 
     const decisions = reconcileInitialProjectSnapshot(freshSnap, {
       "robot.yaml": SAMPLE_ROBOT_YAML,
       "environment.yaml": 'schema_version: "2"\nkind: hiyelx.working_environment\nworkpieces: []\n',
+      "poses.yaml": 'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n',
     });
 
     expect(decisions).toEqual([
@@ -95,6 +125,7 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
           diskError: null,
         },
       },
+      { kind: "push_to_ide", filename: "poses.yaml" },
     ]);
   });
 
@@ -125,6 +156,8 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
           content: ":::",
         },
       },
+      routes: [],
+      scenes: [],
     };
 
     const changes = diffIncomingDiskSnapshot(
@@ -250,6 +283,8 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
         },
       ],
       diskErrors: {},
+      routes: [],
+      scenes: [],
     };
 
     render(
@@ -290,5 +325,331 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
       expect(screen.getByText(/Saved pick_and_place\.py directly to uyas-app\//)).toBeInTheDocument();
     });
     expect(onWrite).toHaveBeenNthCalledWith(2, "pick_and_place.py", expect.any(String), true);
+  });
+});
+
+describe("ADR 0011 Phase B: poses.yaml, routes/*.yaml & Operate Project Scenes Runner", () => {
+  it("round-trips poses.yaml and emits MotionRouteSpec-compatible routes/*.yaml", () => {
+    const parsed = validateRobotConfigYaml(SAMPLE_ROBOT_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const chain = buildKinematicChainFromRobotConfig(parsed.config, null);
+    expect(chain).not.toBeNull();
+    if (!chain) return;
+    const archetype = resolveChainArchetype(chain);
+
+    const zero = createBuiltinZeroPose(chain, archetype);
+    const customJoints = Object.fromEntries(chain.joints.map((j, i) => [j.name, i === 0 ? 20 : -10]));
+    const yamlText = serializePosesYaml([
+      zero,
+      {
+        slot: 2,
+        name: "Pick Ready",
+        builtin: false,
+        jointsDeg: customJoints,
+        gripperApertureM: 0.055,
+        updatedBy: "studio",
+      },
+    ]);
+    expect(yamlText).toContain("hiyelx.saved_poses");
+    expect(yamlText).toContain("Pick Ready");
+
+    const reparsed = parsePosesYaml(yamlText, chain, archetype);
+    expect(reparsed.ok).toBe(true);
+    if (!reparsed.ok) return;
+    expect(reparsed.poses).toHaveLength(2);
+    expect(reparsed.poses[1]?.name).toBe("Pick Ready");
+    expect(reparsed.poses[1]?.jointsDeg[chain.joints[0]!.name]).toBeCloseTo(20, 2);
+
+    const bad = parsePosesYaml('schema_version: "9"\nposes: []\n', chain, archetype);
+    expect(bad.ok).toBe(false);
+
+    const step: MotionTaskStep = {
+      id: "s1",
+      name: "Approach",
+      joints: Object.fromEntries(chain.joints.map((j) => [j.name, 0.25])),
+      action: "move",
+      gripperApertureM: 0.05,
+      dwellS: 0.5,
+      blendRadiusM: 0,
+      speedScale: 0.7,
+      space: "joint",
+      targetObjectId: null,
+    };
+    const routeYaml = serializeSequenceToRouteYaml("Pick & Place", [step], {
+      profile: "s_curve",
+      maxSpeed: 0.68,
+      targetFrame: "tool0",
+    });
+    expect(routeYaml).toContain("action: move_joints");
+    expect(routeYaml).toContain("units: rad");
+    expect(routeYaml).toContain("values:");
+    expect(routeYaml).toContain("gripper_aperture_m: 0.0500");
+    expect(routeYaml).toContain("action: wait");
+    expect(routeYaml).toContain("duration_s: 0.50");
+  });
+
+  it("renders Project Scenes & Routes in Operate and triggers Run, Stop, Save to routes/, and + Scene", () => {
+    const parsed = validateRobotConfigYaml(SAMPLE_ROBOT_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const chain = buildKinematicChainFromRobotConfig(parsed.config, null);
+    expect(chain).not.toBeNull();
+    if (!chain) return;
+
+    const onRunScene = vi.fn();
+    const onRunRoute = vi.fn();
+    const onStopRun = vi.fn();
+    const onSaveToRoutes = vi.fn();
+    const onCreateStarter = vi.fn();
+
+    const syncState: ProjectFolderSyncState = {
+      enabled: true,
+      projectDirName: "uyas-app",
+      status: "synced",
+      lastDirection: "studio_to_ide",
+      lastSyncedFile: "poses.yaml",
+      lastSyncedAt: "2026-12-27T22:00:00Z",
+      conflicts: [],
+      diskErrors: {},
+      scenes: [
+        {
+          id: "scenes/demo_scene.py::home_and_wave",
+          file: "scenes/demo_scene.py",
+          symbol: "home_and_wave",
+          name: "Home & Wave",
+          description: "Waves gently and returns home.",
+          kind: "scene_fn",
+          line: 14,
+          is_async: true,
+          valid: true,
+          error: null,
+        },
+      ],
+      routes: [
+        {
+          path: "routes/pick-and-place.yaml",
+          route_id: "pick-and-place",
+          name: "Pick & Place",
+          step_count: 3,
+          profile: "s_curve",
+          valid: true,
+          error: null,
+          sha256: "abc",
+          mtime_ns: 100,
+        },
+      ],
+    };
+
+    const activeJoints = Object.fromEntries(chain.joints.map((j) => [j.name, 0]));
+    const step0: MotionTaskStep = {
+      id: "step-1",
+      name: "Home",
+      joints: activeJoints,
+      action: "move",
+      gripperApertureM: 0.06,
+      dwellS: 0,
+      blendRadiusM: 0,
+      speedScale: 0.85,
+      space: "joint",
+      targetObjectId: null,
+    };
+
+    const { rerender } = render(
+      <OperateRightDrawer
+        activeTab="control"
+        onChangeTab={vi.fn()}
+        machineName="Uyaş"
+        archetype="arm"
+        chain={chain}
+        isOnline
+        connectedOrigin="http://127.0.0.1:8765"
+        hostHealth={null}
+        workspacePhysicsEngine="kinematic"
+        liveExternalState={null}
+        liveEvents={[]}
+        liveWorldObjects={[]}
+        safeStopped={false}
+        activeJoints={activeJoints}
+        activeApertureM={0.06}
+        maxGripM={0.08}
+        activeBasePose2D={{ x: 0, y: 0, theta: 0 }}
+        activeTargetFrameId="tool0"
+        liveTcpPose={{ x: 0.2, y: 0, z: 0.3 }}
+        liveClearanceMm={45}
+        targetPos={{ x: 0.2, y: 0, z: 0.3 }}
+        orientationLocked={false}
+        lastIkMeta={{ reachable: true, selfCollision: false, solveTimeMs: 0.1 }}
+        steps={[step0]}
+        selectedStepId="step-1"
+        savedSequences={[]}
+        activeSequenceId={null}
+        sequenceName="Pick & Place"
+        runName="pick-01"
+        lastRecordedRun={null}
+        workspacePlanTier="local"
+        savedPoses={[createBuiltinZeroPose(chain, "arm")]}
+        activePoseSlot={1}
+        activeRoutineId={null}
+        scene={createDefaultSharedScene(0.7)}
+        praxisPrompt=""
+        praxisResult={null}
+        onChangeSequenceName={vi.fn()}
+        onSaveSequence={vi.fn()}
+        onLoadSequence={vi.fn()}
+        onNewSequence={vi.fn()}
+        onDeleteSequence={vi.fn()}
+        onExportSequenceYaml={vi.fn()}
+        projectSync={syncState}
+        projectRunStatus={null}
+        onSaveSequenceToProjectRoute={onSaveToRoutes}
+        onCreateStarterProjectScene={onCreateStarter}
+        onRunProjectRoute={onRunRoute}
+        onRunProjectScene={onRunScene}
+        onStopProjectRun={onStopRun}
+        onAddPoseToSequence={vi.fn()}
+        onToggleStepSpace={vi.fn()}
+        onChangeRunName={vi.fn()}
+        onChangePraxisPrompt={vi.fn()}
+        onCompilePraxis={vi.fn()}
+        onSendHome={vi.fn()}
+        onResetScene={vi.fn()}
+        onClearLiveEvents={vi.fn()}
+        onGoToSavedPose={vi.fn()}
+        onCreateSavedPose={() => ({ ok: true })}
+        onUpdateSavedPose={vi.fn()}
+        onDeleteSavedPose={vi.fn()}
+        onSafeStop={vi.fn()}
+        onJogJoint={vi.fn()}
+        onChangeGripperAperture={vi.fn()}
+        onSolveTargetPos={vi.fn()}
+        onNudgeTarget={vi.fn()}
+        onToggleOrientationLock={vi.fn()}
+        onPlanAmrGoal2D={vi.fn()}
+        onRunSmartRoutine={vi.fn()}
+        onSelectStep={vi.fn()}
+        onRecordStep={vi.fn()}
+        onDeleteStep={vi.fn()}
+        onResetProgram={vi.fn()}
+        onPreviewSequence={vi.fn()}
+        onRecordSequenceRun={vi.fn()}
+      />,
+    );
+
+    const projectSection = screen.getByLabelText("Project Scenes and Routes");
+    expect(projectSection).toHaveTextContent("Home & Wave");
+    expect(projectSection).toHaveTextContent("Pick & Place");
+
+    fireEvent.click(screen.getByRole("button", { name: "Save sequence to IDE routes folder" }));
+    expect(onSaveToRoutes).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(projectSection).getByRole("button", { name: "Create starter scene in IDE project" }));
+    expect(onCreateStarter).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(projectSection).getByRole("button", { name: "Run scene Home & Wave" }));
+    expect(onRunScene).toHaveBeenCalledWith("scenes/demo_scene.py", "home_and_wave");
+
+    fireEvent.click(within(projectSection).getByRole("button", { name: "Run route Pick & Place" }));
+    expect(onRunRoute).toHaveBeenCalledWith("routes/pick-and-place.yaml");
+
+    const runningStatus: ProjectRunStatus = {
+      schema_version: "1",
+      status: "running",
+      kind: "scene",
+      target_id: "scenes/demo_scene.py::home_and_wave",
+      label: "Home & Wave",
+      run_seq: 1,
+      started_at_utc: "2026-12-27T22:01:00Z",
+      ended_at_utc: null,
+      duration_ms: null,
+      error: null,
+      output_tail: "HIYELX Scene 'Home & Wave' started...",
+    };
+
+    rerender(
+      <OperateRightDrawer
+        activeTab="control"
+        onChangeTab={vi.fn()}
+        machineName="Uyaş"
+        archetype="arm"
+        chain={chain}
+        isOnline
+        connectedOrigin="http://127.0.0.1:8765"
+        hostHealth={null}
+        workspacePhysicsEngine="kinematic"
+        liveExternalState={null}
+        liveEvents={[]}
+        liveWorldObjects={[]}
+        safeStopped={false}
+        activeJoints={activeJoints}
+        activeApertureM={0.06}
+        maxGripM={0.08}
+        activeBasePose2D={{ x: 0, y: 0, theta: 0 }}
+        activeTargetFrameId="tool0"
+        liveTcpPose={{ x: 0.2, y: 0, z: 0.3 }}
+        liveClearanceMm={45}
+        targetPos={{ x: 0.2, y: 0, z: 0.3 }}
+        orientationLocked={false}
+        lastIkMeta={{ reachable: true, selfCollision: false, solveTimeMs: 0.1 }}
+        steps={[step0]}
+        selectedStepId="step-1"
+        savedSequences={[]}
+        activeSequenceId={null}
+        sequenceName="Pick & Place"
+        runName="pick-01"
+        lastRecordedRun={null}
+        workspacePlanTier="local"
+        savedPoses={[createBuiltinZeroPose(chain, "arm")]}
+        activePoseSlot={1}
+        activeRoutineId={null}
+        scene={createDefaultSharedScene(0.7)}
+        praxisPrompt=""
+        praxisResult={null}
+        onChangeSequenceName={vi.fn()}
+        onSaveSequence={vi.fn()}
+        onLoadSequence={vi.fn()}
+        onNewSequence={vi.fn()}
+        onDeleteSequence={vi.fn()}
+        onExportSequenceYaml={vi.fn()}
+        projectSync={syncState}
+        projectRunStatus={runningStatus}
+        onSaveSequenceToProjectRoute={onSaveToRoutes}
+        onCreateStarterProjectScene={onCreateStarter}
+        onRunProjectRoute={onRunRoute}
+        onRunProjectScene={onRunScene}
+        onStopProjectRun={onStopRun}
+        onAddPoseToSequence={vi.fn()}
+        onToggleStepSpace={vi.fn()}
+        onChangeRunName={vi.fn()}
+        onChangePraxisPrompt={vi.fn()}
+        onCompilePraxis={vi.fn()}
+        onSendHome={vi.fn()}
+        onResetScene={vi.fn()}
+        onClearLiveEvents={vi.fn()}
+        onGoToSavedPose={vi.fn()}
+        onCreateSavedPose={() => ({ ok: true })}
+        onUpdateSavedPose={vi.fn()}
+        onDeleteSavedPose={vi.fn()}
+        onSafeStop={vi.fn()}
+        onJogJoint={vi.fn()}
+        onChangeGripperAperture={vi.fn()}
+        onSolveTargetPos={vi.fn()}
+        onNudgeTarget={vi.fn()}
+        onToggleOrientationLock={vi.fn()}
+        onPlanAmrGoal2D={vi.fn()}
+        onRunSmartRoutine={vi.fn()}
+        onSelectStep={vi.fn()}
+        onRecordStep={vi.fn()}
+        onDeleteStep={vi.fn()}
+        onResetProgram={vi.fn()}
+        onPreviewSequence={vi.fn()}
+        onRecordSequenceRun={vi.fn()}
+      />,
+    );
+
+    const statusBanner = screen.getByLabelText("Active project run status");
+    expect(statusBanner).toHaveTextContent("HIYELX Scene 'Home & Wave' started...");
+    fireEvent.click(within(statusBanner).getByRole("button", { name: "Stop active project run" }));
+    expect(onStopRun).toHaveBeenCalledTimes(1);
   });
 });

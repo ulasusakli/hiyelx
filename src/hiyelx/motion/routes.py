@@ -58,6 +58,7 @@ class RouteStepSpec(BaseModel):
     distance_m: float | None = None
     angle_deg: float | None = None
     duration_s: float | None = None
+    gripper_aperture_m: float | None = Field(default=None, ge=0.0, le=1.0)
     stream: bool = True
     profile: ServiceProfile | None = None
     max_speed: float | None = None
@@ -81,6 +82,7 @@ class RouteStepSpec(BaseModel):
             "distance_m",
             "angle_deg",
             "duration_s",
+            "gripper_aperture_m",
             "max_speed",
             "z_offset_m",
         ):
@@ -239,11 +241,22 @@ async def execute_motion_route(
         streamed_frames = 0
         if step.action == "move_joints":
             assert step.values is not None
+            step_speed = step.max_speed if step.max_speed is not None else spec.max_speed
             latest_state = await machine.arm(step.component or "arm-1").move_joints(
                 step.values,
                 units=step.units,
                 label=step.label or step.name,
+                smooth=realtime,
+                duration_s=step.duration_s,
+                speed=step_speed,
+                realtime=realtime,
             )
+            if step.gripper_aperture_m is not None:
+                latest_state = await machine.gripper("gripper-1").set_aperture(
+                    step.gripper_aperture_m,
+                    smooth=realtime,
+                    realtime=realtime,
+                )
         elif step.action == "move_to":
             assert step.x is not None and step.y is not None and step.z is not None
             target_frame = step.frame or spec.target_frame
