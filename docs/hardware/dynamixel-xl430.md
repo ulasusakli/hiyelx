@@ -1,6 +1,6 @@
 # DYNAMIXEL XL430-W250-T Reference Driver
 
-HIYELX ships an optional reference physical smart-servo driver (`uv add "hiyelx[dynamixel]"` / `pip install "hiyelx[dynamixel]"`) for the **ROBOTIS DYNAMIXEL XL430-W250-T** over Protocol 2.0 half-duplex TTL serial (`57,600` baud default, expected firmware model number `1060`). Multi-drop shared-bus arbitration and additional actuator families (`Feetech STS3215`, `CAN/BLDC`) are scheduled for the `v1.5` hardware milestone.
+HIYELX ships an optional reference physical smart-servo driver (`uv add "hiyelx[dynamixel]"` / `pip install "hiyelx[dynamixel]"`) for the **ROBOTIS DYNAMIXEL XL430-W250-T** over Protocol 2.0 half-duplex TTL serial (`57,600` baud default, expected firmware model number `1060`). Multi-motor SyncRead/SyncWrite, position/torque modes, and additional actuator families (`Feetech STS3215`, USB Camera, Serial IMU) are scheduled in **`v2.0.0-beta.1` (Faz 2 · `HIYELX Bridge` HAL v2)**.
 
 ---
 

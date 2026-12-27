@@ -1,14 +1,14 @@
 ## Summary
 
 - **Capability / Fix:**
-- **Pre-Seed Module(s) Touched:** *(e.g. Core Runtime & HAL / Config & Frame System / Motion & Forge / `hiyelx.Machine` SDK / Studio)*
-- **Milestone / WBS Reference** (`docs/ROADMAP.md` · `docs/PROJECT_PLAN.md`):
+- **Product / Runtime Module(s) Touched:** *(e.g. Kernel / Bridge / Shield / Motion / Pulse & Forge / Cortex / Ledger / Studio / Hub / SDK)*
+- **Milestone / WBS Track** ([`docs/ROADMAP.md`](https://github.com/ulasusakli/hiyelx/blob/main/docs/ROADMAP.md)):
 
 ## Architectural & Safety Invariants
 
 - [ ] **Local-First:** Operates 100% offline with zero required cloud service or external control plane.
-- [ ] **HAL & Brand Isolation:** Vendor SDKs stay strictly behind HAL; Studio digital twins render under **HIYELX Robotics** (`HIYELX Pulse` / `HIYELX Forge`).
-- [ ] **Parity:** Preserves simulation-to-hardware and `hiyelx.Machine` loopback/in-process API parity.
+- [ ] **HAL & Brand Isolation:** Vendor SDKs stay strictly behind HAL (`HIYELX Bridge` / `HIYELX Forge` / optional extras).
+- [ ] **Parity:** Preserves simulation-to-hardware and `HiyelxProgram` / `hiyelx.Machine` loopback/in-process API parity.
 - [ ] **Honest Safety & Strictness:** Does not claim certified functional safety; does not weaken Ruff, Pyright, TypeScript, or tests.
 
 ## Quality Gate Verification

@@ -1,9 +1,9 @@
-# HIYELX Studio & Workspace Architecture (`v1.4.0`)
+# HIYELX Studio & Workspace Architecture (`v2.0.0` Track)
 
 HIYELX Studio runs from a **single TypeScript/React codebase** (`studio-app/`) in two deployment targets:
 
-- **Local-First Mode (`VITE_HIYELX_MODE=local`, default):** Served offline by `uv run hiyelx studio --web` on `http://127.0.0.1:<port>/app/` with zero login barrier.
-- **Cloud Console Mode (`VITE_HIYELX_MODE=cloud`):** Built via `pnpm --dir studio-app build:cloud` for `app.hiyelx.com` with 3-step workspace onboarding.
+- **Local-First Mode (`VITE_HIYELX_MODE=local`, default):** Served offline by `hiyelx studio --web` on `http://127.0.0.1:<port>/app/` with zero login barrier. `resolve_web_app_bundle()` automatically resolves release-wheel bundled assets (`hiyelx/studio/web_dist/`, staged via `scripts/bundle_studio_web.py`) before local `studio-app/apps/desktop/dist/` builds, failing closed on symlinks. Inspect bundle status anytime with `hiyelx probe`.
+- **Cloud Console Mode (`VITE_HIYELX_MODE=cloud`, `v3.0.0` Seed target):** Built via `pnpm --dir studio-app build:cloud` for `app.hiyelx.com` with 3-step workspace onboarding.
 
 > Note: `src/hiyelx/studio/assets/` houses only the minimal embedded `StudioHost` fallback diagnostic shell packaged inside the Python wheel; all full RDE development happens in `studio-app/`.
 

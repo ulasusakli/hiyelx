@@ -141,6 +141,10 @@ class VelocityWriteError(DynamixelCommunicationError):
     """Raised when Goal Velocity cannot be written."""
 
 
+class PositionWriteError(DynamixelCommunicationError):
+    """Raised when Goal Position or Profile Velocity cannot be written."""
+
+
 class StateReadError(DynamixelCommunicationError):
     """Raised when a measured motor-state register cannot be read."""
 
@@ -167,6 +171,14 @@ class VelocityLimitError(DynamixelDriverError):
 
 class VelocityRepresentationError(DynamixelDriverError):
     """Raised when a finite command cannot fit the XL430 velocity range."""
+
+
+class PositionRepresentationError(DynamixelDriverError):
+    """Raised when a finite command cannot fit the XL430 position range."""
+
+
+class UnsupportedControlModeError(DynamixelDriverError):
+    """Raised when a MotorCommand mode does not match the configured XL430 operating mode."""
 
 
 @dataclass(frozen=True, slots=True)

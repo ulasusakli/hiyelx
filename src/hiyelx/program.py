@@ -36,6 +36,7 @@ from hiyelx.client import (
     StreamedMotionReport,
     WorldClient,
 )
+from hiyelx.environment import WorkingEnvironmentSpec
 from hiyelx.motion.service import ServiceProfile
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -836,6 +837,21 @@ class RobotCell:
     async def clear_world(self) -> MachineLiveState:
         """Remove all dynamic world objects from the scene."""
         return await self.world.clear()
+
+    async def load_environment(
+        self,
+        source: str | Path | WorkingEnvironmentSpec = "environment.yaml",
+        *,
+        clear_existing: bool = True,
+    ) -> WorkingEnvironmentSpec:
+        """Load a HIYELX `environment.yaml` v2 workcell into the live 3D scene & planner."""
+        spec = await self.world.load_environment(source, clear_existing=clear_existing)
+        if self._verbose:
+            print(
+                f"  [env] loaded {len(spec.workpieces)} workpiece(s), "
+                f"{len(spec.obstacles)} obstacle(s), {len(spec.zones)} zone(s)"
+            )
+        return spec
 
     async def safe_stop(self, *, reason: str | None = None) -> MachineLiveState:
         """Engage immediate best-effort safe-stop on the connected machine."""

@@ -1,5 +1,45 @@
-"""Vendor-neutral component contracts and canonical mock fleet."""
+"""Vendor-neutral HAL v2 component contracts and canonical mock fleet."""
 
+from hiyelx.components.arm import (
+    Arm,
+    ArmError,
+    ArmJointCommand,
+    ArmState,
+    ArmUnavailableError,
+    InvalidArmCommandError,
+    InvalidArmStateError,
+)
+from hiyelx.components.bus import (
+    InMemorySyncBusTransport,
+    SyncBusError,
+    SyncBusTransport,
+)
+from hiyelx.components.camera import (
+    Camera,
+    CameraError,
+    CameraFrame,
+    CameraIntrinsics,
+    CameraUnavailableError,
+    DepthPixelFormat,
+    InvalidCameraFrameError,
+    PixelFormat,
+)
+from hiyelx.components.gripper import (
+    Gripper,
+    GripperCommand,
+    GripperError,
+    GripperState,
+    GripperUnavailableError,
+    InvalidGripperCommandError,
+    InvalidGripperStateError,
+)
+from hiyelx.components.imu import (
+    Imu,
+    ImuError,
+    ImuReading,
+    ImuUnavailableError,
+    InvalidImuReadingError,
+)
 from hiyelx.components.mock import (
     MockCamera,
     MockEncoder,
@@ -16,12 +56,40 @@ from hiyelx.components.motor import (
     InvalidMotorStateError,
     Motor,
     MotorCommand,
+    MotorControlMode,
     MotorError,
     MotorState,
     MotorUnavailableError,
 )
 
 __all__ = [
+    "Arm",
+    "ArmError",
+    "ArmJointCommand",
+    "ArmState",
+    "ArmUnavailableError",
+    "Camera",
+    "CameraError",
+    "CameraFrame",
+    "CameraIntrinsics",
+    "CameraUnavailableError",
+    "DepthPixelFormat",
+    "Gripper",
+    "GripperCommand",
+    "GripperError",
+    "GripperState",
+    "GripperUnavailableError",
+    "Imu",
+    "ImuError",
+    "ImuReading",
+    "ImuUnavailableError",
+    "InMemorySyncBusTransport",
+    "InvalidArmCommandError",
+    "InvalidArmStateError",
+    "InvalidCameraFrameError",
+    "InvalidGripperCommandError",
+    "InvalidGripperStateError",
+    "InvalidImuReadingError",
     "InvalidMotorCommandError",
     "InvalidMotorStateError",
     "MockCamera",
@@ -30,9 +98,13 @@ __all__ = [
     "MockMotor",
     "Motor",
     "MotorCommand",
+    "MotorControlMode",
     "MotorError",
     "MotorState",
     "MotorUnavailableError",
+    "PixelFormat",
+    "SyncBusError",
+    "SyncBusTransport",
     "create_mock_camera",
     "create_mock_encoder",
     "create_mock_imu",

@@ -26,6 +26,11 @@ from urllib.parse import urlsplit
 from hiyelx.components.mock import MockCamera, MockIMU, register_mock_components
 from hiyelx.config.v2 import RobotConfig, load_robot_config
 from hiyelx.core import ComponentRegistry
+from hiyelx.environment import (
+    WorkingEnvironmentSpec,
+    load_working_environment,
+    parse_working_environment_yaml,
+)
 from hiyelx.kinematics.solver import HIYELXSolver
 from hiyelx.kinematics.types import JointTarget, Pose
 from hiyelx.motion.collision import CollisionChecker
@@ -2012,6 +2017,51 @@ class WorldClient:
     async def clear(self) -> MachineLiveState:
         """Remove all dynamic 3D world objects from the live scene."""
         return await self._machine.send_raw_command({"action": "clear_world_objects"})
+
+    async def load_environment(
+        self,
+        source: str | Path | WorkingEnvironmentSpec = "environment.yaml",
+        *,
+        clear_existing: bool = True,
+    ) -> WorkingEnvironmentSpec:
+        """Load an `environment.yaml` v2 workcell into the live 3D world & collision scene.
+
+        Accepts a file path (`str | Path`), raw YAML string, or pre-parsed
+        `WorkingEnvironmentSpec`. Spawns every declared workpiece via `set_box(...)` and
+        syncs all obstacles + `keep_out` zones via `sync_environment`.
+        """
+        if isinstance(source, WorkingEnvironmentSpec):
+            spec = source
+        elif isinstance(source, Path):
+            spec = load_working_environment(source)
+        elif "\n" in source:
+            spec = parse_working_environment_yaml(source)
+        else:
+            spec = load_working_environment(source)
+
+        if clear_existing:
+            await self.clear()
+
+        for wp in spec.workpieces:
+            await self.set_box(
+                wp.id,
+                wp.position_m[0],
+                wp.position_m[1],
+                wp.position_m[2],
+                size_m=wp.resolved_size_m,
+                parent="world",
+                shape=wp.world_shape,
+                color=wp.color,
+                label=wp.name,
+            )
+
+        await self._machine.send_raw_command(
+            {
+                "action": "sync_environment",
+                "obstacles": spec.to_sync_obstacles(),
+            }
+        )
+        return spec
 
 
 class PosesClient:

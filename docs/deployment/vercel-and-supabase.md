@@ -1,0 +1,58 @@
+# Deploying HIYELX Studio (`auth.hiyelx.com` & `app.hiyelx.com`) on Vercel + Supabase
+
+HIYELX Runtime (`uv run hiyelx ...`) always remains **100% local-first** and never requires cloud auth or a network connection to run robots. This guide covers deploying the optional hosted Studio Control Plane & Community Hub on **Vercel** and **Supabase** ([ADR 0010](../decisions/0010-cloud-auth-rbac-and-community-hub.md)).
+
+---
+
+## 1. Deploy `studio-app` to Vercel
+
+1. In Vercel, create a new project pointing to this Git repository and set **Root Directory** to `studio-app`.
+2. Vercel automatically reads [`studio-app/vercel.json`](../../studio-app/vercel.json):
+   - **Install Command:** `pnpm install --frozen-lockfile`
+   - **Build Command:** `pnpm build:cloud`
+   - **Output Directory:** `apps/desktop/dist-cloud`
+   - **SPA Rewrites:** `/signin`, `/register`, `/legal/*`, `/w/*`, `/community`, `/@*` all serve `index.html`.
+3. Configure Environment Variables in Vercel:
+   - `VITE_HIYELX_MODE=cloud`
+   - `VITE_AUTH_ORIGIN=https://auth.hiyelx.com` (or your temporary `https://<project>.vercel.app`)
+   - `VITE_APP_ORIGIN=https://app.hiyelx.com` (or your temporary `https://<project>.vercel.app`)
+   - `VITE_SUPABASE_URL` *(optional — leave blank for zero-DB preview mode)*
+   - `VITE_SUPABASE_ANON_KEY` *(optional)*
+
+Once deployed, the single Vercel project immediately serves:
+- `/signin` — Sign In (Google OAuth + Email/Password)
+- `/register` — Register (Google + Email/Password + unique `@username` + HIYELX Legal consent)
+- `/legal/terms`, `/legal/privacy`, `/legal/agreement` — HIYELX Legal documents
+- `/w/<workspace-slug>` — Workspace Fleet Console (Teams & RBAC-scoped Machines)
+- `/community` — Open Robotics Community Hub
+- `/@<username>` and `/@<username>/<machine-slug>` — Developer Profiles & Machine Packages
+
+When DNS is ready, add **both** `app.hiyelx.com` and `auth.hiyelx.com` as custom domains on the same Vercel project; the router automatically opens `/signin` on `auth.hiyelx.com` and the Workspace console on `app.hiyelx.com`.
+
+---
+
+## 2. Enable Persistent Auth, Workspace RBAC & Community DB on Supabase
+
+1. Create a Supabase project and run [`supabase/migrations/0001_hiyelx_control_plane.sql`](../../supabase/migrations/0001_hiyelx_control_plane.sql) in the SQL Editor (or via `supabase db push`).
+2. In **Authentication → Providers**:
+   - Enable **Email** (password auth).
+   - Enable **Google** OAuth and paste your Google Cloud OAuth Client ID & Secret.
+3. In **Authentication → URL Configuration**:
+   - Set Site URL to `https://app.hiyelx.com` (or your Vercel URL).
+   - Add Redirect URLs: `https://app.hiyelx.com/**`, `https://auth.hiyelx.com/**`, and your `https://*.vercel.app/**` preview pattern.
+4. Paste `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` into Vercel Environment Variables and redeploy.
+
+---
+
+## 3. Connect Your Local Workstation / IDE Live to `app.hiyelx.com`
+
+Start the local HIYELX StudioHost on a fixed port and explicitly allowlist your hosted Studio origin:
+
+```bash
+uv run hiyelx studio --web --port 8765 \
+  --allow-origin https://app.hiyelx.com \
+  --write-credentials api-key.json
+```
+
+- `StudioHost` stays bound strictly to `127.0.0.1:8765`, requires the 256-bit `X-HIYELX-Studio-Capability` token, and emits exact-origin CORS + `Access-Control-Allow-Private-Network: true` **only** for origins passed via `--allow-origin` (never `*`).
+- Paste the printed Launch URL into **Connect → Step 01** inside `app.hiyelx.com`, and run your Python scripts in VS Code / Cursor / PyCharm with `api-key.json` to see live `ONLINE` status and 3D Operate motion in real time.

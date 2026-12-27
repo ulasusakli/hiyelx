@@ -19,6 +19,11 @@ from hiyelx.config.v2.models import (
 )
 from hiyelx.core.types import ComponentCategory
 from hiyelx.design.models import RobotDesignManifest
+from hiyelx.design.physics_profile import (
+    PhysicsProfile,
+    PhysicsProfileError,
+    load_physics_profile,
+)
 from hiyelx.design.urdf_tree import UrdfTree
 from hiyelx.kinematics.types import URDFParseError
 from hiyelx.kinematics.urdf import KinematicChain
@@ -41,6 +46,7 @@ class LoadedRobotDesign:
     tree: UrdfTree
     sha256_digest: str
     visual_mesh_files: tuple[str, ...]
+    physics_profile: PhysicsProfile | None = None
 
     def extract_group_chain(self, group_name: str | None = None) -> KinematicChain:
         """Extract one ``KinematicChain`` for ``HIYELXSolver`` / ``HIYELXForgeBackend``."""
@@ -101,6 +107,7 @@ class LoadedRobotDesign:
             "mounts": [m.name for m in self.manifest.mounts],
             "visual_mesh_count": len(self.visual_mesh_files),
             "collision_override_count": len(self.manifest.collision_overrides),
+            "has_physics_profile": self.physics_profile is not None,
         }
 
 
@@ -235,6 +242,27 @@ def load_robot_design(design_dir: str | Path) -> LoadedRobotDesign:
             f"cap of {MAX_TOTAL_MESH_BYTES} bytes"
         )
 
+    loaded_profile: PhysicsProfile | None = None
+    if manifest.physics_profile is not None:
+        profile_path = _safe_resolve_under(
+            root, manifest.physics_profile, "design.physics_profile"
+        )
+        if not profile_path.is_file():
+            raise DesignPackageError(
+                f"physics_profile file {manifest.physics_profile!r} not found in {root}"
+            )
+        try:
+            loaded_profile = load_physics_profile(profile_path)
+        except PhysicsProfileError as err:
+            raise DesignPackageError(
+                f"invalid physics_profile {manifest.physics_profile!r}: {err}"
+            ) from err
+        for p_joint in loaded_profile.joints:
+            if p_joint not in joint_set:
+                raise DesignPackageError(
+                    f"physics_profile references unknown URDF joint {p_joint!r}"
+                )
+
     digest = compute_directory_sha256(root)
     return LoadedRobotDesign(
         root_dir=root,
@@ -242,6 +270,7 @@ def load_robot_design(design_dir: str | Path) -> LoadedRobotDesign:
         tree=tree,
         sha256_digest=digest,
         visual_mesh_files=tuple(sorted(mesh_files)),
+        physics_profile=loaded_profile,
     )
 
 

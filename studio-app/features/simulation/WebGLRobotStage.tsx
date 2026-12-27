@@ -80,6 +80,7 @@ export interface WebGLRobotStageProps {
   readonly conveyors?: readonly EvaluatedConveyorState[];
   readonly workpieces?: readonly EvaluatedWorkpieceState[];
   readonly obstacles?: readonly SimObstacleSpec[];
+  readonly safetyMarginMm?: number;
   readonly zones?: readonly SimZoneSpec[];
   readonly dropZone?: readonly [number, number, number];
   readonly planned?: PlannedTrajectory | null;
@@ -3000,6 +3001,17 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
 
       // Multi-Shape Translucent Industrial Safety Obstacles (Sphere / Cube / Box Prism / Cylinder)
       if (p.showObstacles !== false) {
+        const marginM =
+          p.safetyMarginMm && p.safetyMarginMm > 0 ? Math.min(0.12, p.safetyMarginMm / 1000) : 0;
+        const marginMat =
+          marginM > 0
+            ? new THREE.MeshBasicMaterial({
+                color: "#f59e0b",
+                wireframe: true,
+                transparent: true,
+                opacity: 0.24,
+              })
+            : null;
         for (const obs of p.obstacles ?? []) {
           const shape = obs.shape ?? "sphere";
           const pos = toThree(obs.x, obs.y, obs.z);
@@ -3038,6 +3050,16 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
             wire.position.copy(pos);
             wire.rotation.y = yawRad;
             dynamicGroup.add(wire);
+
+            if (marginMat && marginM > 0) {
+              const halo = new THREE.Mesh(
+                new THREE.BoxGeometry(wx + marginM * 2, hz + marginM * 2, dy + marginM * 2),
+                marginMat,
+              );
+              halo.position.copy(pos);
+              halo.rotation.y = yawRad;
+              dynamicGroup.add(halo);
+            }
           } else if (shape === "cylinder") {
             const radius = (obs.sizeXyz?.[0] ?? obs.sizeM) * 0.5;
             const height = obs.sizeXyz?.[2] ?? obs.sizeM;
@@ -3052,6 +3074,15 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
             );
             wire.position.copy(pos);
             dynamicGroup.add(wire);
+
+            if (marginMat && marginM > 0) {
+              const halo = new THREE.Mesh(
+                new THREE.CylinderGeometry(radius + marginM, radius + marginM, height + marginM * 2, 16),
+                marginMat,
+              );
+              halo.position.copy(pos);
+              dynamicGroup.add(halo);
+            }
           } else {
             const r = obs.sizeM * 0.55;
             const sphere = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), fillMat);
@@ -3070,6 +3101,12 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
             equator.rotation.x = Math.PI / 2;
             equator.position.copy(pos);
             dynamicGroup.add(equator);
+
+            if (marginMat && marginM > 0) {
+              const halo = new THREE.Mesh(new THREE.SphereGeometry(r + marginM, 14, 10), marginMat);
+              halo.position.copy(pos);
+              dynamicGroup.add(halo);
+            }
           }
         }
       }
@@ -3370,6 +3407,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     props.conveyors,
     props.workpieces,
     props.obstacles,
+    props.safetyMarginMm,
     props.zones,
     props.dropZone,
     props.planned,

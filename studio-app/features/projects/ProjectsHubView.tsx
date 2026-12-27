@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
   ArrowUpRight,
+  AtSign,
   Building2,
   Check,
+  Compass,
   Copy,
   Cpu,
   Download,
+  GitFork,
+  Globe,
   History,
   Layers,
   MoreHorizontal,
@@ -18,12 +22,13 @@ import {
   Settings,
   Terminal,
   Trash2,
-  Upload,
   Users,
   X,
 } from "lucide-react";
 import type { StarterTemplate } from "@hiyelx/project-engine";
 import {
+  getVisibleMachinesForUser,
+  getVisibleTeamsForUser,
   normalizeComputeTarget,
   type LocationNode,
   type MachineComputeTarget,
@@ -90,6 +95,8 @@ export function ProjectsHubView({
   projects,
   activeProjectId,
   activeMachineId = null,
+  currentUserId = null,
+  currentUsername = null,
   deployMode,
   connectedOrigin = null,
   hostHealth = null,
@@ -103,6 +110,9 @@ export function ProjectsHubView({
   machines,
   onSelectWorkspace,
   onOpenWorkspaceSettings,
+  onOpenCommunity,
+  onOpenDeveloperProfile,
+  onPublishMachine,
   onOpenNewMachineModal,
   onMoveMachineLocation,
   onRenameMachine,
@@ -118,6 +128,8 @@ export function ProjectsHubView({
   readonly projects: readonly StoredStudioProject[];
   readonly activeProjectId: string;
   readonly activeMachineId?: string | null;
+  readonly currentUserId?: string | null;
+  readonly currentUsername?: string | null;
   readonly deployMode: StudioDeployMode;
   readonly connectedOrigin?: string | null;
   readonly hostHealth?: HostConnectionHealth | null;
@@ -130,7 +142,10 @@ export function ProjectsHubView({
   readonly locations: readonly LocationNode[];
   readonly machines: Readonly<Record<string, MachineFleetRecord>>;
   readonly onSelectWorkspace: (workspaceId: string) => void;
-  readonly onOpenWorkspaceSettings: (tab?: "general" | "locations" | "workspaces") => void;
+  readonly onOpenWorkspaceSettings: (tab?: "general" | "locations" | "members" | "workspaces") => void;
+  readonly onOpenCommunity?: () => void;
+  readonly onOpenDeveloperProfile?: (username: string) => void;
+  readonly onPublishMachine?: (machineId: string) => void;
   readonly onOpenNewMachineModal: (defaultLocationId?: string) => void;
   readonly onMoveMachineLocation: (machineId: string, nextLocationId: string) => void;
   readonly onRenameMachine: (machineId: string, nextName: string) => void;
@@ -147,6 +162,7 @@ export function ProjectsHubView({
   readonly onOpenDeployments: () => void;
 }) {
   void onCreateFromStarter;
+  void onImportYaml;
   void onOpenReplay;
   void onOpenDeployments;
 
@@ -157,7 +173,6 @@ export function ProjectsHubView({
   const [editingMachineId, setEditingMachineId] = useState<string | null>(null);
   const [editMachineName, setEditMachineName] = useState("");
   const [openMenuMachineId, setOpenMenuMachineId] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!openMenuMachineId) return;
@@ -170,42 +185,46 @@ export function ProjectsHubView({
 
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
-  const wsLocations = useMemo(
-    () => locations.filter((loc) => loc.workspaceId === activeWorkspace.id && loc.parentId === null),
-    [activeWorkspace.id, locations],
-  );
+  const wsLocations = useMemo(() => {
+    if (currentUserId && activeWorkspace.members.some((m) => m.userId === currentUserId)) {
+      return getVisibleTeamsForUser(currentUserId, activeWorkspace, locations);
+    }
+    return locations.filter((loc) => loc.workspaceId === activeWorkspace.id && loc.parentId === null);
+  }, [activeWorkspace, currentUserId, locations]);
 
   const workspaceEngineLabel = resolveHiyelxSimEngine(
     activeWorkspace.defaultPhysicsEngine,
   ).brandName;
 
-  const workspaceMachines = useMemo(
-    () =>
-      Object.values(machines)
-        .filter((m) => m.workspaceId === activeWorkspace.id)
-        .map((machine) => ({
-          machine,
-          configDoc: projectById.get(machine.projectId) ?? null,
-          runtimeStatus: getMachineRuntimeStatus(
-            machine,
-            activeProjectId,
-            activeMachineId,
-            liveSessions,
-            connectedOrigin,
-            hostHealth,
-          ),
-        })),
-    [
-      activeMachineId,
-      activeProjectId,
-      activeWorkspace.id,
-      connectedOrigin,
-      hostHealth,
-      liveSessions,
-      machines,
-      projectById,
-    ],
-  );
+  const workspaceMachines = useMemo(() => {
+    const allowedList =
+      currentUserId && activeWorkspace.members.some((m) => m.userId === currentUserId)
+        ? getVisibleMachinesForUser(currentUserId, machines, activeWorkspace, locations)
+        : Object.values(machines).filter((m) => m.workspaceId === activeWorkspace.id);
+    return allowedList.map((machine) => ({
+      machine,
+      configDoc: projectById.get(machine.projectId) ?? null,
+      runtimeStatus: getMachineRuntimeStatus(
+        machine,
+        activeProjectId,
+        activeMachineId,
+        liveSessions,
+        connectedOrigin,
+        hostHealth,
+      ),
+    }));
+  }, [
+    activeMachineId,
+    activeProjectId,
+    activeWorkspace,
+    connectedOrigin,
+    currentUserId,
+    hostHealth,
+    liveSessions,
+    locations,
+    machines,
+    projectById,
+  ]);
 
   const activeLocation = wsLocations.find((l) => l.id === selectedLocationId) ?? null;
 
@@ -266,15 +285,6 @@ export function ProjectsHubView({
       }
     }
     return { total, active };
-  }
-
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    const text = await file.text();
-    const baseName = file.name.replace(/\.ya?ml$/i, "") || "Imported Machine";
-    onImportYaml(baseName, text);
   }
 
   function handleSaveMachineRename(event: React.FormEvent, machineId: string) {
@@ -430,8 +440,28 @@ export function ProjectsHubView({
           </div>
         </div>
 
-        {/* Bottom Workspace Settings & Engine Spec Plate */}
-        <div className="mt-auto border-t border-[#eceef1] p-3">
+        {/* Bottom Community, Profile & Workspace Settings */}
+        <div className="mt-auto space-y-1 border-t border-[#eceef1] p-3">
+          {onOpenCommunity && (
+            <button
+              type="button"
+              onClick={onOpenCommunity}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
+            >
+              <Compass className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+              Community Hub
+            </button>
+          )}
+          {onOpenDeveloperProfile && currentUsername && (
+            <button
+              type="button"
+              onClick={() => onOpenDeveloperProfile(currentUsername)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
+            >
+              <AtSign className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+              <span className="truncate font-mono text-[11px]">@{currentUsername}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenWorkspaceSettings("general")}
@@ -471,24 +501,16 @@ export function ProjectsHubView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".yaml,.yml"
-                aria-label="Import hiyelx.yaml file"
-                className="hidden"
-                onChange={(event) => {
-                  void handleFileChange(event);
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:border-slate-400 hover:text-[#111317]"
-              >
-                <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                Import YAML
-              </button>
+              {onOpenCommunity && (
+                <button
+                  type="button"
+                  onClick={onOpenCommunity}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:border-[#111317] hover:text-[#111317]"
+                >
+                  <Compass className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                  Explore Community
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onOpenNewMachineModal(selectedLocationId ?? undefined)}
@@ -500,7 +522,7 @@ export function ProjectsHubView({
             </div>
           </div>
 
-          {/* ZERO-MACHINE COMMISSIONING WORKBENCH (Fresh Workspace) */}
+          {/* ZERO-MACHINE COMMISSIONING WORKBENCH (Fresh Workspace — single clear New Machine flow) */}
           {workspaceMachines.length === 0 ? (
             <div
               aria-label="Empty workspace machine commissioning"
@@ -518,18 +540,22 @@ export function ProjectsHubView({
                     <p className="text-xs text-slate-500">
                       No machines are registered in{" "}
                       <span className="font-medium text-[#111317]">{activeWorkspace.name}</span>{" "}
-                      yet. Provision a compute host, then bind a HIYELX robot platform.
+                      yet. Click <strong className="text-[#111317]">New Machine</strong> above to
+                      pick an official platform, import a Community robot, or upload{" "}
+                      <span className="font-mono text-[#111317]">robot.yaml</span>.
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenNewMachineModal(selectedLocationId ?? undefined)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Provision Machine
-                </button>
+                {onOpenCommunity && (
+                  <button
+                    type="button"
+                    onClick={onOpenCommunity}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#d6dae0] bg-white px-3.5 py-2 text-xs font-semibold text-[#111317] transition hover:border-[#111317]"
+                  >
+                    <Compass className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                    Browse Community Hub
+                  </button>
+                )}
               </div>
 
               {/* 3-Stage Physical Commissioning Pipeline */}
@@ -815,6 +841,22 @@ export function ProjectsHubView({
                                       }`
                                     : "No robot bound · Open Configure to import platform"}
                                 </p>
+                                {(machine.forkedFromRef || machine.publishedCommunityRef) && (
+                                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[9.5px]">
+                                    {machine.publishedCommunityRef && (
+                                      <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                                        <Globe className="h-2.5 w-2.5" aria-hidden="true" />
+                                        Public · {machine.publishedCommunityRef}
+                                      </span>
+                                    )}
+                                    {machine.forkedFromRef && (
+                                      <span className="inline-flex items-center gap-1 rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-blue-700">
+                                        <GitFork className="h-2.5 w-2.5" aria-hidden="true" />
+                                        Forked · {machine.forkedFromRef}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                               <ArrowUpRight
                                 className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#111317]"
@@ -953,6 +995,22 @@ export function ProjectsHubView({
                                   <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                                   Duplicate
                                 </button>
+                                {onPublishMachine && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenMenuMachineId(null);
+                                      onPublishMachine(machine.id);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-[#2563eb] transition hover:bg-blue-50"
+                                  >
+                                    <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                                    {machine.publishedCommunityRef
+                                      ? "Update Community Release"
+                                      : "Publish to Community"}
+                                  </button>
+                                )}
                                 {configDoc && (
                                   <button
                                     type="button"

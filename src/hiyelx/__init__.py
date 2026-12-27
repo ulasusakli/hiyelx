@@ -1,6 +1,6 @@
 """HIYELX local-first robotics runtime package."""
 
-__version__ = "1.4.0"
+__version__ = "2.0.0"
 
 from hiyelx.client import (  # noqa: E402
     ArmClient,
@@ -24,6 +24,17 @@ from hiyelx.client import (  # noqa: E402
     WorldClient,
     WorldObjectState,
 )
+from hiyelx.environment import (  # noqa: E402
+    EnvironmentConfigError,
+    EnvironmentConveyor,
+    EnvironmentObstacle,
+    EnvironmentWorkpiece,
+    EnvironmentZone,
+    WorkingEnvironmentSpec,
+    dump_working_environment_yaml,
+    load_working_environment,
+    parse_working_environment_yaml,
+)
 from hiyelx.program import (  # noqa: E402
     HiyelxProgram,
     JointPose,
@@ -42,6 +53,11 @@ __all__ = [
     "BasePose2D",
     "CameraClient",
     "CameraFrame",
+    "EnvironmentConfigError",
+    "EnvironmentConveyor",
+    "EnvironmentObstacle",
+    "EnvironmentWorkpiece",
+    "EnvironmentZone",
     "GripperClient",
     "HiyelxProgram",
     "ImuClient",
@@ -63,8 +79,12 @@ __all__ = [
     "SavedPoseSlot",
     "StepRecord",
     "StreamedMotionReport",
+    "WorkingEnvironmentSpec",
     "Workpiece",
     "WorldClient",
     "WorldObjectState",
     "__version__",
+    "dump_working_environment_yaml",
+    "load_working_environment",
+    "parse_working_environment_yaml",
 ]

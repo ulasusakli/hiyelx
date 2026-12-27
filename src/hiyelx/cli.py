@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import sys
+import tempfile
 from collections.abc import Sequence
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -34,17 +35,30 @@ from hiyelx.connect_kit import (
     scaffold_connect_workspace,
 )
 from hiyelx.core import ComponentRegistry
+from hiyelx.deploy import (
+    DeployError,
+    LinuxSystemdDeployer,
+    SystemdDeployConfig,
+)
 from hiyelx.design import (
     AssetVisibility,
     DesignArchetype,
     DesignPackageError,
+    LoadedRobotDesign,
+    PhysicsProfile,
+    PhysicsProfileError,
+    dump_physics_profile_yaml,
     dump_robot_config_v2_yaml,
     generate_bound_robot_config,
+    generate_so101_feetech_config,
     import_urdf_design,
+    load_physics_profile,
     load_robot_design,
     validate_robot_design,
     verify_robot_design_binding,
+    write_lerobot_so101_twin,
     write_so101_reference_design,
+    write_ur5e_twin,
 )
 from hiyelx.drivers.dynamixel import register_dynamixel_xl430_motor
 from hiyelx.kinematics import HIYELXSolver, JointTarget
@@ -52,7 +66,10 @@ from hiyelx.library import (
     LibraryAccessContext,
     LibraryError,
     LocalFsLibraryProvider,
+    RegistryPullError,
+    pull_hub_design,
 )
+from hiyelx.mcp import HiyelxMcpServer, McpCapabilityPolicy
 from hiyelx.models import ModelRegistry
 from hiyelx.motion import (
     HiyelxMotionService,
@@ -77,6 +94,7 @@ from hiyelx.policy import (
     validate_lerobot_dataset,
 )
 from hiyelx.presets.sim import register_sim_presets
+from hiyelx.probe import probe_system, render_probe_text
 from hiyelx.project import (
     SUPPORTED_PHYSICS_ENGINES,
     V1_INIT_TEMPLATES,
@@ -86,6 +104,12 @@ from hiyelx.project import (
 from hiyelx.resources import ResourceIdentity
 from hiyelx.rpc import MotorGrpcServer, RpcTransportState
 from hiyelx.rpc.generated import motor_pb2, motor_pb2_grpc
+from hiyelx.runner import (
+    RunPhysicsOption,
+    RunTargetError,
+    execute_run_target,
+    resolve_run_target,
+)
 from hiyelx.runtime import RuntimeManager, RuntimeManagerState
 from hiyelx.runtime.control import (
     ControlProtocolError,
@@ -130,14 +154,23 @@ from hiyelx.runtime.history import (
     validate_limit,
     validate_retention_keep,
 )
-from hiyelx.sdk import MotorDriverScaffoldError, create_motor_driver_scaffold
+from hiyelx.sdk import (
+    MotorDriverScaffoldError,
+    create_camera_driver_scaffold,
+    create_imu_driver_scaffold,
+    create_motor_driver_scaffold,
+)
 from hiyelx.simulation import (
     ControllerConfig,
     DomainRandomizationSpec,
     ForgeControllerKind,
+    HilCalibrationError,
     SimulatedMotor,
+    calibrate_physics_profile_sysid,
+    compare_trace_in_forge,
     generate_synthetic_episodes,
     is_mujoco_available,
+    load_hil_trace,
     register_simulated_motor,
     render_simulation_preview_json,
     run_domain_randomization_suite,
@@ -168,7 +201,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.command == "validate-config":
         return _validate_config(arguments.path)
     if arguments.command == "run":
-        return _run_robot(arguments.path, duration=arguments.duration)
+        return _run_robot(
+            arguments.target,
+            duration=arguments.duration,
+            physics=arguments.physics,
+            library_root=arguments.library_root,
+            workspace_id=arguments.workspace,
+            dry_run=bool(arguments.dry_run),
+            as_json=bool(arguments.json),
+        )
+    if arguments.command == "pull":
+        return _pull_hub_design(
+            arguments.ref,
+            registry=arguments.registry,
+            library_root=arguments.library_root,
+            workspace_id=arguments.workspace,
+            force=bool(arguments.force),
+            offline=bool(arguments.offline),
+            signing_key=arguments.signing_key,
+            as_json=bool(arguments.json),
+        )
     if arguments.command == "demo" and arguments.demo == "sim-motor":
         try:
             transcript = asyncio.run(run_sim_motor_demo())
@@ -184,17 +236,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             package_name=arguments.package_name,
             model_name=arguments.model_name,
         )
+    if arguments.command == "scaffold" and arguments.scaffold in {"camera-driver", "imu-driver"}:
+        return _scaffold_hal_driver(
+            arguments.scaffold,
+            arguments.output,
+            package_name=arguments.package_name,
+            model_name=arguments.model_name,
+        )
     if arguments.command == "hardware" and arguments.hardware == "preflight":
         return _hardware_preflight(
             arguments.path,
             physical_operation_consent=arguments.physical_consent,
         )
+    if arguments.command == "probe":
+        return _probe_environment(as_json=bool(arguments.json))
     if arguments.command == "studio":
         return _studio(
             web=bool(arguments.web),
             app_dir=arguments.app_dir,
             port=int(arguments.port),
             write_credentials=arguments.write_credentials,
+            allow_origins=tuple(arguments.allow_origin or ()),
         )
     if arguments.command == "connect":
         if arguments.connect == "init":
@@ -205,6 +267,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 key_file=arguments.key_file,
                 arm_id=arguments.arm,
                 gripper_id=arguments.gripper,
+                install_source=arguments.install_source,
+                local_hiyelx_path=arguments.local_path,
+                environment_file=arguments.env_file,
+                robot_config_file=arguments.robot_config,
                 overwrite=bool(arguments.overwrite),
                 as_json=bool(arguments.json),
             )
@@ -342,6 +408,60 @@ def main(argv: Sequence[str] | None = None) -> int:
                 default_fragment_ref=arguments.fragment,
                 out_path=arguments.out,
             )
+        if arguments.deploy == "systemd":
+            return _deploy_systemd(
+                config_path=arguments.path,
+                host=arguments.host,
+                user=arguments.user,
+                port=arguments.port,
+                service_name=arguments.service_name,
+                remote_dir=arguments.remote_dir,
+                identity_file=arguments.identity_file,
+                hiyelx_bin=arguments.hiyelx_bin,
+                auto_rollback=not arguments.no_auto_rollback,
+                dry_run=arguments.dry_run,
+                use_sudo=not arguments.no_sudo,
+                as_json=arguments.json,
+            )
+        if arguments.deploy == "rollback":
+            return _deploy_rollback(
+                host=arguments.host,
+                user=arguments.user,
+                port=arguments.port,
+                service_name=arguments.service_name,
+                remote_dir=arguments.remote_dir,
+                identity_file=arguments.identity_file,
+                use_sudo=not arguments.no_sudo,
+                as_json=arguments.json,
+            )
+    if arguments.command == "mcp":
+        return _mcp_serve(
+            allow_mutations=arguments.allow_mutations,
+            capability_token=arguments.capability_token,
+            print_tools=arguments.print_tools,
+            as_json=arguments.json,
+        )
+    if arguments.command == "hil-compare":
+        return _hil_compare(
+            arguments.trace,
+            design_spec=arguments.design,
+            profile_path=arguments.profile,
+            max_rmse_deg=arguments.max_rmse_deg,
+            out_path=arguments.out,
+            as_markdown=bool(arguments.markdown),
+            as_json=bool(arguments.json),
+        )
+    if arguments.command == "sysid":
+        return _sysid_calibrate(
+            arguments.trace,
+            design_spec=arguments.design,
+            profile_path=arguments.profile,
+            iterations=arguments.iterations,
+            max_rmse_deg=arguments.max_rmse_deg,
+            out_profile=arguments.out_profile,
+            out_report=arguments.out_report,
+            as_json=bool(arguments.json),
+        )
     if arguments.command == "runtime":
         if arguments.runtime == "start":
             return _runtime_start(arguments.path, session=arguments.session)
@@ -408,14 +528,95 @@ def _parser() -> argparse.ArgumentParser:
 
     run_cmd = commands.add_parser(
         "run",
-        help="run a robot configuration in the local runtime",
+        help="run a local config, design directory, or HIYELX Hub robot ref",
     )
-    run_cmd.add_argument("path", type=Path)
+    run_cmd.add_argument(
+        "target",
+        help=(
+            "config path (robot.yaml / hiyelx.yaml), design directory, curated alias "
+            "(e.g. so-101, ur5e, discobolus-a6), or Hub ref (community/lerobot/so-101@2.0.0)"
+        ),
+    )
     run_cmd.add_argument(
         "--duration",
         type=float,
         default=0.0,
         help="duration in seconds to run before shutting down (default: 0.0)",
+    )
+    run_cmd.add_argument(
+        "--physics",
+        choices=("auto", "kinematic", "mujoco"),
+        default="auto",
+        help="simulation engine override (default: auto selects Forge if installed else Pulse)",
+    )
+    run_cmd.add_argument(
+        "--library-root",
+        type=Path,
+        default=None,
+        help="optional local HIYELX Hub library root (default: ~/.hiyelx/library)",
+    )
+    run_cmd.add_argument(
+        "--workspace",
+        default=None,
+        help="optional workspace ID scope for workspace-private Hub refs",
+    )
+    run_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="resolve and validate the target without starting actuators",
+    )
+    run_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="emit machine-readable JSON execution output",
+    )
+
+    pull_cmd = commands.add_parser(
+        "pull",
+        help="pull, SHA-256 verify, and cache a HIYELX Hub robot design locally",
+    )
+    pull_cmd.add_argument(
+        "ref",
+        help=(
+            "HIYELX Hub ref or curated alias (e.g. so-101, ur5e, "
+            "community/lerobot/so-101@2.0.0)"
+        ),
+    )
+    pull_cmd.add_argument(
+        "--registry",
+        default=None,
+        help="optional local path, file:// URL, or HTTPS static registry index.json",
+    )
+    pull_cmd.add_argument(
+        "--library-root",
+        type=Path,
+        default=None,
+        help="optional local HIYELX Hub library root (default: ~/.hiyelx/library)",
+    )
+    pull_cmd.add_argument(
+        "--workspace",
+        default=None,
+        help="optional workspace ID scope for private workspace bundles",
+    )
+    pull_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="re-download and re-verify even when already cached locally",
+    )
+    pull_cmd.add_argument(
+        "--offline",
+        action="store_true",
+        help="disallow remote HTTP/HTTPS fetches and resolve only locally",
+    )
+    pull_cmd.add_argument(
+        "--signing-key",
+        default=None,
+        help="optional HMAC-SHA256 key to verify static registry index signature",
+    )
+    pull_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="emit machine-readable JSON output",
     )
 
     demo = commands.add_parser("demo", help="run a deterministic local demo")
@@ -435,6 +636,22 @@ def _parser() -> argparse.ArgumentParser:
     motor_driver.add_argument("--package-name", required=True)
     motor_driver.add_argument("--model-name", required=True)
 
+    camera_driver = scaffolds.add_parser(
+        "camera-driver",
+        help="create a hardware-free external HAL v2 camera-driver starting point",
+    )
+    camera_driver.add_argument("output", type=Path)
+    camera_driver.add_argument("--package-name", required=True)
+    camera_driver.add_argument("--model-name", required=True)
+
+    imu_driver = scaffolds.add_parser(
+        "imu-driver",
+        help="create a hardware-free external HAL v2 IMU-driver starting point",
+    )
+    imu_driver.add_argument("output", type=Path)
+    imu_driver.add_argument("--package-name", required=True)
+    imu_driver.add_argument("--model-name", required=True)
+
     hardware = commands.add_parser(
         "hardware",
         help="run hardware-acceptance readiness workflows",
@@ -446,6 +663,16 @@ def _parser() -> argparse.ArgumentParser:
     )
     preflight.add_argument("path", type=Path)
     preflight.add_argument("--physical-consent")
+
+    probe_parser = commands.add_parser(
+        "probe",
+        help="inspect local Python, CPU/GPU, simulation kernel, and Studio readiness",
+    )
+    probe_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit machine-readable JSON diagnostics",
+    )
 
     studio_parser = commands.add_parser(
         "studio",
@@ -473,6 +700,12 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="optional path to write local 0600 api-key.json (address + key) for hiyelx.Machine",
+    )
+    studio_parser.add_argument(
+        "--allow-origin",
+        action="append",
+        default=None,
+        help="opt-in exact HTTPS origin (e.g. https://app.hiyelx.com) allowed for loopback API",
     )
 
     runtime = commands.add_parser(
@@ -817,6 +1050,166 @@ def _parser() -> argparse.ArgumentParser:
     d_prov.add_argument("--fragment", default=None, help="optional default fragment reference")
     d_prov.add_argument("--out", type=Path, default=None, help="optional output JSON file path")
 
+    d_sys = deploy_sub.add_parser(
+        "systemd",
+        help="deploy a validated HIYELX config to a Linux host via SSH and systemd with rollback",
+    )
+    d_sys.add_argument("path", type=Path, help="local path to hiyelx.yaml configuration")
+    d_sys.add_argument("--host", required=True, help="target Linux SSH hostname or IP")
+    d_sys.add_argument("--user", default="hiyelx", help="remote POSIX username (default: hiyelx)")
+    d_sys.add_argument("--port", type=int, default=22, help="remote SSH port (default: 22)")
+    d_sys.add_argument(
+        "--service-name",
+        default="hiyelx-runtime",
+        help="systemd unit name (default: hiyelx-runtime)",
+    )
+    d_sys.add_argument(
+        "--remote-dir",
+        default="/opt/hiyelx",
+        help="remote install directory (default: /opt/hiyelx)",
+    )
+    d_sys.add_argument("--identity-file", type=Path, default=None, help="SSH private key path")
+    d_sys.add_argument(
+        "--hiyelx-bin",
+        default="/opt/hiyelx/.venv/bin/hiyelx",
+        help="remote hiyelx executable path",
+    )
+    d_sys.add_argument(
+        "--no-auto-rollback",
+        action="store_true",
+        help="disable automatic rollback on activation or healthcheck failure",
+    )
+    d_sys.add_argument("--no-sudo", action="store_true", help="omit sudo prefix on remote host")
+    d_sys.add_argument("--dry-run", action="store_true", help="validate and print unit without SSH")
+    d_sys.add_argument("--json", action="store_true")
+
+    d_rb = deploy_sub.add_parser(
+        "rollback",
+        help="roll back a Linux systemd HIYELX deployment to the previous staged release",
+    )
+    d_rb.add_argument("--host", required=True, help="target Linux SSH hostname or IP")
+    d_rb.add_argument("--user", default="hiyelx", help="remote POSIX username (default: hiyelx)")
+    d_rb.add_argument("--port", type=int, default=22, help="remote SSH port (default: 22)")
+    d_rb.add_argument(
+        "--service-name",
+        default="hiyelx-runtime",
+        help="systemd unit name (default: hiyelx-runtime)",
+    )
+    d_rb.add_argument(
+        "--remote-dir",
+        default="/opt/hiyelx",
+        help="remote install directory (default: /opt/hiyelx)",
+    )
+    d_rb.add_argument("--identity-file", type=Path, default=None, help="SSH private key path")
+    d_rb.add_argument("--no-sudo", action="store_true", help="omit sudo prefix on remote host")
+    d_rb.add_argument("--json", action="store_true")
+
+    mcp_parser = commands.add_parser(
+        "mcp",
+        help="run the capability-guarded local HIYELX Model Context Protocol (MCP) stdio server",
+    )
+    mcp_parser.add_argument(
+        "--allow-mutations",
+        action="store_true",
+        help="enable mutating MCP tools (disabled / read-only by default)",
+    )
+    mcp_parser.add_argument(
+        "--capability-token",
+        default=None,
+        help="explicit >=16-char capability token (generates random 256-bit token if omitted)",
+    )
+    mcp_parser.add_argument(
+        "--print-tools",
+        action="store_true",
+        help="print available MCP tool schemas and exit without waiting on stdin",
+    )
+    mcp_parser.add_argument("--json", action="store_true")
+
+    hil_cmd = commands.add_parser(
+        "hil-compare",
+        help="replay a physical or LeRobot trace in HIYELX Forge and compute Real-to-Sim RMSE",
+    )
+    hil_cmd.add_argument(
+        "trace",
+        type=Path,
+        help="path to a HIYELX HIL JSON, LeRobot v2.1 JSONL, or trajectory JSONL file",
+    )
+    hil_cmd.add_argument(
+        "--design",
+        default="so-101",
+        help="verified alias (so-101, ur5e) or local Robot Design directory (default: so-101)",
+    )
+    hil_cmd.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="optional physics_profile.yaml override",
+    )
+    hil_cmd.add_argument(
+        "--max-rmse-deg",
+        type=float,
+        default=5.0,
+        help="maximum overall position RMSE threshold in degrees (default: 5.0)",
+    )
+    hil_cmd.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="optional output report path (.md for Markdown or .json for JSON)",
+    )
+    hil_cmd.add_argument(
+        "--markdown",
+        action="store_true",
+        help="print a Markdown Real-to-Sim RMSE report table",
+    )
+    hil_cmd.add_argument("--json", action="store_true")
+
+    sysid_cmd = commands.add_parser(
+        "sysid",
+        help="calibrate physics_profile.yaml dynamics parameters against a recorded robot trace",
+    )
+    sysid_cmd.add_argument(
+        "trace",
+        type=Path,
+        help="path to a HIYELX HIL JSON, LeRobot v2.1 JSONL, or trajectory JSONL file",
+    )
+    sysid_cmd.add_argument(
+        "--design",
+        default="so-101",
+        help="verified alias (so-101, ur5e) or local Robot Design directory (default: so-101)",
+    )
+    sysid_cmd.add_argument(
+        "--profile",
+        type=Path,
+        default=None,
+        help="optional baseline physics_profile.yaml override",
+    )
+    sysid_cmd.add_argument(
+        "--iterations",
+        type=int,
+        default=6,
+        help="number of deterministic pattern-search outer rounds (default: 6)",
+    )
+    sysid_cmd.add_argument(
+        "--max-rmse-deg",
+        type=float,
+        default=5.0,
+        help="target RMSE threshold in degrees for pass/fail evaluation (default: 5.0)",
+    )
+    sysid_cmd.add_argument(
+        "--out-profile",
+        type=Path,
+        default=None,
+        help="optional output path for the calibrated physics_profile.yaml",
+    )
+    sysid_cmd.add_argument(
+        "--out-report",
+        type=Path,
+        default=None,
+        help="optional output path for the full SysID JSON report",
+    )
+    sysid_cmd.add_argument("--json", action="store_true")
+
     connect_parser = commands.add_parser(
         "connect",
         help="scaffold local Python SDK workspaces and verify live machine connectivity",
@@ -825,7 +1218,7 @@ def _parser() -> argparse.ArgumentParser:
 
     c_init = connect_sub.add_parser(
         "init",
-        help="scaffold api-key.json, helpers.py, and machine_app.py for local Python control",
+        help="scaffold pyproject.toml, environment.yaml, api-key.json, helpers, and machine app",
     )
     c_init.add_argument(
         "output",
@@ -847,6 +1240,29 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="optional existing api-key.json to copy live credentials from",
+    )
+    c_init.add_argument(
+        "--install-source",
+        choices=("pypi", "github", "local"),
+        default="pypi",
+        help="SDK dependency source written into pyproject.toml (pypi, github, or local editable)",
+    )
+    c_init.add_argument(
+        "--local-path",
+        default=None,
+        help="local editable path to the HIYELX repo when --install-source local is used",
+    )
+    c_init.add_argument(
+        "--env-file",
+        type=Path,
+        default=None,
+        help="optional existing environment.yaml to validate and bundle into the workspace",
+    )
+    c_init.add_argument(
+        "--robot-config",
+        type=Path,
+        default=None,
+        help="optional existing robot.yaml to validate and bundle into the workspace",
     )
     c_init.add_argument("--arm", default="arm-1", help="primary arm component id")
     c_init.add_argument("--gripper", default="gripper-1", help="primary gripper component id")
@@ -924,12 +1340,63 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _probe_environment(*, as_json: bool = False) -> int:
+    report = probe_system()
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(render_probe_text(report))
+    return SUCCESS
+
+
+def _pull_hub_design(
+    ref: str,
+    *,
+    registry: str | None = None,
+    library_root: Path | None = None,
+    workspace_id: str | None = None,
+    force: bool = False,
+    offline: bool = False,
+    signing_key: str | None = None,
+    as_json: bool = False,
+) -> int:
+    try:
+        result = pull_hub_design(
+            ref,
+            library_root=library_root,
+            registry=registry,
+            workspace_id=workspace_id,
+            force=force,
+            offline=offline,
+            signing_key=signing_key,
+        )
+    except (RegistryPullError, LibraryError, DesignPackageError) as error:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(error)}, indent=2, sort_keys=True))
+        else:
+            print(f"error: {error}", file=sys.stderr)
+        return FAILURE
+
+    if as_json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        cached_str = "true" if result.cached else "false"
+        prof_str = "true" if result.has_physics_profile else "false"
+        print(
+            f"pulled={result.ref} source={result.source} cached={cached_str} "
+            f"sha256={result.sha256} physics_profile={prof_str}"
+        )
+        print(f"local_dir={result.local_dir}")
+    return SUCCESS
+
+
 def _studio(
     *,
     web: bool = False,
     app_dir: Path | None = None,
     port: int = 0,
     write_credentials: Path | None = None,
+    allow_origins: tuple[str, ...] = (),
 ) -> int:
     running = False
     web_app_root: Path | None = None
@@ -937,7 +1404,9 @@ def _studio(
         web_app_root = resolve_web_app_root(app_dir)
         if web_app_root is None:
             print(
-                "error: HIYELX Studio web bundle not found (build studio-app with pnpm build)",
+                "error: HIYELX Studio web bundle not found "
+                "(build studio-app with `pnpm --dir studio-app build` "
+                "or bundle with `scripts/bundle_studio_web.py`)",
                 file=sys.stderr,
             )
             return FAILURE
@@ -948,7 +1417,12 @@ def _studio(
         running = True
 
     try:
-        if web_app_root is None and port == 0 and write_credentials is None:
+        if (
+            web_app_root is None
+            and port == 0
+            and write_credentials is None
+            and not allow_origins
+        ):
             asyncio.run(launch_studio(ready_callback=ready))
         else:
             asyncio.run(
@@ -957,6 +1431,7 @@ def _studio(
                     web_app_root=web_app_root,
                     port=port,
                     credentials_path=write_credentials,
+                    allowed_origins=allow_origins,
                 )
             )
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -1401,57 +1876,52 @@ def _validate_config(path: Path) -> int:
     return FAILURE
 
 
-def _run_robot(path: Path, *, duration: float = 0.0) -> int:
+def _run_robot(
+    target: str | Path,
+    *,
+    duration: float = 0.0,
+    physics: RunPhysicsOption = "auto",
+    library_root: Path | None = None,
+    workspace_id: str | None = None,
+    dry_run: bool = False,
+    as_json: bool = False,
+) -> int:
     try:
-        return asyncio.run(_async_run_robot(path, duration=duration))
+        resolved = resolve_run_target(
+            target,
+            physics=physics,
+            library_root=library_root,
+            workspace_id=workspace_id,
+        )
+        report = asyncio.run(
+            execute_run_target(
+                resolved,
+                duration=duration,
+                dry_run=dry_run,
+                emit_progress=not as_json,
+            )
+        )
     except (KeyboardInterrupt, asyncio.CancelledError):
-        print("runtime=interrupted", flush=True)
+        if as_json:
+            print(json.dumps({"interrupted": True, "ok": True}, indent=2, sort_keys=True))
+        else:
+            print("runtime=interrupted", flush=True)
         return SUCCESS
+    except RunTargetError as error:
+        if as_json:
+            print(json.dumps({"error": str(error), "ok": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: {error}", file=sys.stderr)
+        return FAILURE
     except Exception as error:
-        print(f"error: runtime execution failed: {error}", file=sys.stderr)
+        if as_json:
+            print(json.dumps({"error": str(error), "ok": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: runtime execution failed: {error}", file=sys.stderr)
         return FAILURE
 
-
-async def _async_run_robot(path: Path, *, duration: float = 0.0) -> int:
-    config: RuntimeConfig | RobotConfig
-    registry: ModelRegistry | ComponentRegistry
-
-    try:
-        config = load_robot_config(path)
-        registry = ComponentRegistry()
-        register_mock_components(registry)
-        register_sim_presets(registry)
-        is_v2 = True
-    except ConfigurationError:
-        try:
-            config = load_config(path)
-            registry = ModelRegistry()
-            register_simulated_motor(registry)
-            is_v2 = False
-        except ConfigurationError:
-            print("error: configuration is invalid", file=sys.stderr)
-            return FAILURE
-
-    manager = RuntimeManager(config, registry)
-    order = manager.startup_plan
-
-    if is_v2 and isinstance(config, RobotConfig):
-        print(f"robot=running id={config.robot.id} name={config.robot.name}", flush=True)
-        print(f"components={','.join(identity.value for identity in order)}", flush=True)
-    else:
-        print("runtime=running", flush=True)
-        print(f"resources={','.join(identity.value for identity in order)}", flush=True)
-
-    try:
-        await manager.start()
-        print("startup=succeeded", flush=True)
-        if duration > 0.0:
-            await asyncio.sleep(duration)
-    finally:
-        await manager.safe_stop()
-        await manager.shutdown()
-        print("shutdown=succeeded", flush=True)
-
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     return SUCCESS
 
 
@@ -1471,6 +1941,32 @@ def _scaffold_motor_driver(
         print("error: motor-driver scaffold failed", file=sys.stderr)
         return FAILURE
     print("scaffold=motor-driver")
+    print(f"package={package_name}")
+    print(f"model={model_name}")
+    print(f"files={len(created)}")
+    return SUCCESS
+
+
+def _scaffold_hal_driver(
+    kind: str,
+    output: Path,
+    *,
+    package_name: str,
+    model_name: str,
+) -> int:
+    builder = (
+        create_camera_driver_scaffold if kind == "camera-driver" else create_imu_driver_scaffold
+    )
+    try:
+        created = builder(
+            output,
+            package_name=package_name,
+            model_name=model_name,
+        )
+    except (MotorDriverScaffoldError, OSError):
+        print(f"error: {kind} scaffold failed", file=sys.stderr)
+        return FAILURE
+    print(f"scaffold={kind}")
     print(f"package={package_name}")
     print(f"model={model_name}")
     print(f"files={len(created)}")
@@ -2393,6 +2889,139 @@ def _deploy_provision_defaults(
     return SUCCESS
 
 
+def _deploy_systemd(
+    *,
+    config_path: Path,
+    host: str,
+    user: str,
+    port: int,
+    service_name: str,
+    remote_dir: str,
+    identity_file: Path | None,
+    hiyelx_bin: str,
+    auto_rollback: bool,
+    dry_run: bool,
+    use_sudo: bool,
+    as_json: bool,
+) -> int:
+    try:
+        cfg = SystemdDeployConfig(
+            host=host,
+            config_path=config_path,
+            user=user,
+            port=port,
+            service_name=service_name,
+            remote_dir=remote_dir,
+            ssh_identity_file=identity_file,
+            hiyelx_bin=hiyelx_bin,
+            auto_rollback=auto_rollback,
+            dry_run=dry_run,
+            use_sudo=use_sudo,
+        )
+    except DeployError as error:
+        print(f"error: invalid deploy configuration: {error}", file=sys.stderr)
+        return FAILURE
+
+    report = LinuxSystemdDeployer().deploy(cfg)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"succeeded={'yes' if report.succeeded else 'no'}")
+        print(f"host={report.host}")
+        print(f"service={report.service_name}")
+        if report.release_id:
+            print(f"release={report.release_id}")
+        if report.dry_run:
+            print("mode=dry_run")
+        if report.rolled_back:
+            print("rolled_back=yes")
+        if report.error:
+            print(f"error={report.error}", file=sys.stderr)
+    return SUCCESS if report.succeeded else FAILURE
+
+
+def _deploy_rollback(
+    *,
+    host: str,
+    user: str,
+    port: int,
+    service_name: str,
+    remote_dir: str,
+    identity_file: Path | None,
+    use_sudo: bool,
+    as_json: bool,
+) -> int:
+    try:
+        cfg = SystemdDeployConfig(
+            host=host,
+            user=user,
+            port=port,
+            service_name=service_name,
+            remote_dir=remote_dir,
+            ssh_identity_file=identity_file,
+            use_sudo=use_sudo,
+        )
+    except DeployError as error:
+        print(f"error: invalid rollback configuration: {error}", file=sys.stderr)
+        return FAILURE
+
+    report = LinuxSystemdDeployer().rollback(cfg)
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"succeeded={'yes' if report.succeeded else 'no'}")
+        print(f"rolled_back={'yes' if report.rolled_back else 'no'}")
+        if report.previous_release:
+            print(f"restored={report.previous_release}")
+        if report.error:
+            print(f"error={report.error}", file=sys.stderr)
+    return SUCCESS if report.succeeded else FAILURE
+
+
+def _mcp_serve(
+    *,
+    allow_mutations: bool,
+    capability_token: str | None,
+    print_tools: bool,
+    as_json: bool,
+) -> int:
+    try:
+        policy = (
+            McpCapabilityPolicy(
+                capability_token=capability_token,
+                allow_mutations=allow_mutations,
+            )
+            if capability_token is not None
+            else McpCapabilityPolicy(allow_mutations=allow_mutations)
+        )
+    except ValueError as error:
+        print(f"error: invalid MCP policy: {error}", file=sys.stderr)
+        return FAILURE
+
+    server = HiyelxMcpServer(policy=policy)
+    if print_tools:
+        doc: dict[str, object] = {
+            "allow_mutations": policy.allow_mutations,
+            "token_hint": policy.token_hint,
+            "tools": server.list_tools(),
+        }
+        if as_json:
+            print(json.dumps(doc, indent=2, sort_keys=True))
+        else:
+            print(f"mcp=hiyelx-mcp allow_mutations={'yes' if policy.allow_mutations else 'no'}")
+            for tool in server.list_tools():
+                print(f"tool={tool['name']}")
+        return SUCCESS
+
+    print(
+        f"hiyelx-mcp ready token_hint={policy.token_hint} "
+        f"allow_mutations={'yes' if policy.allow_mutations else 'no'}",
+        file=sys.stderr,
+    )
+    asyncio.run(server.serve_text_streams(sys.stdin, sys.stdout))
+    return SUCCESS
+
+
 def _connect_init(
     output_dir: Path,
     *,
@@ -2401,6 +3030,10 @@ def _connect_init(
     key_file: Path | None,
     arm_id: str,
     gripper_id: str,
+    install_source: Literal["pypi", "github", "local"] = "pypi",
+    local_hiyelx_path: str | None = None,
+    environment_file: Path | None = None,
+    robot_config_file: Path | None = None,
     overwrite: bool,
     as_json: bool,
 ) -> int:
@@ -2412,6 +3045,10 @@ def _connect_init(
             key_file=key_file,
             arm_id=arm_id,
             gripper_id=gripper_id,
+            install_source=install_source,
+            local_hiyelx_path=local_hiyelx_path,
+            environment_file=environment_file,
+            robot_config_file=robot_config_file,
             overwrite=overwrite,
         )
     except (ConnectKitError, OSError) as error:
@@ -2427,7 +3064,12 @@ def _connect_init(
         print(f"workspace={result.output_dir}")
         print(f"machine={result.machine_name}")
         print(f"address={result.address}")
+        print(f"install_source={result.install_source}")
         print(f"api_key_file={result.api_key_path}")
+        if result.pyproject_path is not None:
+            print(f"pyproject_file={result.pyproject_path}")
+        if result.environment_path is not None:
+            print(f"environment_file={result.environment_path}")
         print(f"credentials={'live' if result.has_live_credentials else 'placeholder'}")
         print(f"files={len(result.created_files)}")
     return SUCCESS
@@ -2549,6 +3191,178 @@ def _route_run(
         print(f"passed={str(bool(doc['passed'])).lower()}")
         print(f"duration_ms={doc['duration_ms']}")
     return SUCCESS if bool(doc["passed"]) else FAILURE
+
+
+def _resolve_hil_design_and_config(
+    design_spec: str,
+    temp_root: Path,
+) -> tuple[LoadedRobotDesign, RobotConfig]:
+    normalized = design_spec.strip().lower()
+    if normalized in {"so-101", "so101", "community/lerobot/so-101@2.0.0"}:
+        design = write_lerobot_so101_twin(temp_root / "so-101")
+        return design, generate_so101_feetech_config(design, backend="sim")
+    if normalized in {"ur5e", "community/universal-robots/ur5e@2.0.0"}:
+        design = write_ur5e_twin(temp_root / "ur5e")
+        return design, generate_bound_robot_config(
+            design,
+            backend="sim",
+            physics_engine="mujoco",
+        )
+    design_path = Path(design_spec)
+    design = load_robot_design(design_path)
+    return design, generate_bound_robot_config(
+        design,
+        backend="sim",
+        physics_engine="mujoco",
+    )
+
+
+def _hil_compare(
+    trace_path: Path,
+    *,
+    design_spec: str,
+    profile_path: Path | None,
+    max_rmse_deg: float,
+    out_path: Path | None,
+    as_markdown: bool,
+    as_json: bool,
+) -> int:
+    if not is_mujoco_available():
+        msg = "HIYELX Forge requires MuJoCo. Install optional extra: uv sync --extra mujoco"
+        if as_json:
+            print(json.dumps({"error": msg, "passed": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return FAILURE
+
+    try:
+        trace = load_hil_trace(trace_path)
+        override_profile: PhysicsProfile | None = (
+            load_physics_profile(profile_path) if profile_path is not None else None
+        )
+        with tempfile.TemporaryDirectory(prefix="hiyelx_hil_") as tmp:
+            design, cfg = _resolve_hil_design_and_config(design_spec, Path(tmp))
+            report = compare_trace_in_forge(
+                trace,
+                cfg,
+                design=design,
+                physics_profile=override_profile,
+                max_rmse_deg=max_rmse_deg,
+            )
+    except (
+        HilCalibrationError,
+        DesignPackageError,
+        PhysicsProfileError,
+        ConfigurationError,
+        OSError,
+    ) as error:
+        if as_json:
+            print(json.dumps({"error": str(error), "passed": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: hil-compare failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if out_path.suffix.lower() == ".md":
+            out_path.write_text(report.to_markdown(), encoding="utf-8")
+        else:
+            out_path.write_text(
+                json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+    if as_json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    elif as_markdown:
+        print(report.to_markdown(), end="")
+    else:
+        print(f"robot_id={report.robot_id}")
+        print(f"profile={report.profile_name} ({report.provenance_source})")
+        print(f"samples={report.sample_count}")
+        print(f"overall_position_rmse_deg={report.overall_position_rmse_deg:.4f}")
+        print(f"worst_joint={report.worst_joint} ({report.worst_joint_rmse_deg:.4f} deg)")
+        print(f"mean_estimated_lag_ms={report.mean_estimated_lag_ms:.2f}")
+        print(f"passed={str(report.passed).lower()}")
+    return SUCCESS if report.passed else FAILURE
+
+
+def _sysid_calibrate(
+    trace_path: Path,
+    *,
+    design_spec: str,
+    profile_path: Path | None,
+    iterations: int,
+    max_rmse_deg: float,
+    out_profile: Path | None,
+    out_report: Path | None,
+    as_json: bool,
+) -> int:
+    if not is_mujoco_available():
+        msg = "HIYELX SysID requires MuJoCo. Install optional extra: uv sync --extra mujoco"
+        if as_json:
+            print(json.dumps({"error": msg, "improved": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: {msg}", file=sys.stderr)
+        return FAILURE
+
+    try:
+        trace = load_hil_trace(trace_path)
+        baseline_profile: PhysicsProfile | None = (
+            load_physics_profile(profile_path) if profile_path is not None else None
+        )
+        with tempfile.TemporaryDirectory(prefix="hiyelx_sysid_") as tmp:
+            design, cfg = _resolve_hil_design_and_config(design_spec, Path(tmp))
+            result = calibrate_physics_profile_sysid(
+                trace,
+                cfg,
+                design=design,
+                baseline_profile=baseline_profile,
+                max_iterations=iterations,
+                max_rmse_deg=max_rmse_deg,
+            )
+    except (
+        HilCalibrationError,
+        DesignPackageError,
+        PhysicsProfileError,
+        ConfigurationError,
+        OSError,
+    ) as error:
+        if as_json:
+            print(json.dumps({"error": str(error), "improved": False}, indent=2, sort_keys=True))
+        else:
+            print(f"error: sysid failed: {error}", file=sys.stderr)
+        return FAILURE
+
+    if out_profile is not None:
+        out_profile.parent.mkdir(parents=True, exist_ok=True)
+        out_profile.write_text(
+            dump_physics_profile_yaml(result.calibrated_profile),
+            encoding="utf-8",
+        )
+    if out_report is not None:
+        out_report.parent.mkdir(parents=True, exist_ok=True)
+        out_report.write_text(
+            json.dumps(result.to_dict(), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    if as_json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"robot_id={result.calibrated_report.robot_id}")
+        print(
+            f"baseline_rmse_deg={result.baseline_report.overall_position_rmse_deg:.4f}"
+        )
+        print(
+            f"calibrated_rmse_deg={result.calibrated_report.overall_position_rmse_deg:.4f}"
+        )
+        print(f"rmse_reduction_pct={result.rmse_reduction_pct:.2f}")
+        print(f"evaluations={result.evaluations_run}")
+        print(f"provenance={result.calibrated_profile.provenance.source}")
+        if out_profile is not None:
+            print(f"out_profile={out_profile}")
+    return SUCCESS
 
 
 def _state_line(label: str, state: motor_pb2.MotorState) -> str:

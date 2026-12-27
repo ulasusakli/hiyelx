@@ -1,11 +1,13 @@
 """Strict settings for the fixed XL430-W250-T reference driver."""
 
 from math import isfinite
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from hiyelx.drivers.dynamixel.constants import SUPPORTED_BAUD_RATES
+
+XL430OperatingMode = Literal["velocity", "position", "extended_position"]
 
 
 class XL430MotorSettings(BaseModel):
@@ -17,6 +19,7 @@ class XL430MotorSettings(BaseModel):
     motor_id: int = 1
     baud_rate: int = 57_600
     max_abs_velocity_rad_s: float = 0.5
+    operating_mode: XL430OperatingMode = "velocity"
 
     @field_validator("device")
     @classmethod

@@ -3,6 +3,7 @@ import type { StudioEdgeKind } from "@hiyelx/graph-engine";
 
 export type StudioViewId =
   | "projects"
+  | "community"
   | "fragments"
   | "deploy"
   | "workspace-settings"

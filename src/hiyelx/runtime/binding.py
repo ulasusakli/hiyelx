@@ -68,15 +68,37 @@ class CalibratedMotor(Motor):
         await self._inner.shutdown()
 
     async def _apply_command(self, command: MotorCommand) -> None:
+        direction = float(self._calibration.direction)
         hw_vel = self._calibration.logical_to_hardware_velocity_rad_s(
             command.angular_velocity_radians_per_second
         )
+        hw_pos = (
+            self._calibration.logical_to_hardware_rad(command.position_radians)
+            if command.position_radians is not None
+            else None
+        )
+        hw_torque = command.torque_nm * direction if command.torque_nm is not None else None
+        hw_ff = command.torque_feedforward_nm * direction
         await self._inner.apply_command(
-            MotorCommand(angular_velocity_radians_per_second=hw_vel)
+            MotorCommand(
+                angular_velocity_radians_per_second=hw_vel,
+                mode=command.mode,
+                position_radians=hw_pos,
+                torque_nm=hw_torque,
+                kp=command.kp,
+                kd=command.kd,
+                torque_feedforward_nm=hw_ff,
+                max_velocity_rad_s=command.max_velocity_rad_s,
+                max_torque_nm=command.max_torque_nm,
+            )
         )
 
     async def _read_state(self) -> MotorState:
         hw_state = await self._inner.read_state()
+        direction = float(self._calibration.direction)
+        logical_torque = (
+            hw_state.torque_nm * direction if hw_state.torque_nm is not None else None
+        )
         return MotorState(
             angular_position_radians=self._calibration.hardware_to_logical_rad(
                 hw_state.angular_position_radians
@@ -86,6 +108,10 @@ class CalibratedMotor(Motor):
                     hw_state.angular_velocity_radians_per_second
                 )
             ),
+            torque_nm=logical_torque,
+            temperature_c=hw_state.temperature_c,
+            voltage_v=hw_state.voltage_v,
+            timestamp_monotonic_s=hw_state.timestamp_monotonic_s,
         )
 
 

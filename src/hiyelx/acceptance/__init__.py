@@ -1,5 +1,10 @@
 """Internal, explicit-opt-in hardware-acceptance readiness boundary."""
 
+from hiyelx.acceptance.bench import (
+    BenchParityReport,
+    BenchSafetyConsent,
+    run_so101_bench_parity,
+)
 from hiyelx.acceptance.config import (
     PHYSICAL_OPERATION_CONSENT,
     AcceptanceCommandBounds,
@@ -30,11 +35,13 @@ from hiyelx.acceptance.harness import (
     run_physical_acceptance_from_path,
 )
 from hiyelx.acceptance.profiles import (
+    FEETECH_STS3215_ACCEPTANCE_PROFILE,
     XL430_W250_T_ACCEPTANCE_PROFILE,
     AcceptanceDriverProfile,
 )
 
 __all__ = [
+    "FEETECH_STS3215_ACCEPTANCE_PROFILE",
     "PHYSICAL_OPERATION_CONSENT",
     "AcceptanceCommandBounds",
     "AcceptanceCommandOutOfBoundsError",
@@ -48,6 +55,8 @@ __all__ = [
     "AcceptancePlan",
     "AcceptanceSession",
     "AcceptanceSessionFactory",
+    "BenchParityReport",
+    "BenchSafetyConsent",
     "EvidenceFinalizer",
     "HardwareAcceptanceConfig",
     "HardwareAcceptanceError",
@@ -60,4 +69,5 @@ __all__ = [
     "preflight_hardware_acceptance",
     "run_physical_acceptance",
     "run_physical_acceptance_from_path",
+    "run_so101_bench_parity",
 ]

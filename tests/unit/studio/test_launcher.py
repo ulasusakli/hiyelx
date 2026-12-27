@@ -710,3 +710,54 @@ def _assert_private_staged_assets(root: Path) -> None:
         assert stat.S_IMODE(status.st_mode) == 0o600
         assert status.st_uid == os.geteuid()
         assert (root / name).read_bytes() == (SOURCE_ASSETS / name).read_bytes()
+
+
+def test_resolve_web_app_bundle_prefers_bundled_wheel_and_rejects_symlinks(
+    tmp_path: Path,
+) -> None:
+    pkg_root = tmp_path / "pkg"
+    repo_root = tmp_path / "repo"
+    cwd_root = tmp_path / "cwd"
+
+    repo_dist = repo_root / "studio-app" / "apps" / "desktop" / "dist"
+    repo_dist.mkdir(parents=True)
+    (repo_dist / "index.html").write_text("<html>repo</html>", encoding="utf-8")
+
+    cwd_dist = cwd_root / "studio-app" / "apps" / "desktop" / "dist"
+    cwd_dist.mkdir(parents=True)
+    (cwd_dist / "index.html").write_text("<html>cwd</html>", encoding="utf-8")
+
+    # Without bundled web_dist, resolves repo_dist before cwd_dist
+    res_repo = launcher.resolve_web_app_bundle(
+        package_root=pkg_root,
+        repo_root=repo_root,
+        cwd=cwd_root,
+    )
+    assert res_repo.mode == "repo_dist"
+    assert res_repo.root == repo_dist.resolve()
+
+    # When bundled wheel web_dist exists, it takes priority
+    bundled_dist = pkg_root / launcher.STUDIO_WEB_DIST_DIRNAME
+    bundled_dist.mkdir(parents=True)
+    (bundled_dist / "index.html").write_text("<html>wheel</html>", encoding="utf-8")
+    res_wheel = launcher.resolve_web_app_bundle(
+        package_root=pkg_root,
+        repo_root=repo_root,
+        cwd=cwd_root,
+    )
+    assert res_wheel.mode == "bundled_wheel"
+    assert res_wheel.root == bundled_dist.resolve()
+
+    # Symlinked explicit app_dir or index.html fails closed
+    linked_dir = tmp_path / "linked_dist"
+    linked_dir.symlink_to(bundled_dist)
+    res_symlink = launcher.resolve_web_app_bundle(linked_dir)
+    assert res_symlink.mode == "embedded_fallback"
+    assert res_symlink.root is None
+
+    bad_dir = tmp_path / "bad_dist"
+    bad_dir.mkdir()
+    (bad_dir / "index.html").symlink_to(bundled_dist / "index.html")
+    res_bad_index = launcher.resolve_web_app_bundle(bad_dir)
+    assert res_bad_index.mode == "embedded_fallback"
+    assert res_bad_index.root is None

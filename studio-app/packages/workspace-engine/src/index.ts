@@ -1,15 +1,33 @@
 import { stringify as stringifyYaml } from "yaml";
 import type { PhysicsEngine, RobotConfig } from "@hiyelx/config-engine";
+import {
+  DEFAULT_COMMUNITY_MACHINES,
+  deriveUniqueUsername,
+  normalizeUsername,
+  validateUsername,
+  type CommunityMachinePackage,
+} from "./community.ts";
+
+export * from "./community.ts";
+export * from "./controlPlane.ts";
 
 export type StudioDeployMode = "local" | "cloud";
 export type AuthMode = "local_developer" | "cloud_sso";
 export type AuthProviderKind = "local" | "google" | "email";
-export type RbacRole = "workspace_owner" | "robotics_engineer" | "fleet_operator" | "machine_token";
+export type RbacRole =
+  | "workspace_owner"
+  | "workspace_admin"
+  | "robotics_engineer"
+  | "fleet_operator"
+  | "viewer"
+  | "machine_token";
 export type RbacAction =
   | "manage_workspace"
+  | "manage_members"
   | "manage_locations"
   | "edit_config"
   | "run_simulation"
+  | "publish_community"
   | "promote_staging"
   | "promote_stable"
   | "observe_replay"
@@ -241,23 +259,29 @@ export interface PersonalApiKey {
 
 export interface UserProfile {
   readonly userId: string;
+  readonly username: string;
   readonly fullName: string;
   readonly email: string;
   readonly avatarInitials: string;
   readonly roleTitle: string;
+  readonly bio?: string;
   readonly authMode: AuthMode;
   readonly authProvider: AuthProviderKind;
   readonly emailVerified: boolean;
+  readonly acceptedTermsAt?: string | null;
+  readonly needsUsernameSetup?: boolean;
   readonly preferences: UserPreferences;
   readonly apiKeys: readonly PersonalApiKey[];
 }
 
 export interface RegisteredEmailAccount {
   readonly userId: string;
+  readonly username: string;
   readonly fullName: string;
   readonly email: string;
   readonly roleTitle: string;
   readonly passwordDigest: string;
+  readonly acceptedTermsAt?: string;
   readonly createdAt: string;
 }
 
@@ -270,10 +294,15 @@ export interface AuthSession {
 
 export interface WorkspaceMember {
   readonly userId: string;
+  readonly username?: string;
   readonly fullName: string;
   readonly email: string;
   readonly role: RbacRole;
   readonly locationScopeId: string | null;
+  /** Optional multi-team scope for Team-level machine visibility. */
+  readonly teamIds?: readonly string[];
+  /** When true (or for workspace_owner/workspace_admin), member accesses all Teams in Workspace. */
+  readonly allTeamsAccess?: boolean;
 }
 
 export interface WorkspaceBillingProfile {
@@ -390,6 +419,10 @@ export interface MachineFleetRecord {
   readonly folders?: readonly BuilderFolder[];
   /** Mapping from componentId -> folderId inside Robot Builder. */
   readonly componentFolders?: Readonly<Record<string, string>>;
+  /** Optional attribution when forked/imported from a Community Machine (`@username/slug`). */
+  readonly forkedFromRef?: string | null;
+  /** Optional published Community Machine reference (`@username/slug`) if made public. */
+  readonly publishedCommunityRef?: string | null;
   readonly createdAt: string;
 }
 
@@ -449,12 +482,16 @@ export interface WorkspacePlatformState {
   readonly workspaces: readonly Workspace[];
   readonly activeWorkspaceId: string;
   readonly locations: readonly LocationNode[];
-  /** Keyed by Machine ID (`machine.id`). Clean 3-tier hierarchy: Workspace -> Location (Team) -> Machine. */
+  /** Keyed by Machine ID (`machine.id`). Clean 3-tier hierarchy: Workspace -> Team -> Machine. */
   readonly machines: Readonly<Record<string, MachineFleetRecord>>;
   readonly fragments: readonly FragmentDefinition[];
   readonly rolloutAudit: readonly RolloutAuditEntry[];
   /** User-starred Robot & Working Environment Template IDs (persisted locally). */
   readonly favoriteTemplateIds?: readonly string[];
+  /** Published public Community Machine packages (`@username/machine-slug`). */
+  readonly communityMachines?: readonly CommunityMachinePackage[];
+  /** Community machine IDs starred by the active user. */
+  readonly starredCommunityIds?: readonly string[];
 }
 
 const LEGACY_STORAGE_KEY_V2 = "hiyelx.studio.workspace.v2";
@@ -528,11 +565,14 @@ export function buildAuthLoginUrl(options: {
 export function createLocalDeveloperSession(options?: {
   readonly fullName?: string;
   readonly email?: string;
+  readonly username?: string;
   readonly roleTitle?: string;
 }): AuthSession {
   const now = new Date().toISOString();
   const cleanName = options?.fullName?.trim() || "Local Engineer";
   const cleanEmail = options?.email?.trim() || "engineer@local.hiyelx";
+  const cleanUsername =
+    normalizeUsername(options?.username || cleanEmail.split("@")[0] || "local-dev") || "local-dev";
   const cleanRole = options?.roleTitle?.trim() || "Local Workspace Owner";
   return {
     authenticated: true,
@@ -540,6 +580,7 @@ export function createLocalDeveloperSession(options?: {
     sessionOrigin: "http://127.0.0.1",
     profile: {
       userId: "usr-local-owner",
+      username: cleanUsername,
       fullName: cleanName,
       email: cleanEmail,
       avatarInitials: computeInitials(cleanName),
@@ -547,6 +588,7 @@ export function createLocalDeveloperSession(options?: {
       authMode: "local_developer",
       authProvider: "local",
       emailVerified: true,
+      acceptedTermsAt: now,
       preferences: {
         defaultPhysicsEngine: "kinematic",
         defaultMotionProfile: "toppra",
@@ -570,17 +612,24 @@ export function createLocalDeveloperSession(options?: {
 export function createGoogleAuthSession(options?: {
   readonly fullName?: string;
   readonly email?: string;
+  readonly username?: string;
+  readonly needsUsernameSetup?: boolean;
   readonly authOrigin?: string;
 }): AuthSession {
   const now = new Date().toISOString();
   const cleanName = options?.fullName?.trim() || "HIYELX User";
   const cleanEmail = options?.email?.trim() || "user@hiyelx.com";
+  const derivedUsername =
+    options?.username && options.username.trim()
+      ? normalizeUsername(options.username)
+      : deriveUniqueUsername(cleanEmail.split("@")[0] || cleanName, ["hiyelx"]);
   return {
     authenticated: true,
     issuedAt: now,
     sessionOrigin: options?.authOrigin ?? DEFAULT_AUTH_ORIGIN,
     profile: {
       userId: `usr-google-${slugifyName(cleanEmail.split("@")[0] ?? "owner")}`,
+      username: derivedUsername,
       fullName: cleanName,
       email: cleanEmail,
       avatarInitials: computeInitials(cleanName),
@@ -588,6 +637,8 @@ export function createGoogleAuthSession(options?: {
       authMode: "cloud_sso",
       authProvider: "google",
       emailVerified: true,
+      acceptedTermsAt: now,
+      ...(options?.needsUsernameSetup ? { needsUsernameSetup: true } : {}),
       preferences: {
         defaultPhysicsEngine: "mujoco",
         defaultMotionProfile: "toppra",
@@ -609,11 +660,14 @@ export function createGoogleAuthSession(options?: {
 }
 
 export function registerEmailAccount(options: {
-  readonly fullName: string;
+  readonly fullName?: string;
+  readonly username?: string;
   readonly email: string;
   readonly password: string;
   readonly roleTitle?: string;
+  readonly acceptedTerms?: boolean;
   readonly existingAccounts: readonly RegisteredEmailAccount[];
+  readonly takenUsernames?: readonly string[];
   readonly authOrigin?: string;
 }):
   | {
@@ -622,26 +676,55 @@ export function registerEmailAccount(options: {
       readonly session: AuthSession;
     }
   | { readonly ok: false; readonly error: string } {
-  const cleanName = options.fullName.trim();
   const cleanEmail = options.email.trim().toLowerCase();
-  if (!cleanName) return { ok: false, error: "Full name is required." };
   if (!cleanEmail.includes("@")) return { ok: false, error: "Please enter a valid email address." };
   if (options.password.length < 8) {
     return { ok: false, error: "Password must be at least 8 characters." };
+  }
+  if (options.acceptedTerms === false) {
+    return {
+      ok: false,
+      error: "You must agree to HIYELX's Terms of Use, Privacy Policy, and End User Agreement.",
+    };
   }
   if (options.existingAccounts.some((acc) => acc.email.toLowerCase() === cleanEmail)) {
     return { ok: false, error: "An account with this email already exists. Please sign in." };
   }
 
+  const allTaken = [
+    ...options.existingAccounts.map((a) => a.username),
+    ...(options.takenUsernames ?? []),
+    "hiyelx",
+  ];
+  let resolvedUsername: string;
+  if (options.username !== undefined) {
+    const check = validateUsername(options.username, allTaken);
+    if (!check.ok) return { ok: false, error: check.error };
+    resolvedUsername = check.username;
+  } else {
+    resolvedUsername = deriveUniqueUsername(
+      options.fullName?.trim() || cleanEmail.split("@")[0] || "developer",
+      allTaken,
+    );
+  }
+
+  const cleanName =
+    options.fullName?.trim() ||
+    resolvedUsername
+      .replace(/[-_]+/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+
   const now = new Date().toISOString();
-  const userId = `usr-email-${slugifyName(cleanEmail.split("@")[0] ?? "user")}-${Date.now().toString(36).slice(-3)}`;
+  const userId = `usr-email-${slugifyName(resolvedUsername)}-${Date.now().toString(36).slice(-3)}`;
   const roleTitle = options.roleTitle?.trim() || "Robotics Engineer";
   const account: RegisteredEmailAccount = {
     userId,
+    username: resolvedUsername,
     fullName: cleanName,
     email: cleanEmail,
     roleTitle,
     passwordDigest: digestLocalSecret(`${cleanEmail}:${options.password}`),
+    acceptedTermsAt: now,
     createdAt: now,
   };
   const session: AuthSession = {
@@ -650,6 +733,7 @@ export function registerEmailAccount(options: {
     sessionOrigin: options.authOrigin ?? DEFAULT_AUTH_ORIGIN,
     profile: {
       userId,
+      username: resolvedUsername,
       fullName: cleanName,
       email: cleanEmail,
       avatarInitials: computeInitials(cleanName),
@@ -657,6 +741,7 @@ export function registerEmailAccount(options: {
       authMode: "cloud_sso",
       authProvider: "email",
       emailVerified: true,
+      acceptedTermsAt: now,
       preferences: {
         defaultPhysicsEngine: "mujoco",
         defaultMotionProfile: "toppra",
@@ -694,7 +779,7 @@ export function signInEmailAccount(options: {
   if (match) {
     const expected = digestLocalSecret(`${cleanEmail}:${options.password}`);
     if (match.passwordDigest !== expected) {
-      return { ok: false, error: "Invalid email or password for this local account." };
+      return { ok: false, error: "Invalid email or password for this account." };
     }
     const now = new Date().toISOString();
     return {
@@ -705,6 +790,7 @@ export function signInEmailAccount(options: {
         sessionOrigin: options.authOrigin ?? DEFAULT_AUTH_ORIGIN,
         profile: {
           userId: match.userId,
+          username: match.username || deriveUniqueUsername(match.fullName, ["hiyelx"]),
           fullName: match.fullName,
           email: match.email,
           avatarInitials: computeInitials(match.fullName),
@@ -712,6 +798,7 @@ export function signInEmailAccount(options: {
           authMode: "cloud_sso",
           authProvider: "email",
           emailVerified: true,
+          acceptedTermsAt: match.acceptedTermsAt ?? match.createdAt,
           preferences: {
             defaultPhysicsEngine: "mujoco",
             defaultMotionProfile: "toppra",
@@ -728,6 +815,7 @@ export function signInEmailAccount(options: {
   const derivedName = (cleanEmail.split("@")[0] ?? "Engineer")
     .replace(/[._-]+/g, " ")
     .replace(/\b\w/g, (c) => c.toUpperCase());
+  const derivedUsername = deriveUniqueUsername(cleanEmail.split("@")[0] ?? "engineer", ["hiyelx"]);
   const now = new Date().toISOString();
   return {
     ok: true,
@@ -737,6 +825,7 @@ export function signInEmailAccount(options: {
       sessionOrigin: options.authOrigin ?? DEFAULT_AUTH_ORIGIN,
       profile: {
         userId: `usr-email-${slugifyName(cleanEmail.split("@")[0] ?? "user")}`,
+        username: derivedUsername,
         fullName: derivedName,
         email: cleanEmail,
         avatarInitials: computeInitials(derivedName),
@@ -744,6 +833,7 @@ export function signInEmailAccount(options: {
         authMode: "cloud_sso",
         authProvider: "email",
         emailVerified: true,
+        acceptedTermsAt: now,
         preferences: {
           defaultPhysicsEngine: "mujoco",
           defaultMotionProfile: "toppra",
@@ -759,18 +849,24 @@ export function signInEmailAccount(options: {
 export function createCloudSession(options: {
   readonly fullName: string;
   readonly email: string;
+  readonly username?: string;
   readonly roleTitle?: string;
   readonly authOrigin?: string;
 }): AuthSession {
   const now = new Date().toISOString();
   const cleanName = options.fullName.trim() || "HIYELX Engineer";
   const cleanEmail = options.email.trim() || "engineer@hiyelx.com";
+  const cleanUsername =
+    options.username && options.username.trim()
+      ? normalizeUsername(options.username)
+      : deriveUniqueUsername(cleanEmail.split("@")[0] || cleanName, ["hiyelx"]);
   return {
     authenticated: true,
     issuedAt: now,
     sessionOrigin: options.authOrigin ?? DEFAULT_AUTH_ORIGIN,
     profile: {
       userId: `usr-${slugifyName(cleanEmail.split("@")[0] ?? "engineer")}`,
+      username: cleanUsername,
       fullName: cleanName,
       email: cleanEmail,
       avatarInitials: computeInitials(cleanName),
@@ -778,6 +874,7 @@ export function createCloudSession(options: {
       authMode: "cloud_sso",
       authProvider: "email",
       emailVerified: true,
+      acceptedTermsAt: now,
       preferences: {
         defaultPhysicsEngine: "mujoco",
         defaultMotionProfile: "toppra",
@@ -906,9 +1003,23 @@ export function evaluateEffectiveRole(
 const ROLE_PERMISSIONS: Readonly<Record<RbacRole, ReadonlySet<RbacAction>>> = {
   workspace_owner: new Set<RbacAction>([
     "manage_workspace",
+    "manage_members",
     "manage_locations",
     "edit_config",
     "run_simulation",
+    "publish_community",
+    "promote_staging",
+    "promote_stable",
+    "observe_replay",
+    "trigger_safe_stop",
+  ]),
+  workspace_admin: new Set<RbacAction>([
+    "manage_workspace",
+    "manage_members",
+    "manage_locations",
+    "edit_config",
+    "run_simulation",
+    "publish_community",
     "promote_staging",
     "promote_stable",
     "observe_replay",
@@ -917,11 +1028,13 @@ const ROLE_PERMISSIONS: Readonly<Record<RbacRole, ReadonlySet<RbacAction>>> = {
   robotics_engineer: new Set<RbacAction>([
     "edit_config",
     "run_simulation",
+    "publish_community",
     "promote_staging",
     "observe_replay",
     "trigger_safe_stop",
   ]),
-  fleet_operator: new Set<RbacAction>(["observe_replay", "trigger_safe_stop"]),
+  fleet_operator: new Set<RbacAction>(["run_simulation", "observe_replay", "trigger_safe_stop"]),
+  viewer: new Set<RbacAction>(["observe_replay"]),
   machine_token: new Set<RbacAction>(["observe_replay"]),
 };
 
@@ -1309,6 +1422,8 @@ export function createDefaultWorkspacePlatformState(
       "tpl-hiyelx-kouros-s5",
       "tpl-hiyelx-laocoon-b8",
     ],
+    communityMachines: DEFAULT_COMMUNITY_MACHINES,
+    starredCommunityIds: [],
   };
 }
 
@@ -2181,10 +2296,39 @@ export function loadWorkspacePlatformState(
       return createDefaultWorkspacePlatformState(runtimeEnv);
     }
     const fallback = createDefaultWorkspacePlatformState(runtimeEnv);
+    const hydratedSession = parsed.session ?? fallback.session;
+    const normalizedSession: AuthSession =
+      hydratedSession.profile && !hydratedSession.profile.username
+        ? {
+            ...hydratedSession,
+            profile: {
+              ...hydratedSession.profile,
+              username: deriveUniqueUsername(
+                hydratedSession.profile.email.split("@")[0] || hydratedSession.profile.fullName,
+                ["hiyelx"],
+              ),
+            },
+          }
+        : hydratedSession;
+    const normalizedAccounts = (parsed.registeredAccounts ?? []).map((acc) =>
+      acc.username
+        ? acc
+        : {
+            ...acc,
+            username: deriveUniqueUsername(acc.email.split("@")[0] || acc.fullName, ["hiyelx"]),
+          },
+    );
+    const storedCommunity = parsed.communityMachines ?? [];
+    const mergedCommunity: CommunityMachinePackage[] = [...storedCommunity];
+    for (const builtin of DEFAULT_COMMUNITY_MACHINES) {
+      if (!mergedCommunity.some((pkg) => pkg.id === builtin.id || pkg.ref === builtin.ref)) {
+        mergedCommunity.push(builtin);
+      }
+    }
     return {
-      session: parsed.session ?? fallback.session,
+      session: normalizedSession,
       onboardingRequired: parsed.onboardingRequired ?? false,
-      registeredAccounts: parsed.registeredAccounts ?? [],
+      registeredAccounts: normalizedAccounts,
       workspaces: parsed.workspaces,
       activeWorkspaceId: parsed.activeWorkspaceId,
       locations: parsed.locations ?? fallback.locations,
@@ -2192,6 +2336,8 @@ export function loadWorkspacePlatformState(
       fragments: parsed.fragments ?? fallback.fragments,
       rolloutAudit: parsed.rolloutAudit ?? fallback.rolloutAudit,
       favoriteTemplateIds: parsed.favoriteTemplateIds ?? fallback.favoriteTemplateIds ?? [],
+      communityMachines: mergedCommunity,
+      starredCommunityIds: parsed.starredCommunityIds ?? [],
     };
   } catch {
     return createDefaultWorkspacePlatformState(runtimeEnv);

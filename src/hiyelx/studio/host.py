@@ -49,6 +49,7 @@ from hiyelx.studio.application import (
     list_sessions,
 )
 from hiyelx.studio.machine_bridge import LiveMachineControlStore, MachineBridgeError
+from hiyelx.studio.observe_proof import ObserveProofError, ObserveProofStore
 from hiyelx.studio.replay import ReplayRunSummary, ReplayTimeline
 from hiyelx.studio.telemetry import (
     DEFAULT_TELEMETRY_BUFFER_LIMIT,
@@ -70,6 +71,7 @@ MAX_REPLAY_RESPONSE_BYTES = 131_072
 MAX_STATIC_RESPONSE_BYTES = 65_536
 MAX_WEB_APP_ASSET_BYTES = 8_388_608
 MAX_LIBRARY_IMPORT_REQUEST_BYTES = 24 * 1024 * 1024
+MAX_WORKSPACE_SNAPSHOT_BYTES = 512 * 1024
 REQUEST_READ_TIMEOUT_SECONDS = 3.0
 APPLICATION_TIMEOUT_SECONDS = 4.0
 LIFECYCLE_TIMEOUT_SECONDS = 3.0
@@ -84,6 +86,10 @@ _RUN_ID_PATTERN = re.compile(
 )
 _MOTION_PLAN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 _WEB_APP_ASSET_NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_ALLOWED_ORIGIN_PATTERN = re.compile(
+    r"^(https://[a-z0-9][a-z0-9.-]{0,251}[a-z0-9](?::\d{1,5})?|"
+    r"http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?)$"
+)
 _WEB_APP_CONTENT_TYPES: Mapping[str, str] = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -108,6 +114,7 @@ _STATIC_ROUTES: Mapping[str, tuple[str, str]] = {
 }
 _STATUS_REASONS = {
     200: "OK",
+    204: "No Content",
     400: "Bad Request",
     403: "Forbidden",
     404: "Not Found",
@@ -256,13 +263,29 @@ class StudioHost:
         get_run_replay_fn: RunReplayReader | None = None,
         motion_plan_dir: Path | None = None,
         library_root: Path | None = None,
+        hil_reports_dir: Path | None = None,
+        allowed_origins: tuple[str, ...] = (),
+        workspace_store_path: Path | None = None,
         stream_interval_seconds: float = 0.5,
         stream_rate_hz: float | None = None,
         max_stream_events: int | None = None,
     ) -> None:
         if isinstance(port, bool) or not (0 <= port <= 65535):
             raise StudioHostConfigurationError
+        normalized_origins: list[str] = []
+        for raw_origin in allowed_origins:
+            cleaned = raw_origin.strip().rstrip("/")
+            if not cleaned or _ALLOWED_ORIGIN_PATTERN.fullmatch(cleaned) is None:
+                raise StudioHostConfigurationError
+            if cleaned not in normalized_origins:
+                normalized_origins.append(cleaned)
         self._requested_port = port
+        self._allowed_origins: frozenset[str] = frozenset(normalized_origins)
+        self._workspace_store_path = (
+            workspace_store_path.expanduser()
+            if workspace_store_path is not None
+            else (Path.home() / ".hiyelx" / "studio" / "workspace.json")
+        )
         self._asset_root = _validate_asset_root(asset_root)
         self._web_app_root = None if web_app_root is None else _validate_asset_root(web_app_root)
         self._motion_plan_dir = motion_plan_dir
@@ -293,6 +316,7 @@ class StudioHost:
         self._capability: str | None = None
         self._forge_sessions = ForgeSessionManager(library_root=self._library_root)
         self._machine_control = LiveMachineControlStore()
+        self._observe_proof = ObserveProofStore(hil_reports_dir=hil_reports_dir)
 
     @property
     def address(self) -> tuple[str, int]:
@@ -499,6 +523,50 @@ class StudioHost:
         origin_failure = self._validate_origin(request.headers)
         if origin_failure is not None:
             return origin_failure
+        cors_origin = self._matched_allowed_origin(request.headers)
+        if request.method == "OPTIONS":
+            if cors_origin is None or not request.target.startswith("/api/v1/"):
+                return _error_response(
+                    "method_not_allowed",
+                    extra_headers=(("Allow", "GET, HEAD"),),
+                )
+            return _Response(
+                204,
+                "text/plain; charset=utf-8",
+                b"",
+                extra_headers=(
+                    ("Access-Control-Allow-Origin", cors_origin),
+                    ("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS"),
+                    (
+                        "Access-Control-Allow-Headers",
+                        f"{CAPABILITY_HEADER}, Content-Type",
+                    ),
+                    ("Access-Control-Allow-Private-Network", "true"),
+                    ("Access-Control-Max-Age", "300"),
+                    ("Vary", "Origin"),
+                ),
+            )
+        response = await self._dispatch_request(request)
+        if cors_origin is not None:
+            return _with_cors_headers(response, cors_origin)
+        return response
+
+    async def _dispatch_request(self, request: _Request) -> _Response:
+        if request.target == "/api/v1/workspace-snapshot":
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            if request.method in {"GET", "HEAD"}:
+                return await asyncio.to_thread(self._workspace_snapshot_get_response)
+            if request.method == "POST":
+                return await asyncio.to_thread(
+                    self._workspace_snapshot_save_response,
+                    request.body,
+                )
+            return _error_response(
+                "method_not_allowed",
+                extra_headers=(("Allow", "GET, HEAD, POST"),),
+            )
+
         if request.target == "/api/v1/simulation/forge":
             if request.method != "POST":
                 return _error_response(
@@ -528,6 +596,16 @@ class StudioHost:
             if not self._valid_capability(request.headers):
                 return _error_response("request_rejected")
             return await asyncio.to_thread(self._policy_shield_rpc_response, request.body)
+
+        if request.target == "/api/v1/observe/hil-compare":
+            if request.method != "POST":
+                return _error_response(
+                    "method_not_allowed",
+                    extra_headers=(("Allow", "POST"),),
+                )
+            if not self._valid_capability(request.headers):
+                return _error_response("request_rejected")
+            return await asyncio.to_thread(self._observe_hil_compare_rpc_response, request.body)
 
         if request.target == "/api/v1/machine/command":
             if request.method != "POST":
@@ -594,6 +672,7 @@ class StudioHost:
             "/api/v1/motion/plans",
             "/api/v1/simulation/capabilities",
             "/api/v1/machine/state",
+            "/api/v1/observe/proof",
         }
         prefix = "/api/v1/sessions/"
         suffix = "/preview"
@@ -660,6 +739,11 @@ class StudioHost:
         if request.target == "/api/v1/machine/state":
             return _json_response(
                 self._machine_control.snapshot(schema_version=STUDIO_SCHEMA_VERSION)
+            )
+        if request.target == "/api/v1/observe/proof":
+            return _json_response(
+                self._observe_proof.snapshot(schema_version=STUDIO_SCHEMA_VERSION),
+                max_bytes=MAX_REPLAY_RESPONSE_BYTES,
             )
         if motion_plan_id is not None:
             if _MOTION_PLAN_ID_PATTERN.fullmatch(motion_plan_id) is None:
@@ -780,7 +864,30 @@ class StudioHost:
             return _error_response("invalid_request")
         except Exception:
             return _error_response("application_error")
+        self._observe_proof.record_shield_rpc_result(result)
         return _json_response(result, max_bytes=MAX_API_RESPONSE_BYTES)
+
+    def _observe_hil_compare_rpc_response(self, body: bytes) -> _Response:
+        if not body:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        try:
+            result = self._observe_proof.handle_hil_compare_rpc(
+                cast(Mapping[str, object], decoded),
+                schema_version=STUDIO_SCHEMA_VERSION,
+            )
+        except ObserveProofError as error:
+            if error.code in _ERRORS:
+                return _error_response(error.code)
+            return _error_response("invalid_request")
+        except Exception:
+            return _error_response("application_error")
+        return _json_response(result, max_bytes=MAX_REPLAY_RESPONSE_BYTES)
 
     def _machine_command_rpc_response(self, body: bytes) -> _Response:
         if not body:
@@ -979,14 +1086,101 @@ class StudioHost:
             return _error_response("host_rejected")
         return None
 
+    def _matched_allowed_origin(
+        self,
+        headers: Mapping[str, tuple[str, ...]],
+    ) -> str | None:
+        values = headers.get("origin", ())
+        if len(values) == 1 and values[0] in self._allowed_origins:
+            return values[0]
+        return None
+
     def _validate_origin(
         self,
         headers: Mapping[str, tuple[str, ...]],
     ) -> _Response | None:
         values = headers.get("origin", ())
-        if len(values) > 1 or (values and values[0] != self.origin):
+        if len(values) > 1:
+            return _error_response("request_rejected")
+        if values and values[0] != self.origin and values[0] not in self._allowed_origins:
             return _error_response("request_rejected")
         return None
+
+    def _workspace_snapshot_get_response(self) -> _Response:
+        store = self._workspace_store_path
+        try:
+            if store.is_symlink():
+                return _error_response("request_rejected")
+            if not store.is_file():
+                return _json_response(
+                    {
+                        "exists": False,
+                        "schema_version": STUDIO_SCHEMA_VERSION,
+                        "snapshot": None,
+                    }
+                )
+            raw = store.read_bytes()
+            if len(raw) > MAX_WORKSPACE_SNAPSHOT_BYTES:
+                return _error_response("application_error")
+            decoded: object = json.loads(raw.decode("utf-8"))
+            if not isinstance(decoded, Mapping):
+                return _error_response("application_error")
+            return _json_response(
+                {
+                    "exists": True,
+                    "schema_version": STUDIO_SCHEMA_VERSION,
+                    "snapshot": cast(Mapping[str, object], decoded),
+                },
+                max_bytes=MAX_WORKSPACE_SNAPSHOT_BYTES + 1024,
+            )
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("application_error")
+
+    def _workspace_snapshot_save_response(self, body: bytes) -> _Response:
+        if not body or len(body) > MAX_WORKSPACE_SNAPSHOT_BYTES:
+            return _error_response("invalid_request")
+        try:
+            decoded: object = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _error_response("invalid_request")
+        if not isinstance(decoded, Mapping):
+            return _error_response("invalid_request")
+        store = self._workspace_store_path
+        try:
+            if store.is_symlink():
+                return _error_response("request_rejected")
+            store.parent.mkdir(parents=True, exist_ok=True)
+            encoded = (
+                json.dumps(
+                    cast(Mapping[str, object], decoded),
+                    allow_nan=False,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8")
+            if len(encoded) > MAX_WORKSPACE_SNAPSHOT_BYTES:
+                return _error_response("request_too_large")
+            tmp_path = store.with_suffix(".tmp")
+            if tmp_path.is_symlink():
+                return _error_response("request_rejected")
+            fd = os.open(
+                str(tmp_path),
+                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+                0o600,
+            )
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
+            os.replace(tmp_path, store)
+            return _json_response(
+                {
+                    "bytes": len(encoded),
+                    "saved": True,
+                    "schema_version": STUDIO_SCHEMA_VERSION,
+                }
+            )
+        except (OSError, ValueError):
+            return _error_response("application_error")
 
     def _valid_capability(self, headers: Mapping[str, tuple[str, ...]]) -> bool:
         expected = self._capability
@@ -1234,12 +1428,22 @@ async def _read_request(reader: asyncio.StreamReader) -> _Request:
                 "/api/v1/policy/shield",
                 "/api/v1/library/designs",
                 "/api/v1/machine/command",
+                "/api/v1/observe/hil-compare",
+                "/api/v1/workspace-snapshot",
             }:
                 raise _RequestInvalid
             max_body_bytes = (
                 MAX_LIBRARY_IMPORT_REQUEST_BYTES
                 if target == "/api/v1/library/designs"
-                else 65536
+                else (
+                    MAX_WORKSPACE_SNAPSHOT_BYTES
+                    if target == "/api/v1/workspace-snapshot"
+                    else (
+                        MAX_REPLAY_RESPONSE_BYTES
+                        if target == "/api/v1/observe/hil-compare"
+                        else 65536
+                    )
+                )
             )
             if length > max_body_bytes:
                 raise _RequestTooLarge
@@ -1282,7 +1486,10 @@ async def _write_response(
         f"Content-Length: {len(response.body)}",
         "Connection: close",
     ]
+    extra_names = {name.lower() for name, _ in response.extra_headers}
     for name, value in _SECURITY_HEADERS:
+        if name.lower() in extra_names:
+            continue
         effective = (
             response.csp_override
             if name == "Content-Security-Policy" and response.csp_override is not None
@@ -1293,6 +1500,22 @@ async def _write_response(
     head = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
     writer.write(head if suppress_body else head + response.body)
     await writer.drain()
+
+
+def _with_cors_headers(response: _Response, allowed_origin: str) -> _Response:
+    cors_headers: tuple[tuple[str, str], ...] = (
+        ("Access-Control-Allow-Origin", allowed_origin),
+        ("Access-Control-Allow-Private-Network", "true"),
+        ("Cross-Origin-Resource-Policy", "cross-origin"),
+        ("Vary", "Origin"),
+    )
+    return _Response(
+        response.status,
+        response.content_type,
+        response.body,
+        extra_headers=(*response.extra_headers, *cors_headers),
+        csp_override=response.csp_override,
+    )
 
 
 def _json_response(

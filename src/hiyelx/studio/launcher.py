@@ -10,12 +10,30 @@ import tempfile
 import webbrowser
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from hiyelx.studio.host import StudioHost
+
+STUDIO_WEB_DIST_DIRNAME = "web_dist"
+StudioWebBundleMode = Literal[
+    "explicit",
+    "bundled_wheel",
+    "repo_dist",
+    "cwd_dist",
+    "embedded_fallback",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class StudioWebBundleResolution:
+    """Resolved HIYELX Studio web bundle location and origin mode."""
+
+    mode: StudioWebBundleMode
+    root: Path | None
 
 STUDIO_ASSET_NAMES = (
     "index.html",
@@ -71,20 +89,48 @@ class StudioHostHandle(Protocol):
 StudioHostFactory = Callable[[Path], StudioHostHandle]
 
 
+def _is_safe_web_bundle_dir(candidate: Path) -> bool:
+    try:
+        if candidate.is_symlink() or not candidate.is_dir():
+            return False
+        index_file = candidate / "index.html"
+        return not index_file.is_symlink() and index_file.is_file()
+    except OSError:
+        return False
+
+
+def resolve_web_app_bundle(
+    app_dir: Path | None = None,
+    *,
+    package_root: Path | None = None,
+    repo_root: Path | None = None,
+    cwd: Path | None = None,
+) -> StudioWebBundleResolution:
+    """Resolve a built HIYELX Studio web console bundle and report its source mode."""
+    if app_dir is not None:
+        explicit_candidate = app_dir.expanduser()
+        if _is_safe_web_bundle_dir(explicit_candidate):
+            return StudioWebBundleResolution(mode="explicit", root=explicit_candidate.resolve())
+        return StudioWebBundleResolution(mode="embedded_fallback", root=None)
+
+    studio_pkg_root = Path(__file__).resolve().parent if package_root is None else package_root
+    checkout_root = Path(__file__).resolve().parents[3] if repo_root is None else repo_root
+    working_dir = Path.cwd() if cwd is None else cwd
+
+    candidates: tuple[tuple[StudioWebBundleMode, Path], ...] = (
+        ("bundled_wheel", studio_pkg_root / STUDIO_WEB_DIST_DIRNAME),
+        ("repo_dist", checkout_root / "studio-app" / "apps" / "desktop" / "dist"),
+        ("cwd_dist", working_dir / "studio-app" / "apps" / "desktop" / "dist"),
+    )
+    for mode, candidate in candidates:
+        if _is_safe_web_bundle_dir(candidate):
+            return StudioWebBundleResolution(mode=mode, root=candidate.resolve())
+    return StudioWebBundleResolution(mode="embedded_fallback", root=None)
+
+
 def resolve_web_app_root(app_dir: Path | None = None) -> Path | None:
     """Resolve a built HIYELX Studio web console directory when present."""
-    candidates: list[Path] = []
-    if app_dir is not None:
-        candidates.append(app_dir.expanduser().resolve())
-    else:
-        repo_dist = Path(__file__).resolve().parents[3] / "studio-app" / "apps" / "desktop" / "dist"
-        candidates.append(repo_dist)
-        cwd_dist = Path.cwd() / "studio-app" / "apps" / "desktop" / "dist"
-        candidates.append(cwd_dist)
-    for candidate in candidates:
-        if candidate.is_dir() and (candidate / "index.html").is_file():
-            return candidate
-    return None
+    return resolve_web_app_bundle(app_dir).root
 
 
 def _write_credentials_file_sync(path: Path, credentials: dict[str, str]) -> None:
@@ -115,23 +161,26 @@ async def launch_studio(
     web_app_root: Path | None = None,
     port: int = 0,
     credentials_path: Path | None = None,
+    allowed_origins: tuple[str, ...] = (),
 ) -> None:
     """Run one foreground Studio Host from private installed-asset copies."""
     opener = _open_default_browser if browser_opener is None else browser_opener
     factory: StudioHostFactory
     if host_factory is not None:
         factory = host_factory
-    elif web_app_root is None and port == 0:
+    elif web_app_root is None and port == 0 and not allowed_origins:
         factory = StudioHost
     else:
         resolved_web_root = web_app_root
         requested_port = port
+        configured_origins = allowed_origins
 
         def _configured_factory(asset_root: Path) -> StudioHostHandle:
             return StudioHost(
                 asset_root,
                 port=requested_port,
                 web_app_root=resolved_web_root,
+                allowed_origins=configured_origins,
             )
 
         factory = _configured_factory

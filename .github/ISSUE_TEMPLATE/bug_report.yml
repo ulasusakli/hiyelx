@@ -1,22 +1,23 @@
 name: Bug Report
-description: Report a reproducible bug in HIYELX Runtime, Frame System, Motion, Forge, Python SDK, or Studio
+description: Report a reproducible bug in HIYELX Runtime, Studio, Hub, or Python SDK & CLI
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: dropdown
     id: module
     attributes:
-      label: Pre-Seed Module
+      label: Product / Runtime Module
       options:
-        - "M1 · Core Runtime & Safety (RuntimeManager, safe_stop, history.sqlite3)"
-        - "M2 · HAL & Physical Drivers (Motor/Sensor HAL, XL430, External SDK)"
-        - "M3 · Config v2/v3 & Frame System (robot.yaml, hiyelx.yaml, FrameTree)"
-        - "M4 · Design Registry & Calibration (RobotDesign, LibraryProvider, bind_to)"
-        - "M5 · Kinematics & Motion Engine (HIYELXSolver, MultiLimb, BiRRT/TOPP-RA)"
-        - "M6 · Simulation Engines (HIYELX Pulse 50 Hz / HIYELX Forge 500 Hz MuJoCo)"
-        - "M7 · hiyelx.Machine Python SDK & Loopback Bridge"
-        - "M8 · Embodied AI & Safety (PolicyShield, LeRobot v2.1, HIYELX Cortex)"
-        - "M9 · HIYELX Studio (Fleet, Configure, Motion, Simulate, Observe)"
+        - "HIYELX Kernel (RuntimeManager, Kahn DAG, Config v2/v3, hiyelx probe/run)"
+        - "HIYELX Bridge (HAL, CalibratedMotor, XL430/STS3215/Sensors, Driver SDK)"
+        - "HIYELX Shield (PolicyShield, CommandArbitrator, safe_stop)"
+        - "HIYELX Motion (FrameTree, HIYELXSolver, MultiLimb, BiRRT/CHOMP/TOPP-RA)"
+        - "HIYELX Pulse & Forge (50 Hz Kinematics / 500 Hz MuJoCo Physics & DR CI)"
+        - "HIYELX Cortex (PolicyProtocol, PolicyRunner, ONNX / LeRobot adapters)"
+        - "HIYELX Ledger (history.sqlite3, LeRobot v2.1, gRPC, HTTP/SSE, MCP)"
+        - "HIYELX Studio (Configure, Connect, Operate, Observe, HIYELX Praxis)"
+        - "HIYELX Hub (RobotDesign Registry, SO-101/UR5e twins, physics_profile)"
+        - "HIYELX SDK & CLI (HiyelxProgram, hiyelx.Machine, packaging)"
     validations:
       required: true
 
@@ -32,14 +33,15 @@ body:
     id: repro
     attributes:
       label: Minimal Reproduction
-      description: CLI commands, `robot.yaml` / `hiyelx.yaml` snippet, `hiyelx.Machine` script, or Studio steps.
+      description: CLI commands, `robot.yaml` / `hiyelx.yaml` snippet, `HiyelxProgram` / `hiyelx.Machine` script, or Studio steps.
     validations:
       required: true
 
-  - type: input
+  - type: textarea
     id: env
     attributes:
-      label: Environment
-      placeholder: "e.g. macOS 15 arm64, Python 3.12, Node 24, hiyelx v1.2.5"
+      label: Environment (`hiyelx probe`)
+      description: Paste the output of `uv run hiyelx probe` (or OS, Python, Node, and HIYELX version).
+      placeholder: "uv run hiyelx probe"
     validations:
       required: true

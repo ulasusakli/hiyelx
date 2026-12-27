@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertOctagon,
@@ -11,15 +11,25 @@ import {
   Pause,
   Play,
   Radio,
+  RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   Trash2,
+  Upload,
   Wifi,
   WifiOff,
   X,
 } from "lucide-react";
-import type { LiveMachineState } from "@hiyelx/api-client";
+import {
+  hilComparisonReportSchema,
+  type HilComparisonReport,
+  type LiveMachineState,
+  type ObserveProofResponse,
+  type ShieldInterventionEvent,
+} from "@hiyelx/api-client";
 import {
   classifyFault,
   type StructuredLogRecord,
@@ -116,6 +126,10 @@ export function MonitorView({
   liveExternalState,
   liveMachineSamples = [],
   logs = [],
+  observeProof = null,
+  localHilReports = [],
+  onRefreshObserveProof,
+  onImportHilReport,
   onClearTelemetry,
   onClearLogs,
   onOpenConnect,
@@ -129,6 +143,10 @@ export function MonitorView({
   readonly liveExternalState?: LiveMachineState | null;
   readonly liveMachineSamples?: readonly LiveMachineTelemetrySample[];
   readonly logs?: readonly StructuredLogRecord[];
+  readonly observeProof?: ObserveProofResponse | null;
+  readonly localHilReports?: readonly HilComparisonReport[];
+  readonly onRefreshObserveProof?: () => void;
+  readonly onImportHilReport?: (report: HilComparisonReport) => void;
   readonly onClearTelemetry?: () => void;
   readonly onClearLogs?: () => void;
   readonly onOpenConnect?: () => void;
@@ -145,6 +163,15 @@ export function MonitorView({
   const [correlationFilter, setCorrelationFilter] = useState("");
   const [logQuery, setLogQuery] = useState("");
   const [copiedJsonl, setCopiedJsonl] = useState(false);
+
+  // Observe Proof Cards (HIYELX Shield timeline & HIL Real-to-Sim RMSE)
+  const [shieldVerdictFilter, setShieldVerdictFilter] = useState<
+    "ALL" | ShieldInterventionEvent["verdict"]
+  >("ALL");
+  const [selectedHilIdx, setSelectedHilIdx] = useState(0);
+  const [hilImportError, setHilImportError] = useState<string | null>(null);
+  const [importedHilReports, setImportedHilReports] = useState<readonly HilComparisonReport[]>([]);
+  const hilFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSamples = paused && frozenLiveSamples ? frozenLiveSamples : liveMachineSamples;
   const latestSample = activeSamples[activeSamples.length - 1] ?? null;
@@ -232,6 +259,65 @@ export function MonitorView({
     }
     return list;
   }, [logs]);
+
+  const shieldSummary = observeProof?.shield_timeline.summary ?? {
+    total_evaluations: 0,
+    allow_count: 0,
+    clipped_count: 0,
+    safe_stop_count: 0,
+    max_latency_ms: 0,
+  };
+  const shieldEvents = useMemo(
+    () => observeProof?.shield_timeline.events ?? [],
+    [observeProof],
+  );
+  const filteredShieldEvents = useMemo(
+    () =>
+      shieldVerdictFilter === "ALL"
+        ? shieldEvents
+        : shieldEvents.filter((ev) => ev.verdict === shieldVerdictFilter),
+    [shieldEvents, shieldVerdictFilter],
+  );
+
+  const mergedHilReports = useMemo(() => {
+    const out: HilComparisonReport[] = [];
+    const seen = new Set<string>();
+    for (const report of [
+      ...importedHilReports,
+      ...localHilReports,
+      ...(observeProof?.hil_reports ?? []),
+    ]) {
+      const key = `${report.robot_id}:${report.profile_name}:${report.sample_count}:${report.overall_position_rmse_deg}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(report);
+    }
+    return out;
+  }, [importedHilReports, localHilReports, observeProof]);
+
+  const activeHilReport =
+    mergedHilReports[Math.min(selectedHilIdx, Math.max(0, mergedHilReports.length - 1))] ?? null;
+
+  async function handleHilReportFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const raw: unknown = JSON.parse(text);
+      const parsed = hilComparisonReportSchema.safeParse(raw);
+      if (!parsed.success) {
+        setHilImportError("Selected file is not a valid HIYELX hil-compare JSON report.");
+        return;
+      }
+      setHilImportError(null);
+      setImportedHilReports((prev) => [parsed.data, ...prev].slice(0, 10));
+      setSelectedHilIdx(0);
+      onImportHilReport?.(parsed.data);
+    } catch {
+      setHilImportError("Could not parse HIL report JSON file.");
+    }
+  }
 
   function handleTogglePause() {
     if (paused) {
@@ -655,6 +741,386 @@ export function MonitorView({
                   </div>
                 </div>
               ) : null}
+            </div>
+          </div>
+        </div>
+
+        {/* =================================================================
+            SECTION 1.5: HIYELX SHIELD TIMELINE & HIL REAL-TO-SIM RMSE PROOF
+            ================================================================= */}
+        <div
+          aria-label="Safety and Sim-to-Real Verification"
+          className="grid grid-cols-1 gap-4 lg:grid-cols-12"
+        >
+          {/* Left 6 cols: Live HIYELX Shield Intervention Timeline */}
+          <div
+            aria-label="HIYELX Shield Intervention Timeline"
+            className={studioCardClass(false, "flex flex-col overflow-hidden lg:col-span-6")}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <ShieldCheck
+                  className={`h-3.5 w-3.5 ${
+                    shieldSummary.safe_stop_count > 0 ? "text-rose-600" : "text-emerald-600"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                  HIYELX Shield Timeline
+                </span>
+                <StatusBadge
+                  tone={
+                    shieldSummary.safe_stop_count > 0
+                      ? "error"
+                      : shieldSummary.clipped_count > 0
+                        ? "warning"
+                        : "success"
+                  }
+                >
+                  {shieldSummary.safe_stop_count > 0
+                    ? `${shieldSummary.safe_stop_count} Safe-Stop${shieldSummary.safe_stop_count === 1 ? "" : "s"}`
+                    : shieldSummary.clipped_count > 0
+                      ? `${shieldSummary.clipped_count} Clipped`
+                      : `${shieldSummary.total_evaluations} Checked`}
+                </StatusBadge>
+              </div>
+              {onRefreshObserveProof && (
+                <button
+                  type="button"
+                  aria-label="Refresh Observe proof telemetry"
+                  onClick={onRefreshObserveProof}
+                  className={studioButtonClass("ghost", "xs")}
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  Refresh
+                </button>
+              )}
+            </div>
+
+            {/* KPI Strip */}
+            <div className="grid grid-cols-4 divide-x divide-[#eceef1] border-b border-[#eceef1] bg-white font-mono text-[10px]">
+              <div className="px-3 py-2">
+                <span className="block text-[8.5px] text-slate-400 uppercase">Allow</span>
+                <strong className="text-xs text-emerald-700 tabular-nums">
+                  {shieldSummary.allow_count}
+                </strong>
+              </div>
+              <div className="px-3 py-2">
+                <span className="block text-[8.5px] text-slate-400 uppercase">Clipped</span>
+                <strong className="text-xs text-amber-700 tabular-nums">
+                  {shieldSummary.clipped_count}
+                </strong>
+              </div>
+              <div className="px-3 py-2">
+                <span className="block text-[8.5px] text-slate-400 uppercase">Safe-Stop</span>
+                <strong className="text-xs text-rose-700 tabular-nums">
+                  {shieldSummary.safe_stop_count}
+                </strong>
+              </div>
+              <div className="px-3 py-2">
+                <span className="block text-[8.5px] text-slate-400 uppercase">Peak Gate</span>
+                <strong className="text-xs text-[#111317] tabular-nums">
+                  {shieldSummary.max_latency_ms.toFixed(2)} ms
+                </strong>
+              </div>
+            </div>
+
+            {/* Verdict Filter Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-3 py-1.5">
+              <div role="group" aria-label="Shield verdict filters" className="flex items-center gap-1">
+                {(
+                  [
+                    { id: "ALL" as const, label: `All (${shieldEvents.length})` },
+                    { id: "safe_stop" as const, label: "Safe-Stop" },
+                    { id: "clipped" as const, label: "Clipped" },
+                    { id: "allow" as const, label: "Allow" },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    aria-pressed={shieldVerdictFilter === pill.id}
+                    onClick={() => setShieldVerdictFilter(pill.id)}
+                    className={`rounded-md px-2 py-0.5 font-mono text-[9px] font-semibold transition ${
+                      shieldVerdictFilter === pill.id
+                        ? pill.id === "safe_stop"
+                          ? "bg-rose-600 text-white"
+                          : pill.id === "clipped"
+                            ? "bg-amber-600 text-white"
+                            : "bg-[#111317] text-white"
+                        : "bg-white text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[9.5px] text-slate-400">
+                Best-effort software gate (non-certified)
+              </span>
+            </div>
+
+            {/* Live Verdict Timeline */}
+            <div className="max-h-[250px] min-h-[168px] flex-1 overflow-y-auto overscroll-contain p-3">
+              {filteredShieldEvents.length === 0 ? (
+                <div className="flex h-full min-h-[144px] flex-col items-center justify-center rounded-xl border border-dashed border-[#d6dae0] bg-[#fafafa] p-4 text-center">
+                  <p className="text-xs font-semibold text-slate-700">
+                    {shieldEvents.length === 0
+                      ? "No HIYELX Shield verdicts recorded yet"
+                      : "No verdicts match the selected filter"}
+                  </p>
+                  <p className="mt-1 max-w-sm text-[11px] leading-relaxed text-slate-400">
+                    Run <code className="font-mono text-[10px]">hiyelx policy test</code> or invoke{" "}
+                    <code className="font-mono text-[10px]">POST /api/v1/policy/shield</code> via
+                    Cortex / StudioHost to audit live allow, clip, and safe-stop interventions here.
+                  </p>
+                </div>
+              ) : (
+                <ul className="space-y-2">
+                  {filteredShieldEvents.map((ev) => {
+                    const tone =
+                      ev.verdict === "safe_stop"
+                        ? "border-rose-200 bg-rose-50/40"
+                        : ev.verdict === "clipped"
+                          ? "border-amber-200 bg-amber-50/40"
+                          : "border-emerald-200/80 bg-emerald-50/30";
+                    const badge =
+                      ev.verdict === "safe_stop"
+                        ? "bg-rose-100 text-rose-800"
+                        : ev.verdict === "clipped"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-800";
+                    return (
+                      <li
+                        key={ev.event_id}
+                        className={`rounded-xl border px-3 py-2 text-[11px] ${tone}`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[9.5px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`rounded px-1.5 py-0.5 font-bold uppercase ${badge}`}>
+                              {ev.verdict}
+                            </span>
+                            <span className="font-semibold text-[#111317]">{ev.policy_id}</span>
+                            <span className="text-slate-400">· {ev.scenario}</span>
+                          </div>
+                          <span className="text-slate-500 tabular-nums">
+                            #{ev.sequence} · {ev.latency_ms.toFixed(2)} ms
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[9.5px] text-slate-600 tabular-nums">
+                          <span>robot: {ev.robot_id}</span>
+                          <span>clearance: {(ev.min_clearance_m * 1000).toFixed(1)} mm</span>
+                          <span>torque: {(ev.peak_torque_ratio * 100).toFixed(0)}%</span>
+                          {ev.clipped_joints.length > 0 && (
+                            <span className="text-amber-800">
+                              clipped: {ev.clipped_joints.join(", ")}
+                            </span>
+                          )}
+                        </div>
+                        {ev.violation_codes.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                            {ev.violation_codes.map((code, idx) => (
+                              <span
+                                key={`${ev.event_id}-${code}-${idx}`}
+                                className="rounded bg-rose-100/90 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-rose-800"
+                              >
+                                {code}
+                              </span>
+                            ))}
+                            {ev.violation_messages[0] && (
+                              <span className="text-[10.5px] text-rose-900">
+                                {ev.violation_messages[0]}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          {/* Right 6 cols: HIL Real-to-Sim RMSE Calibration Evidence Card */}
+          <div
+            aria-label="HIL Real-to-Sim RMSE Evidence"
+            className={studioCardClass(false, "flex flex-col overflow-hidden lg:col-span-6")}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                  HIL Real-to-Sim RMSE
+                </span>
+                {activeHilReport && (
+                  <StatusBadge tone={activeHilReport.passed ? "success" : "error"}>
+                    {activeHilReport.passed ? "PASS" : "FAIL"} ·{" "}
+                    {activeHilReport.overall_position_rmse_deg.toFixed(2)}°
+                  </StatusBadge>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {mergedHilReports.length > 1 && (
+                  <select
+                    aria-label="Select HIL comparison report"
+                    className="rounded-md border border-[#e2e5e9] bg-white px-2 py-1 font-mono text-[9.5px] text-[#111317]"
+                    value={Math.min(selectedHilIdx, mergedHilReports.length - 1)}
+                    onChange={(e) => setSelectedHilIdx(Number(e.target.value))}
+                  >
+                    {mergedHilReports.map((rep, idx) => (
+                      <option
+                        key={`${rep.robot_id}-${rep.profile_name}-${idx}`}
+                        value={idx}
+                      >
+                        {rep.robot_id} · {rep.overall_position_rmse_deg.toFixed(2)}°
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  ref={hilFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  aria-label="Upload HIL comparison report JSON"
+                  className="hidden"
+                  onChange={handleHilReportFileChange}
+                />
+                <button
+                  type="button"
+                  onClick={() => hilFileInputRef.current?.click()}
+                  className={studioButtonClass("secondary", "xs")}
+                >
+                  <Upload className="h-3 w-3" aria-hidden="true" />
+                  Import Report JSON
+                </button>
+              </div>
+            </div>
+
+            {hilImportError && (
+              <div className="border-b border-rose-200 bg-rose-50 px-4 py-1.5 text-[10.5px] font-medium text-rose-800">
+                {hilImportError}
+              </div>
+            )}
+
+            <div className="flex-1 p-3.5">
+              {activeHilReport === null ? (
+                <div className="flex h-full min-h-[212px] flex-col items-center justify-center rounded-xl border border-dashed border-[#d6dae0] bg-[#fafafa] p-5 text-center">
+                  <p className="text-xs font-semibold text-slate-700">
+                    No HIL Real-to-Sim RMSE Report Loaded
+                  </p>
+                  <p className="mt-1 max-w-md text-[11px] leading-relaxed text-slate-400">
+                    Generate a real 500 Hz Forge comparison from a physical bench or LeRobot v2.1
+                    trace, then import the JSON artifact here:
+                  </p>
+                  <code className="mt-2 rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1 font-mono text-[10px] text-[#111317]">
+                    hiyelx hil-compare trace.json --design so-101 --out hil_report.json
+                  </code>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {/* Report Metadata & Summary Metrics */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[9.5px] text-slate-600">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-[#111317]">
+                        {activeHilReport.robot_id}
+                      </span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">
+                        {activeHilReport.profile_name}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-semibold ${
+                          activeHilReport.provenance_source === "sysid_measured"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-blue-50 text-[#2563eb]"
+                        }`}
+                      >
+                        {activeHilReport.provenance_source}
+                      </span>
+                    </div>
+                    <span className="tabular-nums text-slate-500">
+                      {activeHilReport.trace_source_kind} · {activeHilReport.sample_count} samples @{" "}
+                      {(1 / activeHilReport.dt_s).toFixed(0)} Hz
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 font-mono text-[10px]">
+                    <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-2">
+                      <span className="block text-[8.5px] text-slate-400 uppercase">
+                        Overall RMSE
+                      </span>
+                      <strong className="text-xs text-[#111317] tabular-nums">
+                        {activeHilReport.overall_position_rmse_deg.toFixed(3)}°
+                      </strong>
+                      <span className="ml-1 text-[9px] text-slate-400 tabular-nums">
+                        / {activeHilReport.max_rmse_deg_threshold.toFixed(1)}°
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-2">
+                      <span className="block text-[8.5px] text-slate-400 uppercase">
+                        Worst Joint
+                      </span>
+                      <strong className="block truncate text-xs text-[#111317]">
+                        {activeHilReport.worst_joint}
+                      </strong>
+                      <span className="text-[9px] text-slate-500 tabular-nums">
+                        {activeHilReport.worst_joint_rmse_deg.toFixed(3)}°
+                      </span>
+                    </div>
+                    <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-2">
+                      <span className="block text-[8.5px] text-slate-400 uppercase">
+                        Mean Est. Lag
+                      </span>
+                      <strong className="text-xs text-[#111317] tabular-nums">
+                        {activeHilReport.mean_estimated_lag_ms.toFixed(1)} ms
+                      </strong>
+                    </div>
+                  </div>
+
+                  {/* Per-Joint RMSE Bars */}
+                  <div className="max-h-[145px] space-y-1.5 overflow-y-auto overscroll-contain pr-1 font-mono text-[9.5px]">
+                    {activeHilReport.joints.map((joint) => {
+                      const pct = Math.min(
+                        100,
+                        (joint.position_rmse_deg / Math.max(0.1, activeHilReport.max_rmse_deg_threshold)) *
+                          100,
+                      );
+                      const overLimit =
+                        joint.position_rmse_deg > activeHilReport.max_rmse_deg_threshold;
+                      return (
+                        <div
+                          key={joint.joint_name}
+                          className="rounded-lg border border-[#eceef1] bg-white px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 tabular-nums">
+                            <span className="truncate font-semibold text-[#111317]">
+                              {joint.joint_name}
+                            </span>
+                            <span className="shrink-0 text-slate-600">
+                              RMSE <strong>{joint.position_rmse_deg.toFixed(3)}°</strong> · Max{" "}
+                              {joint.max_abs_error_deg.toFixed(2)}° · Lag{" "}
+                              {joint.estimated_lag_ms.toFixed(1)} ms
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                            <div
+                              className={`h-full rounded-full ${
+                                overLimit ? "bg-rose-500" : "bg-emerald-500"
+                              }`}
+                              style={{ width: `${Math.max(4, pct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <p className="text-[9.5px] text-slate-400">
+                    {activeHilReport.safety_disclaimer}
+                  </p>
+                </div>
+              )}
             </div>
           </div>
         </div>

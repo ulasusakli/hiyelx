@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
+  BookOpen,
   Check,
   Code2,
   Copy,
   Download,
-  ExternalLink,
   FileCode2,
   LayoutGrid,
-  Lock,
+  Plus,
   RotateCcw,
   Sparkles,
   Star,
@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { YamlCodeEditor } from "@hiyelx/code-editor";
-import { STUDIO_DOCS_URL, studioButtonClass, studioCardClass } from "@hiyelx/ui";
+import { studioButtonClass, studioCardClass } from "@hiyelx/ui";
 import {
   HIYELX_ENVIRONMENT_TEMPLATES,
   getSceneZones,
@@ -90,7 +90,8 @@ export function WorkingEnvironmentPanel({
   const [robotFilter, setRobotFilter] = useState<RobotFilter>("all");
   const [yamlDraft, setYamlDraft] = useState<string>(() => serializeEnvironmentYaml(scene));
   const [yamlDirty, setYamlDirty] = useState(false);
-  const [autoSync, setAutoSync] = useState(false);
+  const [autoSync, setAutoSync] = useState(true);
+  const [schemaDocsOpen, setSchemaDocsOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
@@ -204,6 +205,28 @@ export function WorkingEnvironmentPanel({
     setYamlDirty(true);
   }
 
+  function handleInsertSnippetIntoYaml(
+    sectionKey: "zones" | "workpieces" | "obstacles" | "conveyors",
+    itemSnippet: string,
+  ) {
+    const indentedItem = itemSnippet
+      .split("\n")
+      .map((line) => `  ${line}`)
+      .join("\n");
+    const emptyPattern = new RegExp(`^${sectionKey}:\\s*\\[\\s*\\]\\s*$`, "m");
+    const headerPattern = new RegExp(`^${sectionKey}:\\s*$`, "m");
+    let nextYaml: string;
+    if (emptyPattern.test(yamlDraft)) {
+      nextYaml = yamlDraft.replace(emptyPattern, `${sectionKey}:\n${indentedItem}`);
+    } else if (headerPattern.test(yamlDraft)) {
+      nextYaml = yamlDraft.replace(headerPattern, `${sectionKey}:\n${indentedItem}`);
+    } else {
+      nextYaml = `${yamlDraft.trimEnd()}\n${sectionKey}:\n${indentedItem}\n`;
+    }
+    handleYamlDraftChange(nextYaml);
+    notify(`Inserted ${sectionKey.slice(0, -1)} into environment.yaml.`);
+  }
+
   function handleCopyExampleSnippet(key: string, snippet: string) {
     void navigator.clipboard?.writeText(snippet);
     setCopiedSnippet(key);
@@ -268,15 +291,15 @@ export function WorkingEnvironmentPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-[#111317]">Working Environment</h3>
-              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-[#fafafa] px-2 py-0.5 font-mono text-[9px] font-semibold text-slate-600">
-                <Lock className="h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
-                Pre-Seed · Templates &amp; YAML Only
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+                Environment as Code · Live Operate Sync
               </span>
             </div>
             <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-              Choose a verified scene template calibrated for your HIYELX robot or upload/edit{" "}
-              <span className="font-mono text-slate-700">environment.yaml</span> directly. Synced
-              live with the 3D Stage &amp; Python SDK.
+              Choose a verified scene template or author{" "}
+              <span className="font-mono text-slate-700">environment.yaml</span> directly. Every
+              edit syncs live to the Operate 3D Stage and Python SDK (
+              <span className="font-mono text-slate-700">cell.load_environment</span>).
             </p>
           </div>
           {onClose && (
@@ -645,12 +668,13 @@ export function WorkingEnvironmentPanel({
             );
           })()}
 
-          {/* Pre-Seed lock note: no manual obstacle/component authoring */}
+          {/* Open Code authoring note */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-300 bg-[#fafafa] px-3 py-2 text-[10.5px] text-slate-600">
             <span className="inline-flex items-center gap-1.5">
               <FileCode2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-              Manual obstacle authoring is locked in Pre-Seed. Customize scenes by editing{" "}
-              <span className="font-mono font-semibold text-slate-800">environment.yaml</span>.
+              Need a custom cell? Author, upload, or share{" "}
+              <span className="font-mono font-semibold text-slate-800">environment.yaml</span> with
+              live Operate sync &amp; built-in Schema Docs.
             </span>
             <button
               type="button"
@@ -697,15 +721,15 @@ export function WorkingEnvironmentPanel({
                 <Download className="h-3 w-3" aria-hidden="true" />
                 Download
               </button>
-              <a
-                href={STUDIO_DOCS_URL}
-                target="_blank"
-                rel="noreferrer"
-                className={studioButtonClass("ghost", "xs")}
+              <button
+                type="button"
+                aria-expanded={schemaDocsOpen}
+                onClick={() => setSchemaDocsOpen((v) => !v)}
+                className={studioButtonClass(schemaDocsOpen ? "primary" : "secondary", "xs")}
               >
+                <BookOpen className="h-3 w-3" aria-hidden="true" />
                 Schema Docs
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </a>
+              </button>
             </div>
             <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[10px] text-slate-600">
               <input
@@ -720,9 +744,71 @@ export function WorkingEnvironmentPanel({
                 }}
                 className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
               />
-              Auto-sync to 3D Stage
+              Auto-sync to Operate (3D)
             </label>
           </div>
+
+          {/* Built-in Offline Interactive Schema Reference Drawer */}
+          {schemaDocsOpen && (
+            <div
+              aria-label="Working environment schema documentation"
+              className="space-y-2.5 rounded-xl border border-blue-200/80 bg-blue-50/40 p-3.5 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                  <span className="font-mono text-[10px] font-semibold tracking-wider text-[#111317] uppercase">
+                    environment.yaml v2 Schema Reference (Z-Up SI Meters)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close schema documentation"
+                  onClick={() => setSchemaDocsOpen(false)}
+                  className="rounded p-0.5 text-slate-400 hover:bg-white hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 font-mono text-[9.5px] sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-lg border border-[#e2e5e9] bg-white p-2">
+                  <p className="font-semibold text-[#111317]">workpieces[]</p>
+                  <p className="mt-0.5 text-slate-500">
+                    id, name, shape (cube|box|cylinder|sphere), position_m: [x,y,z], size_m,
+                    size_xyz_m, mass_kg, color
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#e2e5e9] bg-white p-2">
+                  <p className="font-semibold text-[#111317]">obstacles[]</p>
+                  <p className="mt-0.5 text-slate-500">
+                    id, label, shape (box|cube|cylinder|sphere), position_m: [x,y,z], size_m,
+                    size_xyz_m, yaw_deg, color
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#e2e5e9] bg-white p-2">
+                  <p className="font-semibold text-[#111317]">zones[]</p>
+                  <p className="mt-0.5 text-slate-500">
+                    id, name, kind (pick|place|keep_out|waypoint|inspect), shape (rect|circle),
+                    position_m: [x,y,z], size_xyz_m
+                  </p>
+                </div>
+                <div className="rounded-lg border border-[#e2e5e9] bg-white p-2">
+                  <p className="font-semibold text-[#111317]">conveyors[]</p>
+                  <p className="mt-0.5 text-slate-500">
+                    id, name, position_m: [x,y,z], length_m, width_m, height_m, yaw_deg,
+                    speed_mps, running
+                  </p>
+                </div>
+              </div>
+              <p className="font-mono text-[9.5px] text-slate-600">
+                Python SDK parity:{" "}
+                <code className="rounded bg-white px-1.5 py-0.5 text-[#111317]">
+                  await cell.load_environment(&quot;environment.yaml&quot;)
+                </code>{" "}
+                loads workpieces and obstacle guards identically in IDE &amp; Operate.
+              </p>
+            </div>
+          )}
 
           {uploadError && (
             <div
@@ -865,41 +951,61 @@ export function WorkingEnvironmentPanel({
               <div className="flex flex-1 flex-col justify-between gap-2 border-t border-[#eceef1] p-2.5">
                 <div>
                   <p className="font-mono text-[9px] font-semibold tracking-wider text-slate-400 uppercase">
-                    Copy YAML Reference Snippets
+                    Insert or Copy YAML Snippets (position_m)
                   </p>
                   <div className="mt-1.5 flex flex-wrap gap-1">
                     {(
                       [
                         {
                           key: "zone",
+                          section: "zones" as const,
                           label: "Zone",
-                          code: `- id: zone_pick_2\n  name: Pick Bay 2\n  kind: pick\n  shape: box\n  position_m: [0.32, 0.18, 0.0]\n  size_xyz_m: [0.16, 0.16, 0.02]\n  yaw_deg: 0\n  color: "#2563eb"\n  color_name: blue`,
+                          code: `- id: zone_pick_2\n  name: Pick Bay 2\n  kind: pick\n  shape: rect\n  position_m: [0.32, 0.18, 0.01]\n  size_xyz_m: [0.16, 0.16, 0.016]\n  yaw_deg: 0\n  color: "#2563eb"\n  color_name: blue`,
                         },
                         {
                           key: "workpiece",
+                          section: "workpieces" as const,
                           label: "Workpiece",
-                          code: `- id: part_blue_1\n  label: Blue Block\n  shape: box\n  position_m: [0.32, 0.18, 0.03]\n  size_m: 0.045\n  color: "#2563eb"`,
+                          code: `- id: part_blue_1\n  name: Blue Block\n  shape: box\n  position_m: [0.32, 0.18, 0.03]\n  size_m: 0.045\n  mass_kg: 0.2\n  color: "#2563eb"`,
                         },
                         {
                           key: "obstacle",
+                          section: "obstacles" as const,
                           label: "Obstacle",
-                          code: `- id: guard_post\n  label: Guard Post\n  shape: box\n  x: 0.18\n  y: -0.24\n  z: 0.08\n  size_m: 0.08\n  color: "#e11d48"`,
+                          code: `- id: guard_post\n  label: Guard Post\n  shape: box\n  position_m: [0.18, -0.24, 0.08]\n  size_m: 0.08\n  size_xyz_m: [0.08, 0.08, 0.16]\n  yaw_deg: 0\n  color: "#e11d48"`,
+                        },
+                        {
+                          key: "conveyor",
+                          section: "conveyors" as const,
+                          label: "Conveyor",
+                          code: `- id: conv_infeed_2\n  name: Auxiliary Belt\n  position_m: [0.34, 0.0, 0.12]\n  length_m: 0.65\n  width_m: 0.16\n  height_m: 0.12\n  yaw_deg: 90\n  running: false\n  speed_mps: 0.08`,
                         },
                       ] as const
                     ).map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => handleCopyExampleSnippet(item.key, item.code)}
-                        className={studioButtonClass("secondary", "xs")}
-                      >
-                        {copiedSnippet === item.key ? (
-                          <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
-                        ) : (
-                          <Copy className="h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
-                        )}
-                        {item.label}
-                      </button>
+                      <div key={item.key} className="inline-flex items-center">
+                        <button
+                          type="button"
+                          aria-label={`Insert ${item.label} YAML snippet`}
+                          onClick={() => handleInsertSnippetIntoYaml(item.section, item.code)}
+                          className={studioButtonClass("secondary", "xs", "rounded-r-none border-r-0")}
+                        >
+                          <Plus className="h-2.5 w-2.5 text-[#2563eb]" aria-hidden="true" />
+                          {item.label}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Copy ${item.label} YAML snippet`}
+                          title={`Copy ${item.label} snippet`}
+                          onClick={() => handleCopyExampleSnippet(item.key, item.code)}
+                          className={studioButtonClass("secondary", "xs", "rounded-l-none px-1.5")}
+                        >
+                          {copiedSnippet === item.key ? (
+                            <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
                     ))}
                   </div>
                 </div>

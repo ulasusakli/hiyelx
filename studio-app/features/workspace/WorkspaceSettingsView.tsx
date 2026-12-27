@@ -10,19 +10,28 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
+  UserPlus,
+  Users,
   X,
 } from "lucide-react";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
 import {
+  addOrUpdateWorkspaceMember,
+  getMemberEffectiveTeamIds,
+  isWorkspaceAdminRole,
+  normalizeUsername,
+  removeWorkspaceMember,
   slugifyName,
   type FragmentDefinition,
   type LocationNode,
   type MachineFleetRecord,
+  type RbacRole,
   type UserProfile,
   type Workspace,
+  type WorkspaceMember,
 } from "@hiyelx/workspace-engine";
 
-export type WorkspaceSettingsTab = "general" | "locations" | "workspaces";
+export type WorkspaceSettingsTab = "general" | "locations" | "members" | "workspaces";
 
 function isMachineOnlineOrSim(machine: MachineFleetRecord): boolean {
   const main = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
@@ -85,6 +94,16 @@ export function WorkspaceSettingsView({
   const [editLocName, setEditLocName] = useState("");
   const [editLocDesc, setEditLocDesc] = useState("");
   const [locStatusMsg, setLocStatusMsg] = useState<string | null>(null);
+
+  // Members & Team RBAC state
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteUsername, setInviteUsername] = useState("");
+  const [inviteName, setInviteName] = useState("");
+  const [inviteRole, setInviteRole] = useState<RbacRole>("robotics_engineer");
+  const [inviteAllTeams, setInviteAllTeams] = useState(false);
+  const [inviteTeamIds, setInviteTeamIds] = useState<readonly string[]>([]);
+  const [memberStatusMsg, setMemberStatusMsg] = useState<string | null>(null);
+  const [memberErrorMsg, setMemberErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -166,6 +185,12 @@ export function WorkspaceSettingsView({
       label: "Teams",
       hint: `${wsLocations.length} team${wsLocations.length === 1 ? "" : "s"} · machine boundaries`,
       icon: FolderTree,
+    },
+    {
+      id: "members",
+      label: "Members & Access",
+      hint: `${activeWorkspace.members.length} member${activeWorkspace.members.length === 1 ? "" : "s"} · team RBAC`,
+      icon: Users,
     },
     {
       id: "workspaces",
@@ -747,7 +772,338 @@ export function WorkspaceSettingsView({
             </>
           )}
 
-          {/* TAB 3: WORKSPACES */}
+          {/* TAB 3: MEMBERS & TEAM RBAC */}
+          {activeTab === "members" && (
+            <>
+              <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e2e5e9] pb-4">
+                <div>
+                  <p className="font-mono text-[10px] font-semibold tracking-[0.12em] text-slate-400 uppercase">
+                    Workspace · Team-Scoped RBAC
+                  </p>
+                  <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#111317]">
+                    Members &amp; Access ({activeWorkspace.members.length})
+                  </h1>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Machines belong strictly to <strong>{activeWorkspace.name}</strong>. Owners and
+                    Admins see all Teams; Engineers, Operators, and Viewers see only the Teams
+                    assigned to them.
+                  </p>
+                </div>
+                {memberStatusMsg && (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    {memberStatusMsg}
+                  </span>
+                )}
+              </div>
+
+              {memberErrorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700"
+                >
+                  {memberErrorMsg}
+                </div>
+              )}
+
+              <form
+                aria-label="Add workspace member form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  setMemberErrorMsg(null);
+                  const cleanEmail = inviteEmail.trim().toLowerCase();
+                  if (!cleanEmail.includes("@")) {
+                    setMemberErrorMsg("Please enter a valid member email address.");
+                    return;
+                  }
+                  const cleanHandle = normalizeUsername(
+                    inviteUsername.trim() || cleanEmail.split("@")[0] || "member",
+                  );
+                  const resolvedName =
+                    inviteName.trim() ||
+                    cleanHandle
+                      .replace(/[-_]+/g, " ")
+                      .replace(/\b\w/g, (c) => c.toUpperCase());
+                  const adminRole = isWorkspaceAdminRole(inviteRole);
+                  const effectiveTeams =
+                    adminRole || inviteAllTeams
+                      ? wsLocations.map((t) => t.id)
+                      : inviteTeamIds.length > 0
+                        ? inviteTeamIds
+                        : wsLocations[0]
+                          ? [wsLocations[0].id]
+                          : [];
+
+                  const newMember: WorkspaceMember = {
+                    userId: `usr-member-${slugifyName(cleanHandle)}-${Date.now().toString(36).slice(-3)}`,
+                    username: cleanHandle,
+                    fullName: resolvedName,
+                    email: cleanEmail,
+                    role: inviteRole,
+                    locationScopeId: adminRole || inviteAllTeams ? null : (effectiveTeams[0] ?? null),
+                    teamIds: adminRole || inviteAllTeams ? [] : effectiveTeams,
+                    allTeamsAccess: adminRole || inviteAllTeams,
+                  };
+                  onUpdateWorkspace(
+                    activeWorkspace.id,
+                    addOrUpdateWorkspaceMember(activeWorkspace, newMember),
+                  );
+                  setInviteEmail("");
+                  setInviteUsername("");
+                  setInviteName("");
+                  setInviteTeamIds([]);
+                  setMemberStatusMsg(`Added @${cleanHandle} (${inviteRole})`);
+                }}
+                className="space-y-3 rounded-xl border border-[#e2e5e9] bg-white p-5"
+              >
+                <div className="flex items-center gap-2">
+                  <UserPlus className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                  <h2 className="text-xs font-semibold text-[#111317]">Add Member to Workspace</h2>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="member-invite-email"
+                      className="block text-[11px] font-medium text-slate-600"
+                    >
+                      Email
+                    </label>
+                    <input
+                      id="member-invite-email"
+                      type="email"
+                      required
+                      value={inviteEmail}
+                      onChange={(e) => setInviteEmail(e.target.value)}
+                      placeholder="engineer@company.com"
+                      className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-1.5 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label
+                      htmlFor="member-invite-username"
+                      className="block text-[11px] font-medium text-slate-600"
+                    >
+                      @Username
+                    </label>
+                    <input
+                      id="member-invite-username"
+                      type="text"
+                      value={inviteUsername}
+                      onChange={(e) => setInviteUsername(e.target.value.toLowerCase())}
+                      placeholder="selin"
+                      className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-1.5 font-mono text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label
+                      htmlFor="member-invite-role"
+                      className="block text-[11px] font-medium text-slate-600"
+                    >
+                      Role
+                    </label>
+                    <select
+                      id="member-invite-role"
+                      value={inviteRole}
+                      onChange={(e) => setInviteRole(e.target.value as RbacRole)}
+                      className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1.5 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+                    >
+                      <option value="workspace_owner">Owner (All Teams)</option>
+                      <option value="workspace_admin">Admin (All Teams)</option>
+                      <option value="robotics_engineer">Robotics Engineer</option>
+                      <option value="fleet_operator">Fleet Operator</option>
+                      <option value="viewer">Read-Only Viewer</option>
+                    </select>
+                  </div>
+                  <div className="flex items-end sm:col-span-2">
+                    <button
+                      type="submit"
+                      className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#111317] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Add
+                    </button>
+                  </div>
+                </div>
+
+                {!isWorkspaceAdminRole(inviteRole) && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[#eceef1] pt-2.5 text-[11px]">
+                    <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+                      Allowed Teams:
+                    </span>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#d6dae0] bg-[#fafafa] px-2 py-0.5 text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={inviteAllTeams}
+                        onChange={(e) => setInviteAllTeams(e.target.checked)}
+                      />
+                      All Teams
+                    </label>
+                    {!inviteAllTeams &&
+                      wsLocations.map((team) => {
+                        const checked = inviteTeamIds.includes(team.id);
+                        return (
+                          <label
+                            key={team.id}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
+                              checked
+                                ? "border-[#111317] bg-[#111317] text-white"
+                                : "border-[#d6dae0] bg-white text-slate-700"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setInviteTeamIds((prev) =>
+                                  prev.includes(team.id)
+                                    ? prev.filter((id) => id !== team.id)
+                                    : [...prev, team.id],
+                                )
+                              }
+                              className="sr-only"
+                            />
+                            {team.name}
+                          </label>
+                        );
+                      })}
+                  </div>
+                )}
+              </form>
+
+              <div className="space-y-2.5">
+                {activeWorkspace.members.map((member) => {
+                  const isAdmin = isWorkspaceAdminRole(member.role);
+                  const effectiveTeamIds = new Set(getMemberEffectiveTeamIds(member, wsLocations));
+                  return (
+                    <div
+                      key={member.userId}
+                      aria-label={`Workspace member ${member.email}`}
+                      className="rounded-xl border border-[#e2e5e9] bg-white p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-[#111317]">
+                              {member.fullName}
+                            </span>
+                            {member.username && (
+                              <span className="font-mono text-[10.5px] text-[#2563eb]">
+                                @{member.username}
+                              </span>
+                            )}
+                            <span className="font-mono text-[10.5px] text-slate-400">
+                              {member.email}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-slate-500">
+                            {isAdmin || member.allTeamsAccess
+                              ? `Full workspace access (${wsLocations.length} team${wsLocations.length === 1 ? "" : "s"})`
+                              : `Scoped to ${effectiveTeamIds.size} of ${wsLocations.length} team(s)`}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Role for ${member.email}`}
+                            value={member.role}
+                            onChange={(e) => {
+                              const nextRole = e.target.value as RbacRole;
+                              const nextAdmin = isWorkspaceAdminRole(nextRole);
+                              onUpdateWorkspace(
+                                activeWorkspace.id,
+                                addOrUpdateWorkspaceMember(activeWorkspace, {
+                                  ...member,
+                                  role: nextRole,
+                                  allTeamsAccess: nextAdmin ? true : (member.allTeamsAccess ?? false),
+                                }),
+                              );
+                              setMemberStatusMsg(`Updated role for ${member.email}`);
+                            }}
+                            className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-[#111317]"
+                          >
+                            <option value="workspace_owner">Owner</option>
+                            <option value="workspace_admin">Admin</option>
+                            <option value="robotics_engineer">Engineer</option>
+                            <option value="fleet_operator">Operator</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            aria-label={`Remove member ${member.email}`}
+                            onClick={() => {
+                              setMemberErrorMsg(null);
+                              const res = removeWorkspaceMember(activeWorkspace, member.userId);
+                              if (!res.ok) {
+                                setMemberErrorMsg(res.error);
+                                return;
+                              }
+                              onUpdateWorkspace(activeWorkspace.id, res.workspace);
+                              setMemberStatusMsg(`Removed ${member.email}`);
+                            }}
+                            className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 transition hover:bg-rose-600 hover:text-white"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {!isAdmin && wsLocations.length > 0 && (
+                        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#eceef1] pt-2.5">
+                          <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+                            Teams:
+                          </span>
+                          {wsLocations.map((team) => {
+                            const granted = effectiveTeamIds.has(team.id);
+                            return (
+                              <button
+                                key={team.id}
+                                type="button"
+                                aria-pressed={granted}
+                                aria-label={`Toggle team ${team.name} for ${member.email}`}
+                                onClick={() => {
+                                  const nextSet = new Set(effectiveTeamIds);
+                                  if (granted) {
+                                    nextSet.delete(team.id);
+                                  } else {
+                                    nextSet.add(team.id);
+                                  }
+                                  const nextIds = Array.from(nextSet);
+                                  onUpdateWorkspace(
+                                    activeWorkspace.id,
+                                    addOrUpdateWorkspaceMember(activeWorkspace, {
+                                      ...member,
+                                      allTeamsAccess: false,
+                                      teamIds: nextIds,
+                                      locationScopeId: nextIds[0] ?? null,
+                                    }),
+                                  );
+                                  setMemberStatusMsg(`Updated team scope for ${member.email}`);
+                                }}
+                                className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                                  granted
+                                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                    : "border-[#e2e5e9] bg-[#fafafa] text-slate-500 hover:border-slate-400"
+                                }`}
+                              >
+                                {granted ? "✓ " : "+ "}
+                                {team.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {/* TAB 4: WORKSPACES */}
           {activeTab === "workspaces" && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e2e5e9] pb-4">

@@ -64,8 +64,9 @@ Run any command inside the workspace with `uv run hiyelx <command> --help`.
 | Command | Description |
 |---|---|
 | `hiyelx init <name> [--template {4-dof-arm,6-dof-arm,diff-drive,gimbal,blank}] [--physics {kinematic,mujoco,pybullet}] [--output <dir>]` | Scaffold a local simulation-first robot project directory. |
+| `hiyelx probe [--json]` | Inspect local Python, CPU/GPU (`CUDA`/`ROCm`/`Metal`), simulation kernels (`Pulse`/`Forge`), optional HAL extras, and Studio web bundle readiness. |
 | `hiyelx validate-config <path>` | Fail-closed schema and DAG validation of `robot.yaml` (`v2`) or multi-part `hiyelx.yaml` (`v3`). |
-| `hiyelx run <path> [--duration <seconds>]` | Boot a robot configuration directly in `RuntimeManager` for a bounded duration. |
+| `hiyelx run <target> [--physics {auto,kinematic,mujoco}] [--duration <seconds>] [--dry-run] [--json]` | Run a local config (`robot.yaml` / `hiyelx.yaml`), `RobotDesign` directory, curated alias (`so-101`, `discobolus-a6`, `kouros-s5`, `laocoon-b8`, `lagari-r2`, `hera-m6`), or HIYELX Hub ref in the local runtime. |
 | `hiyelx demo` | Run the deterministic built-in loopback runtime smoke demo. |
 
 ### HIYELX Studio & Foreground Runtime Control

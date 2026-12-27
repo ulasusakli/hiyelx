@@ -4,7 +4,8 @@
 
 | Version | Security Updates |
 |---|---|
-| `1.4.x` (Current Pre-Seed Baseline) | Active |
+| `2.0.0-alpha.x` (Active Pre-Seed GA Track) | Active |
+| `1.4.x` (Shipped Baseline) | Active |
 | `1.0.x` – `1.2.x` | Upgrade to `1.4.0+` recommended |
 | `< 1.0.0` | Unsupported |
 
@@ -21,7 +22,7 @@ HIYELX enforces defense-in-depth across local runtime sessions, `StudioHost`, an
   - Verified in constant time (`secrets.compare_digest`) via `X-HIYELX-Studio-Capability` on every `/api/v1/*` request.
 - **DNS Rebinding, CSRF & Payload Guards:** Strict `Host` validation (`421 Misdirected Request`), strict `Origin` validation (`403 Forbidden`), zero permissive CORS headers, strict `Content-Security-Policy` and `X-Frame-Options: DENY`, and explicit request-body size limits on allow-listed POST endpoints (`/api/v1/machine/command`, `/api/v1/motion/plan`, `/api/v1/simulation/forge`, `/api/v1/policy/shield`, `/api/v1/library/designs`).
 - **Private Runtime Control Socket:** Local foreground runtime processes communicate over a current-user-only (`0700`) Unix-domain socket with sanitized, fail-closed error payloads that never leak filesystem paths or capability tokens.
-- **Declarative Configuration Only:** `robot.yaml` (`v2`), `hiyelx.yaml` (`v3`), and `design.yaml` are strictly validated data (`extra="forbid"`). Loading or validating configuration never dynamically imports Python modules, executes shell commands, or opens hardware ports.
+- **Declarative Configuration & Symlink Guards:** `robot.yaml` (`v2`), `hiyelx.yaml` (`v3`), and `design.yaml` are strictly validated data (`extra="forbid"`). Loading or validating configuration never dynamically imports Python modules, executes shell commands, or opens hardware ports. Bundled Studio web assets (`resolve_web_app_bundle` and `scripts/bundle_studio_web.py`) fail closed on symlinks.
 
 ---
 

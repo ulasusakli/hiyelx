@@ -105,13 +105,17 @@ import {
   clampPoseJointDeg,
   getCustomPoseLimit,
   loadSavedPoses,
+  loadSavedSequences,
   loadSavedWaypoints,
   mergeIncomingNamedPoses,
   nextCustomPoseSlot,
   persistSavedPoses,
+  persistSavedSequences,
   persistSavedWaypoints,
   savedPoseToJointRad,
   serializePosesForHost,
+  serializeSequenceToRouteYaml,
+  type SavedMotionSequenceRecord,
   type SavedPoseRecord,
 } from "./savedPoses.ts";
 
@@ -406,6 +410,70 @@ function KinematicsLabWorkspace({
   );
   const scene = externalScene ?? fallbackScene;
   const sceneZones = useMemo(() => getSceneZones(scene), [scene]);
+  const [hiddenSceneKeys, setHiddenSceneKeys] = useState<readonly string[]>([]);
+
+  function commitSceneUpdate(next: SharedSimulationScene) {
+    const synced = syncPrimaryDropZone(next);
+    if (onChangeSharedScene) {
+      onChangeSharedScene(synced);
+    } else {
+      setFallbackScene(synced);
+    }
+  }
+
+  function handleToggleSceneItemVisibility(itemKey: string) {
+    setHiddenSceneKeys((prev) =>
+      prev.includes(itemKey) ? prev.filter((k) => k !== itemKey) : [...prev, itemKey],
+    );
+  }
+
+  function handleDeleteSceneItem(
+    kind: "workpiece" | "obstacle" | "zone" | "conveyor" | "sdk_object",
+    id: string,
+  ) {
+    if (kind === "sdk_object") {
+      if (isOnline && apiClient) {
+        void apiClient
+          .sendMachineCommand({ action: "remove_world_object", id })
+          .catch(() => {});
+      }
+      flashActionFeedback(`Removed live SDK object "${id}"`);
+      return;
+    }
+    if (kind === "workpiece") {
+      commitSceneUpdate({
+        ...scene,
+        workpieces: scene.workpieces.filter((w) => w.id !== id),
+      });
+    } else if (kind === "obstacle") {
+      commitSceneUpdate({
+        ...scene,
+        obstacles: scene.obstacles.filter((o) => o.id !== id),
+      });
+    } else if (kind === "zone") {
+      commitSceneUpdate({
+        ...scene,
+        zones: sceneZones.filter((z) => z.id !== id),
+      });
+    } else if (kind === "conveyor") {
+      commitSceneUpdate({
+        ...scene,
+        conveyors: scene.conveyors.filter((c) => c.id !== id),
+        workpieces: scene.workpieces.map((w) =>
+          w.conveyorId === id ? { ...w, conveyorId: null } : w,
+        ),
+      });
+    }
+    setHiddenSceneKeys((prev) => prev.filter((k) => k !== `${kind}:${id}`));
+    flashActionFeedback(`Removed ${kind} "${id}" (synced to environment.yaml)`);
+  }
+
+  function handleClearSceneObstacles() {
+    if (scene.obstacles.length === 0) return;
+    commitSceneUpdate({ ...scene, obstacles: [] });
+    setHiddenSceneKeys((prev) => prev.filter((k) => !k.startsWith("obstacle:")));
+    flashActionFeedback("Cleared all Working Environment obstacles");
+  }
 
   // Clean 2-Pane Operate Layout State (Full-Bleed 3D Stage + 3-Tab Right Drawer, Control primary)
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
@@ -425,7 +493,12 @@ function KinematicsLabWorkspace({
   const [trailResetKey, setTrailResetKey] = useState<number>(0);
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [copiedHudKind, setCopiedHudKind] = useState<"pose" | "joints" | null>(null);
-  const [trajectoryColorMode] = useState<TrajectoryColorMode>("risk");
+  useEffect(() => {
+    if (!copiedHudKind) return;
+    const timer = window.setTimeout(() => setCopiedHudKind(null), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copiedHudKind]);
+  const [trajectoryColorMode, setTrajectoryColorMode] = useState<TrajectoryColorMode>("risk");
   const [orientationLocked, setOrientationLocked] = useState<boolean>(false);
   const [pythonAudit, setPythonAudit] = useState<PythonMotionAudit | null>(null);
   const [localSafeStopped, setLocalSafeStopped] = useState<boolean>(false);
@@ -663,20 +736,29 @@ function KinematicsLabWorkspace({
   const [activeObjectId] = useState<string>(
     () => scene.workpieces[0]?.id ?? "blue-cube",
   );
+  // Named Saved Motion Sequences (persisted per machine in localStorage so users can save & return!)
+  const [savedSequences, setSavedSequences] = useState<readonly SavedMotionSequenceRecord[]>(() =>
+    loadSavedSequences(poseStorageKey, chain, archetype),
+  );
+  const [activeSequenceId, setActiveSequenceId] = useState<string | null>(null);
+  const [sequenceName, setSequenceName] = useState<string>("Sequence 1");
   const [runName, setRunName] = useState<string>(() =>
     buildDefaultRunSlug(machineName || robotConfig?.robot.name || chain.id),
   );
-  const [recordToObserve, setRecordToObserve] = useState<boolean>(true);
   const [loopPlayback, setLoopPlayback] = useState<boolean>(false);
   const [safetyMarginMm, setSafetyMarginMm] = useState<number>(20);
   const [lastRecordedRun, setLastRecordedRun] = useState<LastRecordedOperateRun | null>(null);
 
-  // Persist waypoints automatically per machine so Zero, Reset Scene, and tab switches NEVER wipe them
+  // Persist waypoints & named sequences automatically per machine
   useEffect(() => {
     persistSavedWaypoints(poseStorageKey, steps);
   }, [poseStorageKey, steps]);
 
-  // Reload machine-scoped waypoints & default run name only when machine identity or joint signature changes
+  useEffect(() => {
+    persistSavedSequences(poseStorageKey, savedSequences);
+  }, [poseStorageKey, savedSequences]);
+
+  // Reload machine-scoped waypoints, saved sequences & default run name only when machine changes
   const prevWaypointKeyRef = useRef<string>(`${poseStorageKey}|${jointNamesKey}`);
   useEffect(() => {
     const nextKey = `${poseStorageKey}|${jointNamesKey}`;
@@ -688,7 +770,11 @@ function KinematicsLabWorkspace({
       archetype,
       createInitialStep(chain, getDefaultJointPositions(chain)),
     );
+    const restoredSequences = loadSavedSequences(poseStorageKey, chain, archetype);
     setSteps(restored);
+    setSavedSequences(restoredSequences);
+    setActiveSequenceId(null);
+    setSequenceName(`Sequence ${restoredSequences.length + 1}`);
     setSelection({ kind: "step", id: restored[0]?.id ?? "step-1" });
     setRunName(buildDefaultRunSlug(machineName || robotConfig?.robot.name || chain.id));
     setLastRecordedRun(null);
@@ -1295,6 +1381,9 @@ function KinematicsLabWorkspace({
     if (archetype !== "amr_diff") {
       const targetRad = savedPoseToJointRad(pose, chain);
       setJoints(targetRad);
+      if (pose.gripperApertureM !== undefined) {
+        setGripperApertureM(Math.max(0, Math.min(maxGripM, pose.gripperApertureM)));
+      }
       const fk = solveFk(planningChain, targetRad);
       setTargetPos({
         x: Number(fk.x.toFixed(3)),
@@ -1327,6 +1416,7 @@ function KinematicsLabWorkspace({
   function handleCreateSavedPose(input: {
     readonly name: string;
     readonly jointsDeg: Readonly<Record<string, number>>;
+    readonly gripperApertureM?: number;
     readonly basePose2D?: Pose2D;
   }): { readonly ok: boolean; readonly error?: string; readonly pose?: SavedPoseRecord } {
     const customCount = savedPosesRef.current.filter((p) => !p.builtin && p.slot >= 2).length;
@@ -1345,11 +1435,16 @@ function KinematicsLabWorkspace({
       clampedJoints[j.name] = clampPoseJointDeg(chain, j.name, Number.isFinite(val) ? val : 0);
     }
     const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+    const resolvedGrip =
+      chain.gripper && input.gripperApertureM !== undefined && Number.isFinite(input.gripperApertureM)
+        ? Number(Math.max(0, Math.min(maxGripM, input.gripperApertureM)).toFixed(4))
+        : undefined;
     const newPose: SavedPoseRecord = {
       slot,
       name: input.name.trim().slice(0, 40) || `Pose ${customCount + 1}`,
       builtin: false,
       jointsDeg: clampedJoints,
+      ...(resolvedGrip !== undefined ? { gripperApertureM: resolvedGrip } : {}),
       ...(includeBase ? { basePose2D: input.basePose2D ? { ...input.basePose2D } : { ...activeBasePose2D } } : {}),
       updatedBy: "studio",
     };
@@ -1380,6 +1475,7 @@ function KinematicsLabWorkspace({
     input: {
       readonly name: string;
       readonly jointsDeg: Readonly<Record<string, number>>;
+      readonly gripperApertureM?: number;
       readonly basePose2D?: Pose2D;
     },
   ) {
@@ -1390,11 +1486,16 @@ function KinematicsLabWorkspace({
       clampedJoints[j.name] = clampPoseJointDeg(chain, j.name, Number.isFinite(val) ? val : 0);
     }
     const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+    const resolvedGrip =
+      chain.gripper && input.gripperApertureM !== undefined && Number.isFinite(input.gripperApertureM)
+        ? Number(Math.max(0, Math.min(maxGripM, input.gripperApertureM)).toFixed(4))
+        : undefined;
     const updatedRecord: SavedPoseRecord = {
       slot: slotNum,
       name: input.name.trim().slice(0, 40) || `Pose ${slotNum - 1}`,
       builtin: false,
       jointsDeg: clampedJoints,
+      ...(resolvedGrip !== undefined ? { gripperApertureM: resolvedGrip } : {}),
       ...(includeBase ? { basePose2D: input.basePose2D ? { ...input.basePose2D } : { ...activeBasePose2D } } : {}),
       updatedBy: "studio",
     };
@@ -1479,6 +1580,139 @@ function KinematicsLabWorkspace({
     scheduleLiveControlSync();
   }
 
+  function handleAddPoseToSequence(pose: SavedPoseRecord) {
+    const nextNum = steps.length + 1;
+    const stepJoints = savedPoseToJointRad(pose, chain);
+    const newStep: MotionTaskStep = {
+      id: `step-${Date.now().toString(36)}-${nextNum}`,
+      name: pose.name,
+      joints: stepJoints,
+      ...(pose.basePose2D ? { basePose2D: { ...pose.basePose2D } } : {}),
+      action: "move",
+      gripperApertureM:
+        pose.gripperApertureM !== undefined ? pose.gripperApertureM : gripperApertureM,
+      dwellS: 0,
+      blendRadiusM: 0,
+      speedScale: 0.85,
+      space,
+      targetObjectId: null,
+    };
+    const nextSteps = [...steps, newStep];
+    setSteps(nextSteps);
+    setSelection({ kind: "step", id: newStep.id });
+    setPlanError(null);
+    flashActionFeedback(`Added "${pose.name}" to Motion Sequence (#${nextSteps.length})`);
+    if (planned && nextSteps.length >= 2) {
+      runPlanForSteps(nextSteps, { autoPlay: false, recordRun: false });
+    }
+  }
+
+  function handleToggleStepSpace(stepId: string) {
+    const nextSteps = steps.map((s) =>
+      s.id === stepId
+        ? { ...s, space: (s.space === "cartesian" ? "joint" : "cartesian") as PlanningSpace }
+        : s,
+    );
+    setSteps(nextSteps);
+    if (planned && nextSteps.length >= 2) {
+      runPlanForSteps(nextSteps, { autoPlay: false, recordRun: false });
+    }
+  }
+
+  function handleSaveCurrentSequence(nameOverride?: string) {
+    const cleanName = (nameOverride ?? sequenceName).trim() || `Sequence ${savedSequences.length + 1}`;
+    const existing = activeSequenceId
+      ? savedSequences.find((s) => s.id === activeSequenceId)
+      : savedSequences.find((s) => s.name.toLowerCase() === cleanName.toLowerCase());
+    const id = existing?.id ?? `seq-${Date.now().toString(36)}`;
+    const record: SavedMotionSequenceRecord = {
+      id,
+      name: cleanName.slice(0, 48),
+      steps: steps.map((s) => ({
+        ...s,
+        joints: { ...s.joints },
+        ...(s.basePose2D ? { basePose2D: { ...s.basePose2D } } : {}),
+      })),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextList = existing
+      ? savedSequences.map((s) => (s.id === id ? record : s))
+      : [record, ...savedSequences];
+    setSavedSequences(nextList);
+    setActiveSequenceId(id);
+    setSequenceName(record.name);
+    flashActionFeedback(`Saved sequence "${record.name}" (${steps.length} waypoints)`);
+  }
+
+  function handleLoadSavedSequence(seqId: string) {
+    const found = savedSequences.find((s) => s.id === seqId);
+    if (!found) return;
+    setSteps(found.steps);
+    setActiveSequenceId(found.id);
+    setSequenceName(found.name);
+    setActiveRoutineId(null);
+    setSelection({ kind: "step", id: found.steps[0]?.id ?? "step-1" });
+    setPlanError(null);
+    flashActionFeedback(`Loaded sequence "${found.name}" (${found.steps.length} waypoints)`);
+    if (found.steps.length >= 2) {
+      runPlanForSteps(found.steps, { autoPlay: false, recordRun: false });
+    } else {
+      setPlanned(null);
+      setReport(null);
+    }
+  }
+
+  function handleNewSequence() {
+    const startStep = createInitialStep(chain, activeJoints);
+    setSteps([startStep]);
+    setActiveSequenceId(null);
+    setSequenceName(`Sequence ${savedSequences.length + 1}`);
+    setActiveRoutineId(null);
+    setSelection({ kind: "step", id: startStep.id });
+    setPlanned(null);
+    setReport(null);
+    setPlanError(null);
+    setPlaying(false);
+    flashActionFeedback("Started new draft Motion Sequence (saved sequences preserved)");
+  }
+
+  function handleDeleteSavedSequence(seqId: string) {
+    const target = savedSequences.find((s) => s.id === seqId);
+    const nextList = savedSequences.filter((s) => s.id !== seqId);
+    setSavedSequences(nextList);
+    if (activeSequenceId === seqId) {
+      setActiveSequenceId(null);
+    }
+    if (target) {
+      flashActionFeedback(`Deleted sequence "${target.name}"`);
+    }
+  }
+
+  function handleExportSequenceYaml() {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    const label = sequenceName.trim() || "motion-sequence";
+    const yaml = serializeSequenceToRouteYaml(label, steps, {
+      profile,
+      maxSpeed,
+      targetFrame: activeTargetFrame.id,
+    });
+    const slug =
+      label
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "motion-sequence";
+    const blob = new Blob([yaml], { type: "text/yaml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug}.yaml`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    flashActionFeedback(`Exported routes/${slug}.yaml`);
+  }
+
   function handleRecordWaypoint() {
     const nextNum = steps.length + 1;
     const newStep: MotionTaskStep = {
@@ -1548,41 +1782,57 @@ function KinematicsLabWorkspace({
     sequence: readonly MotionTaskStep[],
     options?: {
       readonly autoPlay?: boolean;
+      readonly recordRun?: boolean;
       readonly profile?: MotionProfile;
       readonly space?: PlanningSpace;
+      readonly overrideStepSpace?: boolean;
+      readonly maxSpeed?: number;
+      readonly safetyMarginMm?: number;
+      readonly autoRrtAvoidance?: boolean;
+      readonly attachedPayloadCheck?: boolean;
       readonly runLabelOverride?: string;
     },
   ): {
     readonly trajectory: PlannedTrajectory;
     readonly report: MotionAnalysisReport;
   } | null {
+    const effectiveProfile = options?.profile ?? profile;
+    const effectiveSpace = options?.space ?? space;
+    const effectiveMaxSpeed = options?.maxSpeed ?? maxSpeed;
+    const effectiveSafetyMarginMm = options?.safetyMarginMm ?? safetyMarginMm;
+    const effectiveAutoRrt = options?.autoRrtAvoidance ?? autoRrtAvoidance;
+    const effectivePayloadCheck = options?.attachedPayloadCheck ?? attachedPayloadCheck;
+    const shouldRecord = options?.recordRun === true;
+
     setPlaying(false);
     const targetWp = scene.workpieces.find((w) => w.id === activeObjectId) ?? scene.workpieces[0];
     const attachedPayloadRadiusM = Math.max(
-      attachedPayloadCheck && targetWp ? targetWp.sizeM * 0.5 : 0,
+      effectivePayloadCheck && targetWp ? targetWp.sizeM * 0.5 : 0,
       activeTargetFrame.attachedGeometryRadiusM,
     );
     const outcome = planTaskSequence(planningChain, sequence, {
-      profile: options?.profile ?? profile,
-      defaultSpace: options?.space ?? space,
-      maxSpeed,
+      profile: effectiveProfile,
+      defaultSpace: effectiveSpace,
+      ...(options?.overrideStepSpace ? { overrideStepSpace: true } : {}),
+      maxSpeed: effectiveMaxSpeed,
       maxJerkScale: 0.85,
       dtS: 0.02,
       avoidCollision: archetype !== "amr_diff",
       obstacles: archetype === "amr_diff" ? [] : plannerObstacles,
-      autoRrtAvoidance: archetype !== "amr_diff" && autoRrtAvoidance,
+      minObstacleClearanceMm: effectiveSafetyMarginMm,
+      autoRrtAvoidance: archetype !== "amr_diff" && effectiveAutoRrt,
       seed: plannerSeed,
       enableChompSmoothing: archetype !== "amr_diff",
       attachedPayload:
         archetype !== "amr_diff" && attachedPayloadRadiusM > 0
           ? {
               name:
-                attachedPayloadCheck && targetWp
+                effectivePayloadCheck && targetWp
                   ? targetWp.name
                   : `${activeTargetFrame.id} (Frame Geometry)`,
               radiusM: attachedPayloadRadiusM,
               offsetZM:
-                attachedPayloadCheck && targetWp ? -targetWp.sizeM * 0.55 : 0,
+                effectivePayloadCheck && targetWp ? -targetWp.sizeM * 0.55 : 0,
             }
           : null,
     });
@@ -1600,8 +1850,8 @@ function KinematicsLabWorkspace({
       setPlaying(true);
     }
 
-    // Record real 3D frames for this machine into Observe -> Replay when enabled
-    if (recordToObserve && onRecordLocalRun && outcome.trajectory.points.length >= 2) {
+    // Record real 3D frames into Observe -> Replay ONLY when explicitly requested by the operator
+    if (shouldRecord && onRecordLocalRun && outcome.trajectory.points.length >= 2) {
       const pts = outcome.trajectory.points;
       const sampleCount = Math.min(pts.length, 32);
       const startMs = Date.now();
@@ -1683,7 +1933,7 @@ function KinematicsLabWorkspace({
           result: "completed",
           stop_reason: "trajectory_completed",
           platform: "studio",
-          package_version: "1.2.5",
+          package_version: "2.0.0",
           event_count: recordedFrames.length,
           duration_ms: totalMs,
         },
@@ -2025,12 +2275,28 @@ function KinematicsLabWorkspace({
     steps,
   ]);
 
+  const hiddenSceneKeySet = useMemo(() => new Set(hiddenSceneKeys), [hiddenSceneKeys]);
+
   // Deduplicate static Working Environment workpieces when Python SDK takes live ownership of the same ID
   const visibleSceneWorkpieces = useMemo(() => {
-    if (liveWorldObjects.length === 0) return previewWorld.workpieces;
     const liveIds = new Set(liveWorldObjects.map((obj) => obj.id));
-    return previewWorld.workpieces.filter((wp) => !liveIds.has(wp.spec.id));
-  }, [liveWorldObjects, previewWorld.workpieces]);
+    return previewWorld.workpieces.filter(
+      (wp) => !liveIds.has(wp.spec.id) && !hiddenSceneKeySet.has(`workpiece:${wp.spec.id}`),
+    );
+  }, [hiddenSceneKeySet, liveWorldObjects, previewWorld.workpieces]);
+
+  const visibleSceneConveyors = useMemo(
+    () => previewWorld.conveyors.filter((c) => !hiddenSceneKeySet.has(`conveyor:${c.spec.id}`)),
+    [hiddenSceneKeySet, previewWorld.conveyors],
+  );
+  const visibleSceneObstacles = useMemo(
+    () => scene.obstacles.filter((o) => !hiddenSceneKeySet.has(`obstacle:${o.id}`)),
+    [hiddenSceneKeySet, scene.obstacles],
+  );
+  const visibleSceneZones = useMemo(
+    () => sceneZones.filter((z) => !hiddenSceneKeySet.has(`zone:${z.id}`)),
+    [hiddenSceneKeySet, sceneZones],
+  );
 
   const collisionPoint: readonly [number, number, number] | null = useMemo(() => {
     if (archetype === "amr_diff") return null;
@@ -2352,10 +2618,11 @@ function KinematicsLabWorkspace({
           hiddenFrameIds={hiddenFrameIds}
           selectedFrameId={selectedFrameId}
           trajectoryColorMode={trajectoryColorMode}
-          conveyors={previewWorld.conveyors}
+          conveyors={visibleSceneConveyors}
           workpieces={visibleSceneWorkpieces}
-          obstacles={scene.obstacles}
-          zones={sceneZones}
+          obstacles={visibleSceneObstacles}
+          safetyMarginMm={safetyMarginMm}
+          zones={visibleSceneZones}
           dropZone={scene.dropZone}
           planned={planned}
           steps={steps}
@@ -2404,7 +2671,6 @@ function KinematicsLabWorkspace({
                       : `Pose3D(x=${liveDiag.pose.x.toFixed(3)}, y=${liveDiag.pose.y.toFixed(3)}, z=${liveDiag.pose.z.toFixed(3)})`;
                   void navigator.clipboard?.writeText(snippet);
                   setCopiedHudKind("pose");
-                  setTimeout(() => setCopiedHudKind((k) => (k === "pose" ? null : k)), 1400);
                 }}
                 className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#111317] transition hover:border-[#2563eb] hover:text-[#2563eb]"
               >
@@ -2431,7 +2697,6 @@ function KinematicsLabWorkspace({
                       .join(", ");
                     void navigator.clipboard?.writeText(`JointPose.degrees(${degs})`);
                     setCopiedHudKind("joints");
-                    setTimeout(() => setCopiedHudKind((k) => (k === "joints" ? null : k)), 1400);
                   }}
                   className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-[#fafafa] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#111317] transition hover:border-[#2563eb] hover:text-[#2563eb]"
                 >
@@ -2474,11 +2739,11 @@ function KinematicsLabWorkspace({
               <button
                 type="button"
                 aria-label="Run 50 Hz motion sequence"
-                onClick={() => runPlanForSteps(steps, { autoPlay: true })}
+                onClick={() => runPlanForSteps(steps, { autoPlay: true, recordRun: false })}
                 className={studioButtonClass("primary", "sm", "font-semibold")}
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                {planned ? "Re-Run Sequence" : "Run Sequence"}
+                {planned ? "Re-Run Preview" : "Run Sequence"}
                 <span className="rounded bg-white/15 px-1.5 py-0.2 font-mono text-[9.5px] font-semibold">
                   {steps.length}w
                 </span>
@@ -2494,40 +2759,106 @@ function KinematicsLabWorkspace({
                   "sm",
                   "gap-1.5 px-2.5 font-medium",
                 )}
-                title="Motion Profile, Safety Clearance, Playback & Python/Episode Export"
+                title="Live Motion Profile, Path Mode, Safety Clearance & Export"
               >
                 <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="hidden text-[11px] sm:inline">Motion Settings</span>
               </button>
             </div>
 
-            {/* Upgraded Motion, Safety & Export Settings Popover */}
+            {/* Live Reactive Motion, Safety & Export Settings Popover */}
             {settingsOpen && (
               <div
                 aria-label="Planner Settings and Export Popover"
-                className="absolute bottom-full left-0 z-30 mb-2 w-[348px] space-y-3 rounded-xl border border-[#d6dae0] bg-white p-3.5 shadow-xl"
+                className="absolute bottom-full left-0 z-30 mb-2 w-[364px] space-y-3 rounded-xl border border-[#d6dae0] bg-white p-3.5 shadow-xl"
               >
                 <div className="flex items-center justify-between border-b border-[#eceef1] pb-2">
                   <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-600 uppercase">
-                    Motion &amp; Safety Settings
+                    Motion &amp; Safety Settings (Live)
                   </span>
                   {pythonAudit ? (
                     <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
                       Host Verified
                     </span>
                   ) : (
-                    <span className="font-mono text-[9px] text-slate-400">50 Hz · {activeTargetFrame.id}</span>
+                    <span className="font-mono text-[9px] text-slate-400">
+                      50 Hz · {activeTargetFrame.id}
+                    </span>
                   )}
                 </div>
 
-                {/* 1. Trajectory Profile & Path Mode */}
+                {/* Live Simulation Impact Readout */}
+                <div
+                  aria-label="Motion settings live impact"
+                  className={`rounded-lg border px-2.5 py-2 font-mono text-[9.5px] ${
+                    planError
+                      ? "border-rose-200 bg-rose-50 text-rose-800"
+                      : planned && report
+                        ? "border-blue-200/80 bg-blue-50/50 text-slate-700"
+                        : "border-[#eceef1] bg-[#fafafa] text-slate-500"
+                  }`}
+                >
+                  {planError ? (
+                    <p className="font-semibold">{planError}</p>
+                  ) : planned && report ? (
+                    <div className="grid grid-cols-4 gap-1.5 text-center tabular-nums">
+                      <div>
+                        <span className="block text-[8px] text-slate-400 uppercase">Duration</span>
+                        <strong className="text-[10.5px] text-[#111317]">
+                          {planned.durationS.toFixed(2)}s
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[8px] text-slate-400 uppercase">Peak Vel</span>
+                        <strong className="text-[10.5px] text-[#111317]">
+                          {planned.maxVelocityRadS.toFixed(2)} r/s
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[8px] text-slate-400 uppercase">Clearance</span>
+                        <strong
+                          className={`text-[10.5px] ${
+                            report.minClearanceMm < safetyMarginMm
+                              ? "text-rose-700"
+                              : "text-emerald-700"
+                          }`}
+                        >
+                          {report.minClearanceMm.toFixed(0)} mm
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="block text-[8px] text-slate-400 uppercase">Detour</span>
+                        <strong className="text-[10.5px] text-[#111317]">
+                          +{planned.plannerMeta?.detourWaypointsAdded ?? 0} pts
+                        </strong>
+                      </div>
+                    </div>
+                  ) : (
+                    <p>
+                      Record ≥2 waypoints — changing any setting re-plans and updates the 3D path
+                      instantly.
+                    </p>
+                  )}
+                </div>
+
+                {/* 1. Trajectory Profile & Path Mode (Live Re-Plan) */}
                 <div className="grid grid-cols-2 gap-2 font-mono text-[10px]">
                   <label className="flex flex-col gap-1 text-slate-600">
                     Velocity Profile
                     <select
                       aria-label="Motion velocity profile"
                       value={profile}
-                      onChange={(e) => setProfile(e.target.value as MotionProfile)}
+                      onChange={(e) => {
+                        const nextProfile = e.target.value as MotionProfile;
+                        setProfile(nextProfile);
+                        if (steps.length >= 2) {
+                          runPlanForSteps(steps, {
+                            autoPlay: false,
+                            recordRun: false,
+                            profile: nextProfile,
+                          });
+                        }
+                      }}
                       className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2 py-1 text-[#111317]"
                     >
                       <option value="toppra">TOPP-RA (Time-Optimal)</option>
@@ -2536,11 +2867,24 @@ function KinematicsLabWorkspace({
                     </select>
                   </label>
                   <label className="flex flex-col gap-1 text-slate-600">
-                    Path Mode
+                    Path Mode (All Steps)
                     <select
                       aria-label="Default planning space"
                       value={space}
-                      onChange={(e) => setSpace(e.target.value as PlanningSpace)}
+                      onChange={(e) => {
+                        const nextSpace = e.target.value as PlanningSpace;
+                        setSpace(nextSpace);
+                        const updatedSteps = steps.map((s) => ({ ...s, space: nextSpace }));
+                        setSteps(updatedSteps);
+                        if (updatedSteps.length >= 2) {
+                          runPlanForSteps(updatedSteps, {
+                            autoPlay: false,
+                            recordRun: false,
+                            space: nextSpace,
+                            overrideStepSpace: true,
+                          });
+                        }
+                      }}
                       className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2 py-1 text-[#111317]"
                     >
                       <option value="joint">Joint (MoveJ)</option>
@@ -2549,7 +2893,7 @@ function KinematicsLabWorkspace({
                   </label>
                 </div>
 
-                {/* 2. Speed Override with Quick Presets */}
+                {/* 2. Speed Override with Quick Presets (Live Re-Plan) */}
                 <div className="space-y-1 font-mono text-[10px]">
                   <div className="flex items-center justify-between text-slate-600">
                     <span>Speed Override</span>
@@ -2558,7 +2902,16 @@ function KinematicsLabWorkspace({
                         <button
                           key={preset}
                           type="button"
-                          onClick={() => setMaxSpeed(preset)}
+                          onClick={() => {
+                            setMaxSpeed(preset);
+                            if (steps.length >= 2) {
+                              runPlanForSteps(steps, {
+                                autoPlay: false,
+                                recordRun: false,
+                                maxSpeed: preset,
+                              });
+                            }
+                          }}
                           className={`rounded px-1.5 py-0.2 text-[9px] font-semibold transition ${
                             Math.abs(maxSpeed - preset) < 0.03
                               ? "bg-[#111317] text-white"
@@ -2580,15 +2933,25 @@ function KinematicsLabWorkspace({
                     max={1.0}
                     step={0.05}
                     value={maxSpeed}
-                    onChange={(e) => setMaxSpeed(Number(e.target.value))}
+                    onChange={(e) => {
+                      const nextSpeed = Number(e.target.value);
+                      setMaxSpeed(nextSpeed);
+                      if (steps.length >= 2) {
+                        runPlanForSteps(steps, {
+                          autoPlay: false,
+                          recordRun: false,
+                          maxSpeed: nextSpeed,
+                        });
+                      }
+                    }}
                     className="w-full accent-[#2563eb]"
                   />
                 </div>
 
-                {/* 3. Safety Clearance Margin */}
+                {/* 3. Obstacle Safety Clearance Envelope (Drives 3D Halo + Planner) */}
                 <div className="space-y-1 font-mono text-[10px]">
                   <div className="flex items-center justify-between text-slate-600">
-                    <span>Safety Clearance Alert</span>
+                    <span>Obstacle Safety Clearance</span>
                     <span className="font-semibold text-[#111317] tabular-nums">
                       {safetyMarginMm} mm
                     </span>
@@ -2600,49 +2963,97 @@ function KinematicsLabWorkspace({
                     max={80}
                     step={5}
                     value={safetyMarginMm}
-                    onChange={(e) => setSafetyMarginMm(Number(e.target.value))}
-                    className="w-full accent-[#2563eb]"
+                    onChange={(e) => {
+                      const nextMargin = Number(e.target.value);
+                      setSafetyMarginMm(nextMargin);
+                      if (steps.length >= 2) {
+                        runPlanForSteps(steps, {
+                          autoPlay: false,
+                          recordRun: false,
+                          safetyMarginMm: nextMargin,
+                        });
+                      }
+                    }}
+                    className="w-full accent-amber-500"
                   />
                 </div>
 
-                {/* 4. Collision, Playback & Observe Switches */}
-                <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-[#eceef1] bg-[#fafafa] p-2.5 text-[10.5px]">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={autoRrtAvoidance}
-                      onChange={(e) => setAutoRrtAvoidance(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
-                    />
-                    BiRRT* Detour
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={attachedPayloadCheck}
-                      onChange={(e) => setAttachedPayloadCheck(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
-                    />
-                    Payload Guard
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={loopPlayback}
-                      onChange={(e) => setLoopPlayback(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
-                    />
-                    Loop Playback
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={recordToObserve}
-                      onChange={(e) => setRecordToObserve(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
-                    />
-                    Record to Observe
-                  </label>
+                {/* 4. Collision, Playback & 3D Trail Color Mode */}
+                <div className="space-y-2 rounded-lg border border-[#eceef1] bg-[#fafafa] p-2.5 text-[10.5px]">
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={autoRrtAvoidance}
+                        onChange={(e) => {
+                          const nextRrt = e.target.checked;
+                          setAutoRrtAvoidance(nextRrt);
+                          if (steps.length >= 2) {
+                            runPlanForSteps(steps, {
+                              autoPlay: false,
+                              recordRun: false,
+                              autoRrtAvoidance: nextRrt,
+                            });
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
+                      />
+                      BiRRT*
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={attachedPayloadCheck}
+                        onChange={(e) => {
+                          const nextPayload = e.target.checked;
+                          setAttachedPayloadCheck(nextPayload);
+                          if (steps.length >= 2) {
+                            runPlanForSteps(steps, {
+                              autoPlay: false,
+                              recordRun: false,
+                              attachedPayloadCheck: nextPayload,
+                            });
+                          }
+                        }}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
+                      />
+                      Payload
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={loopPlayback}
+                        onChange={(e) => setLoopPlayback(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-[#111317]"
+                      />
+                      Loop
+                    </label>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-[#e2e5e9] pt-2 font-mono text-[9.5px]">
+                    <span className="text-slate-500">3D Path Color</span>
+                    <div className="inline-flex gap-1">
+                      {(
+                        [
+                          { id: "speed", label: "Speed" },
+                          { id: "action", label: "Action" },
+                          { id: "risk", label: "Risk" },
+                        ] as const
+                      ).map((mode) => (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => setTrajectoryColorMode(mode.id)}
+                          className={`rounded px-1.5 py-0.5 font-semibold transition ${
+                            trajectoryColorMode === mode.id
+                              ? "bg-[#111317] text-white"
+                              : "bg-white text-slate-600 hover:bg-slate-100"
+                          }`}
+                        >
+                          {mode.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
 
                 {/* 5. Code & Dataset Export */}
@@ -2740,7 +3151,7 @@ function KinematicsLabWorkspace({
               <div className="hidden min-w-0 flex-1 items-center justify-between gap-2 px-2 sm:flex">
                 <span className="truncate text-[11px] text-slate-500">
                   {steps.length > 1
-                    ? `${steps.length} waypoints saved · Click Run Sequence to simulate${recordToObserve ? ` & record "${runName}"` : ""}.`
+                    ? `${steps.length} waypoints ready · Click Run Sequence to preview (or Run & Record in Control to save to Observe).`
                     : isOnline
                       ? "StudioHost connected — jog in Control, pick a Routine, or run a Python script."
                       : "Jog in Control to add waypoints, or pick a Routine to simulate & record."}
@@ -2817,18 +3228,31 @@ function KinematicsLabWorkspace({
           lastIkMeta={lastIkMeta}
           steps={steps}
           selectedStepId={selectedStepId}
+          savedSequences={savedSequences}
+          activeSequenceId={activeSequenceId}
+          sequenceName={sequenceName}
           runName={runName}
-          recordToObserve={recordToObserve}
           lastRecordedRun={lastRecordedRun}
           workspacePlanTier={workspacePlanTier}
           savedPoses={savedPoses}
           activePoseSlot={activePoseSlot}
           activeRoutineId={activeRoutineId}
           scene={scene}
+          hiddenSceneKeys={hiddenSceneKeys}
+          onToggleSceneItemVisibility={handleToggleSceneItemVisibility}
+          onDeleteSceneItem={handleDeleteSceneItem}
+          onClearSceneObstacles={handleClearSceneObstacles}
           praxisPrompt={praxisPrompt}
           praxisResult={praxisResult}
+          onChangeSequenceName={setSequenceName}
+          onSaveSequence={handleSaveCurrentSequence}
+          onLoadSequence={handleLoadSavedSequence}
+          onNewSequence={handleNewSequence}
+          onDeleteSequence={handleDeleteSavedSequence}
+          onExportSequenceYaml={handleExportSequenceYaml}
+          onAddPoseToSequence={handleAddPoseToSequence}
+          onToggleStepSpace={handleToggleStepSpace}
           onChangeRunName={setRunName}
-          onToggleRecordToObserve={setRecordToObserve}
           onChangePraxisPrompt={setPraxisPrompt}
           onCompilePraxis={(override) => handleCompilePraxis(override)}
           onAddMissingPraxisEntity={handleAddMissingPraxisEntity}
@@ -2859,7 +3283,8 @@ function KinematicsLabWorkspace({
           onRecordStep={handleRecordWaypoint}
           onDeleteStep={handleDeleteStep}
           onResetProgram={handleResetProgram}
-          onPlanTrajectory={() => runPlanForSteps(steps, { autoPlay: true })}
+          onPreviewSequence={() => runPlanForSteps(steps, { autoPlay: true, recordRun: false })}
+          onRecordSequenceRun={() => runPlanForSteps(steps, { autoPlay: true, recordRun: true })}
         />
       )}
     </section>

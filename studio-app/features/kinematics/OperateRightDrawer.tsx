@@ -2,12 +2,18 @@ import { useState } from "react";
 import {
   ArrowRight,
   Bookmark,
+  Box,
   Check,
+  Code2,
   Compass,
   Copy,
   Crosshair,
   Crown,
+  Download,
+  Eye,
+  EyeOff,
   Film,
+  FolderOpen,
   Home,
   Navigation,
   Pencil,
@@ -41,7 +47,7 @@ import { studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
 import type { WorkspacePlanTier } from "@hiyelx/workspace-engine";
 import { resolveHiyelxSimEngine } from "../configuration/simulationEngines.ts";
 import type { HostConnectionHealth } from "../shell/hostHealth.ts";
-import type { SharedSimulationScene } from "../simulation/sceneTypes.ts";
+import { getSceneZones, type SharedSimulationScene } from "../simulation/sceneTypes.ts";
 import {
   IdeCommandStreamPanel,
   type OperateLiveCommandEvent,
@@ -50,6 +56,7 @@ import { PraxisPlannerPanel } from "./PraxisPlannerPanel.tsx";
 import {
   getCustomPoseLimit,
   getPosePlanDisplayName,
+  type SavedMotionSequenceRecord,
   type SavedPoseRecord,
 } from "./savedPoses.ts";
 
@@ -94,18 +101,34 @@ interface OperateRightDrawerProps {
   };
   readonly steps: readonly MotionTaskStep[];
   readonly selectedStepId: string;
+  readonly savedSequences: readonly SavedMotionSequenceRecord[];
+  readonly activeSequenceId: string | null;
+  readonly sequenceName: string;
   readonly runName: string;
-  readonly recordToObserve: boolean;
   readonly lastRecordedRun: LastRecordedOperateRun | null;
   readonly workspacePlanTier: WorkspacePlanTier;
   readonly savedPoses: readonly SavedPoseRecord[];
   readonly activePoseSlot: number | null;
   readonly activeRoutineId: string | null;
   readonly scene: SharedSimulationScene;
+  readonly hiddenSceneKeys?: readonly string[];
+  readonly onToggleSceneItemVisibility?: (itemKey: string) => void;
+  readonly onDeleteSceneItem?: (
+    kind: "workpiece" | "obstacle" | "zone" | "conveyor" | "sdk_object",
+    id: string,
+  ) => void;
+  readonly onClearSceneObstacles?: () => void;
   readonly praxisPrompt: string;
   readonly praxisResult: CortexPlanResult | null;
+  readonly onChangeSequenceName: (next: string) => void;
+  readonly onSaveSequence: (nameOverride?: string) => void;
+  readonly onLoadSequence: (seqId: string) => void;
+  readonly onNewSequence: () => void;
+  readonly onDeleteSequence: (seqId: string) => void;
+  readonly onExportSequenceYaml: () => void;
+  readonly onAddPoseToSequence: (pose: SavedPoseRecord) => void;
+  readonly onToggleStepSpace: (stepId: string) => void;
   readonly onChangeRunName: (next: string) => void;
-  readonly onToggleRecordToObserve: (next: boolean) => void;
   readonly onChangePraxisPrompt: (next: string) => void;
   readonly onCompilePraxis: (promptOverride?: string) => void;
   readonly onAddMissingPraxisEntity?: (entity: CortexMissingEntitySuggestion) => void;
@@ -120,6 +143,7 @@ interface OperateRightDrawerProps {
   readonly onCreateSavedPose: (input: {
     readonly name: string;
     readonly jointsDeg: Readonly<Record<string, number>>;
+    readonly gripperApertureM?: number;
     readonly basePose2D?: Pose2D;
   }) => { readonly ok: boolean; readonly error?: string; readonly pose?: SavedPoseRecord };
   readonly onUpdateSavedPose: (
@@ -127,6 +151,7 @@ interface OperateRightDrawerProps {
     input: {
       readonly name: string;
       readonly jointsDeg: Readonly<Record<string, number>>;
+      readonly gripperApertureM?: number;
       readonly basePose2D?: Pose2D;
     },
   ) => void;
@@ -144,7 +169,8 @@ interface OperateRightDrawerProps {
   readonly onRecordStep: () => void;
   readonly onDeleteStep: (stepId: string) => void;
   readonly onResetProgram: () => void;
-  readonly onPlanTrajectory: () => void;
+  readonly onPreviewSequence: () => void;
+  readonly onRecordSequenceRun: () => void;
 }
 
 /**
@@ -178,18 +204,31 @@ export function OperateRightDrawer({
   lastIkMeta,
   steps,
   selectedStepId,
+  savedSequences,
+  activeSequenceId,
+  sequenceName,
   runName,
-  recordToObserve,
   lastRecordedRun,
   workspacePlanTier,
   savedPoses,
   activePoseSlot,
   activeRoutineId,
   scene,
+  hiddenSceneKeys = [],
+  onToggleSceneItemVisibility,
+  onDeleteSceneItem,
+  onClearSceneObstacles,
   praxisPrompt,
   praxisResult,
+  onChangeSequenceName,
+  onSaveSequence,
+  onLoadSequence,
+  onNewSequence,
+  onDeleteSequence,
+  onExportSequenceYaml,
+  onAddPoseToSequence,
+  onToggleStepSpace,
   onChangeRunName,
-  onToggleRecordToObserve,
   onChangePraxisPrompt,
   onCompilePraxis,
   onAddMissingPraxisEntity,
@@ -217,7 +256,8 @@ export function OperateRightDrawer({
   onRecordStep,
   onDeleteStep,
   onResetProgram,
-  onPlanTrajectory,
+  onPreviewSequence,
+  onRecordSequenceRun,
 }: OperateRightDrawerProps) {
   const [teachMode, setTeachMode] = useState<"cartesian" | "joints">("cartesian");
   const [nudgeStepM, setNudgeStepM] = useState<number>(0.02);
@@ -231,6 +271,9 @@ export function OperateRightDrawer({
   const [amrGoalX, setAmrGoalX] = useState(0.75);
   const [amrGoalY, setAmrGoalY] = useState(0.35);
   const [amrGoalYawDeg, setAmrGoalYawDeg] = useState(0);
+  const [sceneFilter, setSceneFilter] = useState<
+    "all" | "workpiece" | "obstacle" | "zone" | "conveyor"
+  >("all");
 
   const radToDeg = 180 / Math.PI;
   const degToRad = Math.PI / 180;
@@ -283,6 +326,7 @@ export function OperateRightDrawer({
     const res = onCreateSavedPose({
       name: cleanName,
       jointsDeg: snapshotCurrentJogJointsDeg(),
+      ...(chain.gripper ? { gripperApertureM: activeApertureM } : {}),
       ...(includeBasePose ? { basePose2D: resolveCurrentJogBasePose() } : {}),
     });
     if (!res.ok) {
@@ -298,6 +342,7 @@ export function OperateRightDrawer({
     onUpdateSavedPose(pose.slot, {
       name: pose.name,
       jointsDeg: snapshotCurrentJogJointsDeg(),
+      ...(chain.gripper ? { gripperApertureM: activeApertureM } : {}),
       ...(includeBasePose ? { basePose2D: resolveCurrentJogBasePose() } : {}),
     });
     flashPoseFeedback(`Updated "${pose.name}" from jog`);
@@ -308,6 +353,7 @@ export function OperateRightDrawer({
     onUpdateSavedPose(pose.slot, {
       name: cleanName,
       jointsDeg: pose.jointsDeg,
+      ...(pose.gripperApertureM !== undefined ? { gripperApertureM: pose.gripperApertureM } : {}),
       ...(pose.basePose2D ? { basePose2D: pose.basePose2D } : {}),
     });
     setRenamingSlot(null);
@@ -966,26 +1012,37 @@ export function OperateRightDrawer({
                           </span>
                         </div>
                       </button>
-                      <button
-                        type="button"
-                        aria-label="Copy Python call for Zero"
-                        title='Copy await cell.go_to_pose("Zero")'
-                        onClick={() => {
-                          void navigator.clipboard?.writeText('await cell.go_to_pose("Zero")');
-                          setCopiedPoseSlot(builtinZeroPose.slot);
-                          setTimeout(
-                            () => setCopiedPoseSlot((c) => (c === builtinZeroPose.slot ? null : c)),
-                            1400,
-                          );
-                        }}
-                        className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-white hover:text-[#111317]"
-                      >
-                        {copiedPoseSlot === builtinZeroPose.slot ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                      </button>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          aria-label="Add pose Zero to motion sequence"
+                          title="Append Zero to Motion Sequence"
+                          onClick={() => onAddPoseToSequence(builtinZeroPose)}
+                          className="rounded-md px-1.5 py-1 font-mono text-[9px] font-semibold text-[#2563eb] transition-colors hover:bg-blue-50"
+                        >
+                          + Seq
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Copy Python call for Zero"
+                          title='Copy await cell.go_to_pose("Zero")'
+                          onClick={() => {
+                            void navigator.clipboard?.writeText('await cell.go_to_pose("Zero")');
+                            setCopiedPoseSlot(builtinZeroPose.slot);
+                            setTimeout(
+                              () => setCopiedPoseSlot((c) => (c === builtinZeroPose.slot ? null : c)),
+                              1400,
+                            );
+                          }}
+                          className="rounded-md p-1.5 text-slate-400 transition-colors hover:bg-white hover:text-[#111317]"
+                        >
+                          {copiedPoseSlot === builtinZeroPose.slot ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   )}
 
@@ -1094,11 +1151,23 @@ export function OperateRightDrawer({
                                   </div>
                                   <span className="block truncate font-mono text-[9.5px] text-slate-400 tabular-nums">
                                     {previewText}
+                                    {pose.gripperApertureM !== undefined
+                                      ? ` · grip ${(pose.gripperApertureM * 1000).toFixed(0)}mm`
+                                      : ""}
                                   </span>
                                 </div>
                               </button>
 
                               <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-label={`Add pose ${pose.name} to motion sequence`}
+                                  title={`Append "${pose.name}" to Motion Sequence`}
+                                  onClick={() => onAddPoseToSequence(pose)}
+                                  className="rounded-md px-1.5 py-1 font-mono text-[9px] font-semibold text-[#2563eb] transition-colors hover:bg-blue-50"
+                                >
+                                  + Seq
+                                </button>
                                 <button
                                   type="button"
                                   aria-label={`Update pose ${pose.name} with current position`}
@@ -1250,6 +1319,89 @@ export function OperateRightDrawer({
                 </div>
 
                 <div className="space-y-2.5 p-3">
+                  {/* Saved Motion Sequences Library: Save, Switch, New, Delete, Export routes/*.yaml */}
+                  <div
+                    aria-label="Saved motion sequences"
+                    className="space-y-1.5 rounded-xl border border-[#eceef1] bg-[#fafafa] p-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                      <select
+                        aria-label="Load saved motion sequence"
+                        value={activeSequenceId ?? "__draft__"}
+                        onChange={(e) => {
+                          if (e.target.value !== "__draft__") {
+                            onLoadSequence(e.target.value);
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded-md border border-[#d6dae0] bg-white px-2 py-1 font-mono text-[10px] font-medium text-[#111317] outline-none focus:border-[#2563eb]"
+                      >
+                        <option value="__draft__">
+                          {activeSequenceId ? "Unsaved Draft" : `Draft (${savedSequences.length} saved)`}
+                        </option>
+                        {savedSequences.map((seq) => (
+                          <option key={seq.id} value={seq.id}>
+                            {seq.name} ({seq.steps.length}w)
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        aria-label="New motion sequence"
+                        title="Start a new draft sequence (keeps saved sequences)"
+                        onClick={onNewSequence}
+                        className={studioButtonClass("secondary", "xs")}
+                      >
+                        New
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Export sequence route YAML"
+                        title="Download portable routes/*.yaml"
+                        onClick={onExportSequenceYaml}
+                        className={studioButtonClass("ghost", "xs", "p-1")}
+                      >
+                        <Download className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      {activeSequenceId && (
+                        <button
+                          type="button"
+                          aria-label="Delete active saved sequence"
+                          title="Delete selected saved sequence"
+                          onClick={() => onDeleteSequence(activeSequenceId)}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onSaveSequence();
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        aria-label="Motion sequence name"
+                        maxLength={48}
+                        value={sequenceName}
+                        onChange={(e) => onChangeSequenceName(e.target.value)}
+                        placeholder="Sequence name (e.g. Pick & Place)"
+                        className="min-w-0 flex-1 rounded-md border border-[#d6dae0] bg-white px-2 py-1 font-mono text-[10px] text-[#111317] outline-none focus:border-[#2563eb]"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="Save motion sequence"
+                        className={studioButtonClass("secondary", "xs", "shrink-0 font-semibold")}
+                      >
+                        <Save className="h-3 w-3" aria-hidden="true" />
+                        Save Seq
+                      </button>
+                    </form>
+                  </div>
+
                   <ul className="max-h-40 space-y-1.5 overflow-y-auto">
                     {steps.map((step, idx) => {
                       const selected = step.id === selectedStepId;
@@ -1277,44 +1429,60 @@ export function OperateRightDrawer({
                               {idx + 1}
                             </span>
                             <span className="truncate">{step.name}</span>
-                            <span className="shrink-0 rounded bg-white px-1 py-0.2 font-mono text-[8.5px] font-medium text-slate-400">
-                              {step.space === "cartesian" ? "MoveL" : "MoveJ"}
-                            </span>
                           </button>
-                          {steps.length > 1 && (
+                          <div className="flex shrink-0 items-center gap-1">
                             <button
                               type="button"
-                              aria-label={`Delete step ${step.name}`}
-                              onClick={() => onDeleteStep(step.id)}
-                              className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              aria-label={`Toggle path mode for ${step.name}`}
+                              title="Click to toggle MoveJ (Joint) / MoveL (Linear)"
+                              onClick={() => onToggleStepSpace(step.id)}
+                              className={`rounded border px-1.5 py-0.2 font-mono text-[8.5px] font-semibold transition ${
+                                step.space === "cartesian"
+                                  ? "border-blue-200 bg-blue-50 text-[#2563eb]"
+                                  : "border-[#e2e5e9] bg-white text-slate-500 hover:border-slate-300"
+                              }`}
                             >
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              {step.space === "cartesian" ? "MoveL" : "MoveJ"}
                             </button>
-                          )}
+                            {steps.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={`Delete step ${step.name}`}
+                                onClick={() => onDeleteStep(step.id)}
+                                className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         </li>
                       );
                     })}
                   </ul>
 
-                  {/* Explicit Operate -> Observe Run Tracking Control */}
+                  {/* 1-Click 3D Preview (Never pollutes Observe Replay) */}
+                  <button
+                    type="button"
+                    aria-label="Preview motion sequence in 3D"
+                    onClick={onPreviewSequence}
+                    className={studioButtonClass("secondary", "xs", "w-full py-1.5 font-semibold")}
+                  >
+                    <Play className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
+                    Preview Sequence (3D Only)
+                  </button>
+
+                  {/* Explicit Observe Run Capture — ONLY records when user clicks Run & Record Sequence */}
                   <div className="space-y-2 rounded-xl border border-[#eceef1] bg-[#fafafa] p-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="operate-observe-run-name"
                         className="font-mono text-[9px] font-semibold tracking-wider text-slate-500 uppercase"
                       >
-                        Run Name (Observe Replay)
+                        Capture to Observe Replay
                       </label>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-[9px] font-semibold text-slate-600">
-                        <input
-                          type="checkbox"
-                          aria-label="Record sequence runs to Observe Replay"
-                          checked={recordToObserve}
-                          onChange={(e) => onToggleRecordToObserve(e.target.checked)}
-                          className="h-3 w-3 rounded border-slate-300 text-[#2563eb]"
-                        />
-                        Record
-                      </label>
+                      <span className="rounded bg-white px-1.5 py-0.2 font-mono text-[8.5px] text-slate-400">
+                        Explicit Only
+                      </span>
                     </div>
                     <input
                       id="operate-observe-run-name"
@@ -1328,11 +1496,11 @@ export function OperateRightDrawer({
                     />
                     <button
                       type="button"
-                      onClick={onPlanTrajectory}
+                      onClick={onRecordSequenceRun}
                       className={studioButtonClass("primary", "xs", "w-full py-1.5 font-semibold")}
                     >
-                      <Play className="h-3 w-3" aria-hidden="true" />
-                      {recordToObserve ? "Run & Record Sequence" : "Run Sequence Preview"}
+                      <Film className="h-3 w-3" aria-hidden="true" />
+                      Run &amp; Record Sequence
                     </button>
                   </div>
 
@@ -1367,6 +1535,205 @@ export function OperateRightDrawer({
                   )}
                 </div>
               </section>
+
+              {/* SECTION 4 · WORKING ENVIRONMENT & LIVE SCENE MANAGER */}
+              {(() => {
+                const envZones = getSceneZones(scene);
+                const hiddenSet = new Set(hiddenSceneKeys);
+                const allSceneItems: {
+                  readonly key: string;
+                  readonly kind: "workpiece" | "obstacle" | "zone" | "conveyor" | "sdk_object";
+                  readonly id: string;
+                  readonly name: string;
+                  readonly color: string;
+                  readonly meta: string;
+                }[] = [
+                  ...scene.workpieces.map((w) => ({
+                    key: `workpiece:${w.id}`,
+                    kind: "workpiece" as const,
+                    id: w.id,
+                    name: w.name,
+                    color: w.color,
+                    meta: `${w.shape} · (${w.position[0].toFixed(2)}, ${w.position[1].toFixed(2)}, ${w.position[2].toFixed(2)}) m`,
+                  })),
+                  ...scene.obstacles.map((o) => ({
+                    key: `obstacle:${o.id}`,
+                    kind: "obstacle" as const,
+                    id: o.id,
+                    name: o.label,
+                    color: o.color ?? "#e11d48",
+                    meta: `obstacle · (${o.x.toFixed(2)}, ${o.y.toFixed(2)}, ${o.z.toFixed(2)}) m`,
+                  })),
+                  ...envZones.map((z) => ({
+                    key: `zone:${z.id}`,
+                    kind: "zone" as const,
+                    id: z.id,
+                    name: z.name,
+                    color: z.color,
+                    meta: `${z.kind} zone · (${z.position[0].toFixed(2)}, ${z.position[1].toFixed(2)}) m`,
+                  })),
+                  ...scene.conveyors.map((c) => ({
+                    key: `conveyor:${c.id}`,
+                    kind: "conveyor" as const,
+                    id: c.id,
+                    name: c.name,
+                    color: "#475569",
+                    meta: `conveyor · ${c.lengthM.toFixed(2)}m × ${c.widthM.toFixed(2)}m`,
+                  })),
+                  ...liveWorldObjects.map((obj) => ({
+                    key: `sdk_object:${obj.id}`,
+                    kind: "sdk_object" as const,
+                    id: obj.id,
+                    name: obj.label || obj.id,
+                    color: obj.color || "#2563eb",
+                    meta: `SDK · (${obj.position_m[0].toFixed(2)}, ${obj.position_m[1].toFixed(2)}, ${obj.position_m[2].toFixed(2)}) m`,
+                  })),
+                ];
+                const visibleList =
+                  sceneFilter === "all"
+                    ? allSceneItems
+                    : allSceneItems.filter((item) => item.kind === sceneFilter);
+
+                return (
+                  <section
+                    aria-label="Operate scene environment manager"
+                    className={studioCardClass(false, "overflow-hidden bg-white")}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Box className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
+                        <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                          4 · Scene Components ({allSceneItems.length})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {scene.obstacles.length > 0 && onClearSceneObstacles && (
+                          <button
+                            type="button"
+                            aria-label="Clear scene obstacles"
+                            onClick={onClearSceneObstacles}
+                            className={studioButtonClass("ghost", "xs", "text-rose-600")}
+                          >
+                            Clear Obst.
+                          </button>
+                        )}
+                        {onOpenBuilderEnvironment && (
+                          <button
+                            type="button"
+                            aria-label="Edit environment YAML in Configure"
+                            onClick={onOpenBuilderEnvironment}
+                            className={studioButtonClass("secondary", "xs")}
+                          >
+                            <Code2 className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
+                            Edit YAML
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 p-3">
+                      <div
+                        role="group"
+                        aria-label="Scene component category filter"
+                        className="flex flex-wrap items-center gap-1"
+                      >
+                        {(
+                          [
+                            { id: "all", label: `All (${allSceneItems.length})` },
+                            { id: "workpiece", label: `Objects (${scene.workpieces.length})` },
+                            { id: "obstacle", label: `Obst (${scene.obstacles.length})` },
+                            { id: "zone", label: `Zones (${envZones.length})` },
+                            ...(scene.conveyors.length > 0
+                              ? [{ id: "conveyor" as const, label: `Conv (${scene.conveyors.length})` }]
+                              : []),
+                          ] as const
+                        ).map((pill) => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            aria-pressed={sceneFilter === pill.id}
+                            onClick={() => setSceneFilter(pill.id)}
+                            className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] font-semibold transition ${
+                              sceneFilter === pill.id
+                                ? "bg-[#111317] text-white"
+                                : "bg-[#f4f5f6] text-slate-600 hover:bg-slate-200"
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {visibleList.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-[#d6dae0] bg-[#fafafa] px-3 py-2.5 text-center text-[10.5px] text-slate-400">
+                          No components in this category. Add items in Configure → Working
+                          Environment → Code.
+                        </p>
+                      ) : (
+                        <ul className="max-h-40 space-y-1.5 overflow-y-auto">
+                          {visibleList.map((item) => {
+                            const isHidden = hiddenSet.has(item.key);
+                            return (
+                              <li
+                                key={item.key}
+                                className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[10.5px] ${
+                                  isHidden
+                                    ? "border-dashed border-[#e2e5e9] bg-[#fafafa] opacity-60"
+                                    : "border-[#eceef1] bg-white"
+                                }`}
+                              >
+                                <div className="flex min-w-0 flex-1 items-center gap-2">
+                                  <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-sm border border-black/10"
+                                    style={{ backgroundColor: item.color }}
+                                    aria-hidden="true"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate font-semibold text-[#111317]">
+                                      {item.name}
+                                    </p>
+                                    <p className="truncate font-mono text-[9px] text-slate-400 tabular-nums">
+                                      {item.meta}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  {item.kind !== "sdk_object" && onToggleSceneItemVisibility && (
+                                    <button
+                                      type="button"
+                                      aria-label={`${isHidden ? "Show" : "Hide"} scene component ${item.name}`}
+                                      title={isHidden ? "Show in 3D Stage" : "Hide in 3D Stage"}
+                                      onClick={() => onToggleSceneItemVisibility(item.key)}
+                                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-[#111317]"
+                                    >
+                                      {isHidden ? (
+                                        <EyeOff className="h-3 w-3" aria-hidden="true" />
+                                      ) : (
+                                        <Eye className="h-3 w-3" aria-hidden="true" />
+                                      )}
+                                    </button>
+                                  )}
+                                  {onDeleteSceneItem && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Delete scene component ${item.name}`}
+                                      title={`Delete "${item.name}" from Working Environment`}
+                                      onClick={() => onDeleteSceneItem(item.kind, item.id)}
+                                      className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                    >
+                                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
             </>
           )}
 

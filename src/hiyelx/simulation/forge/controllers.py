@@ -38,6 +38,7 @@ def compute_hinge_control_torque(
     inertia_diag: float,
     prev_torque_nm: float,
     substep_dt: float,
+    torque_bandwidth_hz_override: float | None = None,
 ) -> float:
     """Compute desired actuator torque (before hardware clamping) for one hinge DOF."""
     kp = base_kp * controller.kp_scale
@@ -67,8 +68,13 @@ def compute_hinge_control_torque(
         )
 
     # Optional first-order actuator torque bandwidth lag filter.
-    if controller.torque_bandwidth_hz > 0.0:
-        tau_rc = 1.0 / (2.0 * pi * controller.torque_bandwidth_hz)
+    effective_bw_hz = (
+        torque_bandwidth_hz_override
+        if torque_bandwidth_hz_override is not None
+        else controller.torque_bandwidth_hz
+    )
+    if effective_bw_hz > 0.0:
+        tau_rc = 1.0 / (2.0 * pi * effective_bw_hz)
         alpha = substep_dt / (tau_rc + substep_dt)
         return prev_torque_nm + alpha * (raw_tau - prev_torque_nm)
     return raw_tau

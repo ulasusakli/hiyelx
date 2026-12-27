@@ -80,6 +80,7 @@ class LibraryEntry:
     local_dir: str | None = None
     download_url: str | None = None
     description: str = ""
+    bundle_sha256: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -100,6 +101,7 @@ class LibraryEntry:
             "local_dir": self.local_dir,
             "download_url": self.download_url,
             "description": self.description,
+            "bundle_sha256": self.bundle_sha256,
         }
 
 
@@ -487,6 +489,9 @@ class StaticRegistryProvider:
                         str(m["download_url"]) if isinstance(m.get("download_url"), str) else None
                     ),
                     description=str(m.get("description", "")),
+                    bundle_sha256=(
+                        str(m["bundle_sha256"]) if isinstance(m.get("bundle_sha256"), str) else None
+                    ),
                 )
             )
         return tuple(out)

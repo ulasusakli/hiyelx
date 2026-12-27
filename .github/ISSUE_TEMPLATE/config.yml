@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: HIYELX Pre-Seed Architecture & Module Guide
+  - name: HIYELX Product Family & 7-Module Runtime Catalog
     url: https://github.com/ulasusakli/hiyelx/blob/main/docs/architecture/preseed-modules.md
-    about: Complete Pre-Seed module inventory, public contracts, and directory map.
-  - name: HIYELX Roadmap & Project Plan
+    about: Product boundaries (Runtime, Studio, Hub, Cloud) and 7 Runtime core modules.
+  - name: HIYELX v2.0.0 Roadmap & WBS
     url: https://github.com/ulasusakli/hiyelx/blob/main/docs/ROADMAP.md
-    about: Milestone progression (v1.2.5 → v1.3 → v1.5 → v2.0), WBS, and exit gates.
+    about: Pre-Seed GA milestone progression (v1.4.0 → v2.0.0 → v3.0.0), WBS, and exit gates.
   - name: Security & Safety Policy
     url: https://github.com/ulasusakli/hiyelx/blob/main/SECURITY.md
     about: Report loopback security or safety-boundary issues privately.

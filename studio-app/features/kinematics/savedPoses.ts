@@ -16,13 +16,22 @@ export interface SavedPoseRecord {
   readonly name: string;
   readonly builtin: boolean;
   readonly jointsDeg: Readonly<Record<string, number>>;
+  readonly gripperApertureM?: number;
   readonly basePose2D?: Pose2D;
   readonly updatedBy: "studio" | "python_sdk";
+}
+
+export interface SavedMotionSequenceRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly steps: readonly MotionTaskStep[];
+  readonly updatedAt: string;
 }
 
 const RAD_TO_DEG = 180 / Math.PI;
 export const SAVED_POSES_STORAGE_PREFIX = "hiyelx.savedPoses.v2:";
 export const WAYPOINTS_STORAGE_PREFIX = "hiyelx.waypoints.v1:";
+export const SAVED_SEQUENCES_STORAGE_PREFIX = "hiyelx.savedSequences.v1:";
 const STORAGE_PREFIX = SAVED_POSES_STORAGE_PREFIX;
 
 export function isUnlimitedPosePlan(planTier: WorkspacePlanTier): boolean {
@@ -112,6 +121,7 @@ export function loadSavedPoses(
 
     const customBySlot = new Map<number, SavedPoseRecord>();
     const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+    const maxGrip = chain.gripper?.maxApertureM ?? 0.08;
 
     for (const item of parsed) {
       if (!item || typeof item !== "object") continue;
@@ -133,6 +143,10 @@ export function loadSavedPoses(
             ? clampPoseJointDeg(chain, j.name, val)
             : 0;
       }
+      const gripperApertureM =
+        typeof rec.gripperApertureM === "number" && Number.isFinite(rec.gripperApertureM)
+          ? Number(Math.max(0, Math.min(maxGrip, rec.gripperApertureM)).toFixed(4))
+          : undefined;
       const bp = rec.basePose2D;
       const basePose2D: Pose2D | undefined =
         includeBase &&
@@ -152,6 +166,7 @@ export function loadSavedPoses(
         name,
         builtin: false,
         jointsDeg,
+        ...(gripperApertureM !== undefined ? { gripperApertureM } : {}),
         ...(basePose2D ? { basePose2D } : {}),
         updatedBy: rec.updatedBy === "python_sdk" ? "python_sdk" : "studio",
       });
@@ -409,4 +424,182 @@ export function savedPoseToJointRad(
     out[joint.name] = Math.max(joint.limit.lowerRad, Math.min(joint.limit.upperRad, rad));
   }
   return out;
+}
+
+function sanitizeStepsArray(
+  rawSteps: unknown,
+  chain: KinematicChainSpec,
+  archetype: RobotArchetype,
+): readonly MotionTaskStep[] {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return [];
+  const includeBase = archetype === "amr_diff" || archetype === "mobile_manipulator";
+  const maxGrip = chain.gripper?.maxApertureM ?? 0.06;
+  const restored: MotionTaskStep[] = [];
+  for (let i = 0; i < rawSteps.length && restored.length < 64; i += 1) {
+    const item = rawSteps[i];
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Partial<MotionTaskStep>;
+    const rawJoints = rec.joints && typeof rec.joints === "object" ? rec.joints : {};
+    const joints: Record<string, number> = {};
+    for (const j of chain.joints) {
+      const v = (rawJoints as Record<string, unknown>)[j.name];
+      const safeRad = typeof v === "number" && Number.isFinite(v) ? v : 0;
+      joints[j.name] = Math.max(j.limit.lowerRad, Math.min(j.limit.upperRad, safeRad));
+    }
+    const bp = rec.basePose2D;
+    const basePose2D: Pose2D | undefined =
+      includeBase &&
+      bp &&
+      typeof bp.x === "number" &&
+      typeof bp.y === "number" &&
+      typeof bp.theta === "number" &&
+      Number.isFinite(bp.x) &&
+      Number.isFinite(bp.y) &&
+      Number.isFinite(bp.theta)
+        ? { x: bp.x, y: bp.y, theta: bp.theta }
+        : includeBase
+          ? { x: 0, y: 0, theta: 0 }
+          : undefined;
+    const rawAction = rec.action;
+    const action: MotionTaskStep["action"] =
+      rawAction === "grasp" || rawAction === "release" || rawAction === "dwell"
+        ? rawAction
+        : "move";
+    const space: MotionTaskStep["space"] = rec.space === "cartesian" ? "cartesian" : "joint";
+    restored.push({
+      id:
+        typeof rec.id === "string" && rec.id.trim()
+          ? rec.id.trim().slice(0, 64)
+          : `step-${i + 1}`,
+      name:
+        typeof rec.name === "string" && rec.name.trim()
+          ? rec.name.trim().slice(0, 48)
+          : `Waypoint ${i + 1}`,
+      joints,
+      ...(basePose2D ? { basePose2D } : {}),
+      action,
+      gripperApertureM:
+        typeof rec.gripperApertureM === "number" && Number.isFinite(rec.gripperApertureM)
+          ? Math.max(0, Math.min(maxGrip, rec.gripperApertureM))
+          : maxGrip,
+      dwellS:
+        typeof rec.dwellS === "number" && Number.isFinite(rec.dwellS)
+          ? Math.max(0, Math.min(30, rec.dwellS))
+          : 0,
+      blendRadiusM:
+        typeof rec.blendRadiusM === "number" && Number.isFinite(rec.blendRadiusM)
+          ? Math.max(0, Math.min(0.25, rec.blendRadiusM))
+          : 0,
+      speedScale:
+        typeof rec.speedScale === "number" && Number.isFinite(rec.speedScale)
+          ? Math.max(0.1, Math.min(1, rec.speedScale))
+          : 0.85,
+      space,
+      targetObjectId: typeof rec.targetObjectId === "string" ? rec.targetObjectId : null,
+    });
+  }
+  return restored;
+}
+
+export function loadSavedSequences(
+  machineKey: string,
+  chain: KinematicChainSpec,
+  archetype: RobotArchetype,
+): readonly SavedMotionSequenceRecord[] {
+  if (typeof window === "undefined" || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(`${SAVED_SEQUENCES_STORAGE_PREFIX}${machineKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: SavedMotionSequenceRecord[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (!item || typeof item !== "object" || out.length >= 32) continue;
+      const rec = item as Partial<SavedMotionSequenceRecord>;
+      const id =
+        typeof rec.id === "string" && rec.id.trim()
+          ? rec.id.trim().slice(0, 64)
+          : `seq-${out.length + 1}`;
+      if (seen.has(id)) continue;
+      const steps = sanitizeStepsArray(rec.steps, chain, archetype);
+      if (steps.length === 0) continue;
+      seen.add(id);
+      out.push({
+        id,
+        name:
+          typeof rec.name === "string" && rec.name.trim()
+            ? rec.name.trim().slice(0, 48)
+            : `Sequence ${out.length + 1}`,
+        steps,
+        updatedAt:
+          typeof rec.updatedAt === "string" && rec.updatedAt.trim()
+            ? rec.updatedAt
+            : new Date().toISOString(),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function persistSavedSequences(
+  machineKey: string,
+  sequences: readonly SavedMotionSequenceRecord[],
+): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(
+      `${SAVED_SEQUENCES_STORAGE_PREFIX}${machineKey}`,
+      JSON.stringify(sequences.slice(0, 32)),
+    );
+  } catch {
+    // Ignore storage quota errors in restricted browsers.
+  }
+}
+
+/**
+ * Serializes a named Motion Sequence into portable `routes/<slug>.yaml` format compatible
+ * with `hiyelx route validate` / `hiyelx route run` and Git version control.
+ */
+export function serializeSequenceToRouteYaml(
+  name: string,
+  steps: readonly MotionTaskStep[],
+  options?: {
+    readonly profile?: string;
+    readonly maxSpeed?: number;
+    readonly targetFrame?: string;
+  },
+): string {
+  const routeId =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "motion-sequence";
+  const lines = [
+    'schema_version: "1"',
+    `route_id: ${routeId}`,
+    `name: ${JSON.stringify(name)}`,
+    `profile: ${options?.profile ?? "s_curve"}`,
+    `max_speed: ${(options?.maxSpeed ?? 0.68).toFixed(2)}`,
+    `target_frame: ${options?.targetFrame ?? "tool0"}`,
+    "steps:",
+  ];
+  for (const step of steps) {
+    lines.push(`  - name: ${JSON.stringify(step.name)}`);
+    lines.push(`    space: ${step.space}`);
+    lines.push(`    action: ${step.action}`);
+    lines.push(`    gripper_aperture_m: ${step.gripperApertureM.toFixed(4)}`);
+    lines.push(`    speed_scale: ${step.speedScale.toFixed(2)}`);
+    if (step.dwellS > 0) {
+      lines.push(`    dwell_s: ${step.dwellS.toFixed(2)}`);
+    }
+    lines.push("    joints_rad:");
+    for (const [jName, rad] of Object.entries(step.joints)) {
+      lines.push(`      ${jName}: ${rad.toFixed(5)}`);
+    }
+  }
+  return lines.join("\n") + "\n";
 }

@@ -12,6 +12,7 @@ class ComponentCapability(StrEnum):
     CAN_SET_VELOCITY = "can_set_velocity"
     CAN_SET_POSITION = "can_set_position"
     CAN_SET_TORQUE = "can_set_torque"
+    CAN_SET_IMPEDANCE = "can_set_impedance"
     CAN_SET_APERTURE = "can_set_aperture"
 
     # Vision capabilities

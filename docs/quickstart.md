@@ -17,13 +17,18 @@ Go from a clean macOS or Linux machine to a validated 6-DOF manipulator, `from h
 
 ---
 
-## 2. Clone & Sync Workspace
+## 2. Clone, Probe & Run Your First Robot
 
 ```bash
 git clone https://github.com/ulasusakli/hiyelx.git
 cd hiyelx
 uv sync --all-groups
-uv run hiyelx --help
+
+# Check Python, CPU/GPU (CUDA/ROCm/Metal), Pulse/Forge kernels, and Studio readiness
+uv run hiyelx probe
+
+# Run a curated open-robotics twin in one command (auto-selects Forge if installed, else Pulse)
+uv run hiyelx run so-101 --json
 ```
 
 ---

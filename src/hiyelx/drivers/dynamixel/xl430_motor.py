@@ -7,18 +7,25 @@ from collections.abc import Callable
 from contextlib import suppress
 
 from hiyelx.components import Motor, MotorCommand, MotorState
+from hiyelx.core import ComponentCapability
 from hiyelx.drivers.dynamixel.constants import (
     EXPECTED_MODEL_NUMBER,
+    EXTENDED_POSITION_CONTROL_MODE,
+    GOAL_POSITION_ADDRESS,
+    GOAL_POSITION_SIZE,
     GOAL_VELOCITY_ADDRESS,
     GOAL_VELOCITY_SIZE,
     HARDWARE_ERROR_STATUS_ADDRESS,
     HARDWARE_ERROR_STATUS_SIZE,
     OPERATING_MODE_ADDRESS,
     OPERATING_MODE_SIZE,
+    POSITION_CONTROL_MODE,
     PRESENT_POSITION_ADDRESS,
     PRESENT_POSITION_SIZE,
     PRESENT_VELOCITY_ADDRESS,
     PRESENT_VELOCITY_SIZE,
+    PROFILE_VELOCITY_ADDRESS,
+    PROFILE_VELOCITY_SIZE,
     TORQUE_DISABLED,
     TORQUE_ENABLE_ADDRESS,
     TORQUE_ENABLE_SIZE,
@@ -26,9 +33,11 @@ from hiyelx.drivers.dynamixel.constants import (
     VELOCITY_CONTROL_MODE,
 )
 from hiyelx.drivers.dynamixel.conversion import (
+    PositionNotRepresentableError,
     VelocityNotRepresentableError,
     encode_signed_32,
     radians_per_second_to_raw,
+    radians_to_raw_position,
     raw_position_to_radians,
     raw_velocity_to_radians_per_second,
 )
@@ -41,10 +50,13 @@ from hiyelx.drivers.dynamixel.errors import (
     OperatingModeConfigurationError,
     PingError,
     PortOpenError,
+    PositionRepresentationError,
+    PositionWriteError,
     ShutdownCleanupError,
     StateReadError,
     TorqueOperationError,
     UnexpectedModelError,
+    UnsupportedControlModeError,
     VelocityLimitError,
     VelocityRepresentationError,
     VelocityWriteError,
@@ -76,7 +88,20 @@ class XL430Motor(Motor):
         *,
         deadline_policy: OperationDeadlinePolicy = DEFAULT_OPERATION_DEADLINES,
     ) -> None:
-        super().__init__(identity, deadline_policy=deadline_policy)
+        capabilities = (
+            None
+            if settings.operating_mode == "velocity"
+            else (
+                ComponentCapability.CAN_SET_POSITION,
+                ComponentCapability.HAS_ANGULAR_POSITION,
+                ComponentCapability.HAS_ANGULAR_VELOCITY,
+            )
+        )
+        super().__init__(
+            identity,
+            capabilities=capabilities,
+            deadline_policy=deadline_policy,
+        )
         self._settings = settings
         self._transport = transport or SdkDynamixelTransport(settings.device)
         self._operation_lock = asyncio.Lock()
@@ -101,8 +126,14 @@ class XL430Motor(Motor):
                         model_number,
                     )
                 await self._set_torque(enabled=False)
-                await self._set_velocity_control_mode()
-                await self._write_goal_velocity_raw(0)
+                await self._set_operating_mode()
+                if self._settings.operating_mode == "velocity":
+                    await self._write_goal_velocity_raw(0)
+                else:
+                    current_pos = await self._read_state_register(
+                        PRESENT_POSITION_ADDRESS, PRESENT_POSITION_SIZE
+                    )
+                    await self._write_goal_position_encoded(current_pos)
                 await self._check_hardware_error_status()
                 await self._set_torque(enabled=True)
             except Exception as primary_failure:
@@ -123,25 +154,90 @@ class XL430Motor(Motor):
             raise error from failures[0].error
 
     async def _apply_command(self, command: MotorCommand) -> None:
-        velocity = command.angular_velocity_radians_per_second
-        if abs(velocity) > self._settings.max_abs_velocity_rad_s:
-            raise VelocityLimitError(
+        if self._settings.operating_mode == "velocity":
+            if command.mode != "velocity":
+                raise UnsupportedControlModeError(
+                    self.identity,
+                    self._settings.motor_id,
+                    "apply_command",
+                    f"XL430 in velocity mode does not accept {command.mode!r} commands",
+                )
+            velocity = command.angular_velocity_radians_per_second
+            if abs(velocity) > self._settings.max_abs_velocity_rad_s:
+                raise VelocityLimitError(
+                    self.identity,
+                    self._settings.motor_id,
+                    velocity,
+                    self._settings.max_abs_velocity_rad_s,
+                )
+            try:
+                raw_velocity = radians_per_second_to_raw(velocity)
+            except VelocityNotRepresentableError as error:
+                raise VelocityRepresentationError(
+                    self.identity,
+                    self._settings.motor_id,
+                    "convert_velocity",
+                    "motor command cannot be represented safely by the XL430",
+                ) from error
+            async with self._operation_lock:
+                await self._write_goal_velocity_raw(raw_velocity)
+            return
+
+        # Position / Extended Position operating modes
+        if command.mode == "velocity" and command.angular_velocity_radians_per_second == 0.0:
+            async with self._operation_lock:
+                current_pos = await self._read_state_register(
+                    PRESENT_POSITION_ADDRESS, PRESENT_POSITION_SIZE
+                )
+                await self._write_goal_position_encoded(current_pos)
+            return
+
+        if command.mode != "position" or command.position_radians is None:
+            raise UnsupportedControlModeError(
                 self.identity,
                 self._settings.motor_id,
-                velocity,
-                self._settings.max_abs_velocity_rad_s,
+                "apply_command",
+                f"XL430 in {self._settings.operating_mode} mode does not accept "
+                f"{command.mode!r} commands",
             )
+
+        profile_vel_raw: int | None = None
+        if command.max_velocity_rad_s is not None:
+            if command.max_velocity_rad_s > self._settings.max_abs_velocity_rad_s:
+                raise VelocityLimitError(
+                    self.identity,
+                    self._settings.motor_id,
+                    command.max_velocity_rad_s,
+                    self._settings.max_abs_velocity_rad_s,
+                )
+            try:
+                profile_vel_raw = radians_per_second_to_raw(command.max_velocity_rad_s)
+            except VelocityNotRepresentableError as error:
+                raise VelocityRepresentationError(
+                    self.identity,
+                    self._settings.motor_id,
+                    "convert_velocity",
+                    "profile velocity cannot be represented safely by the XL430",
+                ) from error
+
+        is_extended = self._settings.operating_mode == "extended_position"
         try:
-            raw_velocity = radians_per_second_to_raw(velocity)
-        except VelocityNotRepresentableError as error:
-            raise VelocityRepresentationError(
+            raw_position = radians_to_raw_position(
+                command.position_radians,
+                extended=is_extended,
+            )
+        except PositionNotRepresentableError as error:
+            raise PositionRepresentationError(
                 self.identity,
                 self._settings.motor_id,
-                "convert_velocity",
-                "motor command cannot be represented safely by the XL430",
+                "convert_position",
+                "position command cannot be represented safely by the XL430",
             ) from error
+
         async with self._operation_lock:
-            await self._write_goal_velocity_raw(raw_velocity)
+            if profile_vel_raw is not None:
+                await self._write_profile_velocity_raw(profile_vel_raw)
+            await self._write_goal_position_encoded(encode_signed_32(raw_position))
 
     async def _read_state(self) -> MotorState:
         async with self._operation_lock:
@@ -192,11 +288,17 @@ class XL430Motor(Motor):
             ),
         )
 
-    async def _set_velocity_control_mode(self) -> None:
+    async def _set_operating_mode(self) -> None:
+        mode_map = {
+            "velocity": VELOCITY_CONTROL_MODE,
+            "position": POSITION_CONTROL_MODE,
+            "extended_position": EXTENDED_POSITION_CONTROL_MODE,
+        }
+        mode_value = mode_map[self._settings.operating_mode]
         await self._write_register(
             OPERATING_MODE_ADDRESS,
             OPERATING_MODE_SIZE,
-            VELOCITY_CONTROL_MODE,
+            mode_value,
             lambda result: OperatingModeConfigurationError(
                 self.identity,
                 self._settings.motor_id,
@@ -218,6 +320,35 @@ class XL430Motor(Motor):
                 "write_goal_velocity",
                 result,
                 register_address=GOAL_VELOCITY_ADDRESS,
+            ),
+        )
+
+    async def _write_profile_velocity_raw(self, signed_raw_velocity: int) -> None:
+        encoded = encode_signed_32(abs(signed_raw_velocity))
+        await self._write_register(
+            PROFILE_VELOCITY_ADDRESS,
+            PROFILE_VELOCITY_SIZE,
+            encoded,
+            lambda result: PositionWriteError(
+                self.identity,
+                self._settings.motor_id,
+                "write_profile_velocity",
+                result,
+                register_address=PROFILE_VELOCITY_ADDRESS,
+            ),
+        )
+
+    async def _write_goal_position_encoded(self, encoded_position: int) -> None:
+        await self._write_register(
+            GOAL_POSITION_ADDRESS,
+            GOAL_POSITION_SIZE,
+            encoded_position,
+            lambda result: PositionWriteError(
+                self.identity,
+                self._settings.motor_id,
+                "write_goal_position",
+                result,
+                register_address=GOAL_POSITION_ADDRESS,
             ),
         )
 
@@ -293,11 +424,17 @@ class XL430Motor(Motor):
 
     async def _cleanup_locked(self) -> tuple[CleanupFailure, ...]:
         failures: list[CleanupFailure] = []
-        actions = (
-            ("write_zero_velocity", lambda: self._write_goal_velocity_raw(0)),
-            ("disable_torque", lambda: self._set_torque(enabled=False)),
-            ("close_port", self._close_port),
-        )
+        if self._settings.operating_mode == "velocity":
+            actions = (
+                ("write_zero_velocity", lambda: self._write_goal_velocity_raw(0)),
+                ("disable_torque", lambda: self._set_torque(enabled=False)),
+                ("close_port", self._close_port),
+            )
+        else:
+            actions = (
+                ("disable_torque", lambda: self._set_torque(enabled=False)),
+                ("close_port", self._close_port),
+            )
         for operation, action in actions:
             try:
                 await action()
@@ -370,6 +507,8 @@ class XL430Motor(Motor):
     def _transport_operation_name(register_address: int | None) -> str:
         if register_address == GOAL_VELOCITY_ADDRESS:
             return "write_goal_velocity"
+        if register_address == GOAL_POSITION_ADDRESS:
+            return "write_goal_position"
         if register_address in {PRESENT_POSITION_ADDRESS, PRESENT_VELOCITY_ADDRESS}:
             return "read_motor_state"
         return "transport_operation"

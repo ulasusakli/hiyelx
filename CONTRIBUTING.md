@@ -5,7 +5,7 @@ Thank you for contributing to **HIYELX**. Contributions stay bounded, strictly t
 ## Before Changing Code
 
 1. Read [`README.md`](README.md), [`PRESEED.md`](PRESEED.md), and [`AGENTS.md`](AGENTS.md).
-2. Review [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), and [`docs/decisions/README.md`](docs/decisions/README.md) to confirm which of the 9 Pre-Seed modules owns your change.
+2. Review [`docs/architecture/preseed-modules.md`](docs/architecture/preseed-modules.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), and [`docs/decisions/README.md`](docs/decisions/README.md) to confirm which product (**Runtime**, **Studio**, **Hub**) and Runtime module (**Kernel**, **Bridge**, **Shield**, **Motion**, **Pulse & Forge**, **Cortex**, **Ledger**) owns your change.
 3. Keep each pull request scoped to one clear capability or bug fix — avoid speculative features, unrequested dependencies, or broad refactors.
 
 ## Development Setup

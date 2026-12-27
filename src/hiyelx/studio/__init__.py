@@ -8,6 +8,12 @@ from hiyelx.studio.application import (
     list_history_runs,
     list_sessions,
 )
+from hiyelx.studio.observe_proof import (
+    ObserveProofError,
+    ObserveProofStore,
+    ShieldInterventionRecord,
+    validate_hil_report_document,
+)
 from hiyelx.studio.replay import (
     ReplayResourceState,
     ReplayRunSummary,
@@ -18,10 +24,13 @@ from hiyelx.studio.replay import (
 )
 
 __all__ = [
+    "ObserveProofError",
+    "ObserveProofStore",
     "ReplayResourceState",
     "ReplayRunSummary",
     "ReplayTimeline",
     "ReplayTimelineFrame",
+    "ShieldInterventionRecord",
     "StudioApplicationError",
     "StudioErrorCode",
     "get_preview",
@@ -30,4 +39,5 @@ __all__ = [
     "list_replay_runs",
     "list_sessions",
     "load_replay_timeline",
+    "validate_hil_report_document",
 ]

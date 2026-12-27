@@ -5,8 +5,11 @@ from hiyelx.rpc.errors import (
     InvalidRpcIdentityError,
     InvalidRpcPortError,
     InvalidRpcTransportStateError,
+    ResourceNotArmError,
+    ResourceNotCameraError,
     ResourceNotMotorError,
     RpcBoundaryError,
+    RpcServiceFeatureUnavailableError,
     RpcTransportBindingError,
     RpcTransportError,
     RpcTransportNotBoundError,
@@ -16,18 +19,31 @@ from hiyelx.rpc.errors import (
     RuntimeNotRunningError,
 )
 from hiyelx.rpc.motor_service import MotorService
-from hiyelx.rpc.server import MotorGrpcServer
+from hiyelx.rpc.runtime_services import (
+    ArmRpcService,
+    CameraRpcService,
+    MachineRpcService,
+    PolicyRpcService,
+)
+from hiyelx.rpc.server import MotorGrpcServer, RuntimeGrpcServer
 from hiyelx.rpc.status import RpcStatus, status_for_error
 
 __all__ = [
+    "ArmRpcService",
+    "CameraRpcService",
     "InvalidRpcBindAddressError",
     "InvalidRpcIdentityError",
     "InvalidRpcPortError",
     "InvalidRpcTransportStateError",
+    "MachineRpcService",
     "MotorGrpcServer",
     "MotorService",
+    "PolicyRpcService",
+    "ResourceNotArmError",
+    "ResourceNotCameraError",
     "ResourceNotMotorError",
     "RpcBoundaryError",
+    "RpcServiceFeatureUnavailableError",
     "RpcStatus",
     "RpcTransportBindingError",
     "RpcTransportError",
@@ -35,6 +51,7 @@ __all__ = [
     "RpcTransportStartError",
     "RpcTransportState",
     "RpcTransportStopError",
+    "RuntimeGrpcServer",
     "RuntimeNotRunningError",
     "status_for_error",
 ]

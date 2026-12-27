@@ -153,6 +153,7 @@ class RobotDesignManifest(BaseModel):
     description: str = ""
     tags: tuple[str, ...] = ()
     urdf: str = "model.urdf"
+    physics_profile: str | None = None
     thumbnail: str | None = None
     floating_base: bool = False
     kinematic_groups: dict[str, KinematicGroupSpec] = Field(default_factory=dict)
@@ -189,6 +190,13 @@ class RobotDesignManifest(BaseModel):
     @classmethod
     def _validate_urdf_path(cls, value: str) -> str:
         return _validate_safe_rel_posix(value, "urdf")
+
+    @field_validator("physics_profile")
+    @classmethod
+    def _validate_physics_profile_path(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _validate_safe_rel_posix(value, "physics_profile")
 
     @field_validator("thumbnail")
     @classmethod

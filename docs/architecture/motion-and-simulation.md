@@ -37,8 +37,8 @@ Differential-drive AMRs (`Lagari R2`, `Hera M6`) share the motion façade via `p
 
 ---
 
-## 3. `HIYELX Praxis (SI)`, `PolicyShield` & Real-to-Sim Loop
+## 3. `HIYELX Shield`, `HIYELX Cortex`, `HIYELX Praxis` & Real-to-Sim Loop
 
-- **`HIYELX Praxis (SI)` Spatial Planner (`PraxisPlannerPanel.tsx` / `cortex.ts`):** Parses structured manipulation instructions against live workcell objects and named place zones to synthesize multi-step approach, grasp, lift, transfer, and release sequences and compile them directly into runnable `HiyelxProgram` Python code.
-- **`PolicyShield` & `MultiLimbPolicyShield` (`hiyelx.policy`):** Filters external `PolicyProtocol` action chunks before actuator dispatch across Pulse, Forge, and `RuntimeManager` (`allow` / `clipped` / fail-closed `safe_stop()`), and records validated **LeRobot `v2.1`** datasets (`hiyelx dataset validate`).
+- **`HIYELX Praxis` Spatial Planner (`PraxisPlannerPanel.tsx` / `cortex.ts`):** Parses structured manipulation instructions against live workcell objects and named place zones to synthesize multi-step approach, grasp, lift, transfer, and release sequences and compile them directly into runnable `HiyelxProgram` Python code inside Studio.
+- **`HIYELX Shield` & `HIYELX Cortex` (`hiyelx.policy`):** `HIYELX Cortex` (`PolicyRunner`) executes external `PolicyProtocol` policies at 50 Hz while fail-closed `HIYELX Shield` (`PolicyShield` & `MultiLimbPolicyShield`) filters every action chunk before actuator dispatch across Pulse, Forge, and `RuntimeManager` (`allow` / `clipped` / immediate `safe_stop()`), recording validated **LeRobot `v2.1`** datasets (`hiyelx dataset validate`).
 - **Headless CI (`hiyelx verify`) & Real-to-Sim (`Observe → Forge`):** Multi-seed Domain Randomization gates trajectories in CI, while recorded `history.sqlite3` fault frames in `Observe` launch directly into `HIYELX Forge` via 1-click **`Replay in Forge`**.

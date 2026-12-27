@@ -3534,11 +3534,13 @@ export function planTaskSequence(
   options?: {
     readonly profile?: MotionProfile;
     readonly defaultSpace?: PlanningSpace;
+    readonly overrideStepSpace?: boolean;
     readonly maxSpeed?: number;
     readonly maxJerkScale?: number;
     readonly dtS?: number;
     readonly avoidCollision?: boolean;
     readonly obstacles?: readonly WorkspaceObstacle[];
+    readonly minObstacleClearanceMm?: number;
     readonly autoRrtAvoidance?: boolean;
     readonly seed?: number;
     readonly enableChompSmoothing?: boolean;
@@ -3549,11 +3551,19 @@ export function planTaskSequence(
   const planStartMs = nowMs();
   const profile: MotionProfile = options?.profile ?? "s_curve";
   const defaultSpace: PlanningSpace = options?.defaultSpace ?? "joint";
+  const overrideStepSpace = options?.overrideStepSpace ?? false;
   const maxSpeed = options?.maxSpeed ?? 0.65;
   const maxJerkScale = options?.maxJerkScale ?? 0.85;
   const dtS = options?.dtS ?? 0.02;
   const avoidCollision = options?.avoidCollision ?? true;
   const obstacles = options?.obstacles ?? [];
+  const minObstacleClearanceMm = Math.max(
+    5,
+    Number.isFinite(options?.minObstacleClearanceMm ?? 5)
+      ? (options?.minObstacleClearanceMm ?? 5)
+      : 5,
+  );
+  const rrtObstacleMarginMm = Math.max(10, minObstacleClearanceMm + 5);
   const autoRrtAvoidance = options?.autoRrtAvoidance ?? true;
   const seed = options?.seed ?? 42;
   const enableChomp = options?.enableChompSmoothing ?? true;
@@ -3564,6 +3574,7 @@ export function planTaskSequence(
     JSON.stringify({
       obstacles: obstacles.map((o) => [o.name, o.position, o.radiusM]),
       attached: attachedPayload,
+      minObstacleClearanceMm,
     }),
   );
   const stage1Ms = Number(Math.max(0.05, nowMs() - planStartMs).toFixed(2));
@@ -3600,12 +3611,12 @@ export function planTaskSequence(
       avoidCollision &&
       chain.archetype !== "amr_diff" &&
       obstacles.length > 0 &&
-      computeObstacleClearanceMm(chain, wp, obstacles) < 5
+      computeObstacleClearanceMm(chain, wp, obstacles) < minObstacleClearanceMm
     ) {
       return {
         ok: false,
         code: "collision",
-        reason: `Waypoint #${w + 1} collides with a workspace obstacle.`,
+        reason: `Waypoint #${w + 1} violates ${minObstacleClearanceMm.toFixed(0)} mm obstacle safety clearance.`,
       };
     }
     ordered.push(row);
@@ -3634,7 +3645,7 @@ export function planTaskSequence(
     const step1 = steps[seg + 1]!;
     const qStart = ordered[seg]!;
     const qEnd = ordered[seg + 1]!;
-    const segSpace = step1.space ?? defaultSpace;
+    const segSpace = overrideStepSpace ? defaultSpace : (step1.space ?? defaultSpace);
 
     // Resolve intermediate sub-waypoints via Cartesian IK or RRT-Connect obstacle avoidance.
     let subWaypoints: number[][] = [qStart, qEnd];
@@ -3646,13 +3657,20 @@ export function planTaskSequence(
       obstacles.length > 0
     ) {
       const rrt = planCollisionFreeJointPath(chain, qStart, qEnd, obstacles, {
-        obstacleMarginMm: 10,
+        obstacleMarginMm: rrtObstacleMarginMm,
         seed: seed + seg,
       });
       totalRrtNodes += rrt.nodesExplored;
       if (rrt.ok && rrt.usedRrt && rrt.waypoints.length > 2) {
         if (enableChomp) {
-          const chomped = smoothPathChomp(chain, rrt.waypoints, obstacles, 0.12, 10, 4);
+          const chomped = smoothPathChomp(
+            chain,
+            rrt.waypoints,
+            obstacles,
+            0.12,
+            rrtObstacleMarginMm,
+            4,
+          );
           subWaypoints = chomped.waypoints;
           totalChompIters += chomped.chompIterations;
         } else {
@@ -3822,12 +3840,12 @@ export function planTaskSequence(
           avoidCollision &&
           chain.archetype !== "amr_diff" &&
           obstacles.length > 0 &&
-          obsClearMm < 5
+          obsClearMm < minObstacleClearanceMm
         ) {
           return {
             ok: false,
             code: "collision",
-            reason: `Obstacle collision detected at t=${(currentTime + tau).toFixed(2)}s (${obsClearMm.toFixed(1)} mm clearance).`,
+            reason: `Obstacle clearance violation at t=${(currentTime + tau).toFixed(2)}s (${obsClearMm.toFixed(1)} mm < ${minObstacleClearanceMm.toFixed(0)} mm safety margin).`,
           };
         }
 

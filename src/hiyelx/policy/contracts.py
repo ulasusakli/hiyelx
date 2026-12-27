@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
-from typing import Literal, Protocol
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal, Protocol
+
+if TYPE_CHECKING:
+    from hiyelx.components.camera import CameraFrame
 
 ShieldVerdictKind = Literal["allow", "clipped", "safe_stop"]
 
@@ -45,9 +50,15 @@ class PolicyObservation:
     contact_count: int = 0
     max_contact_force_n: float = 0.0
     task_instruction: str = ""
+    camera_frames: tuple[tuple[str, CameraFrame], ...] = ()
+
+    @property
+    def camera_frame_map(self) -> Mapping[str, CameraFrame]:
+        """Return read-only mapping of synchronized HAL v2 ``CameraFrame`` payloads."""
+        return MappingProxyType(dict(self.camera_frames))
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        out: dict[str, object] = {
             "timestamp_s": self.timestamp_s,
             "joint_names": list(self.joint_names),
             "joint_positions_rad": list(self.joint_positions_rad),
@@ -59,6 +70,19 @@ class PolicyObservation:
             "max_contact_force_n": self.max_contact_force_n,
             "task_instruction": self.task_instruction,
         }
+        if self.camera_frames:
+            out["camera_frames"] = {
+                name: {
+                    "width": frame.width,
+                    "height": frame.height,
+                    "pixel_format": frame.pixel_format,
+                    "frame_id": frame.frame_id,
+                    "timestamp_monotonic_s": frame.timestamp_monotonic_s,
+                    "has_depth": frame.depth_data is not None,
+                }
+                for name, frame in self.camera_frames
+            }
+        return out
 
 
 @dataclass(frozen=True, slots=True)

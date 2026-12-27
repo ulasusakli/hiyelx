@@ -216,7 +216,7 @@ describe("Phase 4 — Unsaved-Draft Coherence, Unified 3D Stage Toolbar & Live F
   it("shows recorded runs and DRAFT pill on the Fleet card in full StudioApp flow and jumps straight to Replay while keeping the draft", () => {
     enterDiscobolusMachine();
 
-    // Record a run in Operate -> Control -> Smart routines
+    // Load Smart Routine and explicitly record one run into Observe -> Replay
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
     fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
@@ -225,6 +225,7 @@ describe("Phase 4 — Unsaved-Draft Coherence, Unified 3D Stage Toolbar & Live F
         name: /Smart Pick & Place/i,
       }),
     );
+    fireEvent.click(screen.getByRole("button", { name: /Run & Record Sequence/ }));
 
     // Edit robot.yaml without saving so Discobolus has an active draft
     fireEvent.click(screen.getByRole("button", { name: "Configure" }));

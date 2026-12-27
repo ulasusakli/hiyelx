@@ -1,0 +1,234 @@
+syntax = "proto3";
+
+package hiyelx.v1;
+
+// Expanded HIYELX Ledger v1 gRPC contracts covering Machine, Arm, Camera, and Policy.
+
+enum RuntimeLifecycleState {
+  RUNTIME_LIFECYCLE_STATE_UNSPECIFIED = 0;
+  RUNTIME_LIFECYCLE_STATE_CREATED = 1;
+  RUNTIME_LIFECYCLE_STATE_STARTING = 2;
+  RUNTIME_LIFECYCLE_STATE_RUNNING = 3;
+  RUNTIME_LIFECYCLE_STATE_STOPPING = 4;
+  RUNTIME_LIFECYCLE_STATE_STOPPED = 5;
+  RUNTIME_LIFECYCLE_STATE_FAILED = 6;
+}
+
+// --- MachineService ---
+
+message ResourceEntry {
+  string identity = 1;
+  string kind = 2;
+  RuntimeLifecycleState lifecycle_state = 3;
+}
+
+message ArbitratorSnapshot {
+  bool estop_active = 1;
+  string estop_reason = 2;
+  bool watchdog_tripped = 3;
+  string active_owner_id = 4;
+  string active_source = 5;
+  int64 active_generation = 6;
+  string active_token_hint = 7;
+  int64 dispatched_count = 8;
+  int64 rejected_count = 9;
+  int64 shield_block_count = 10;
+}
+
+message GetMachineStatusRequest {}
+
+message GetMachineStatusResponse {
+  string runtime_state = 1;
+  int32 resource_count = 2;
+  repeated ResourceEntry resources = 3;
+  ArbitratorSnapshot arbitrator = 4;
+}
+
+message SafeStopMachineRequest {
+  string reason = 1;
+}
+
+message SafeStopMachineResponse {
+  bool safe_stopped = 1;
+  string runtime_state = 2;
+}
+
+message AcquireControlLeaseRequest {
+  string owner_id = 1;
+  string source = 2;
+  double ttl_seconds = 3;
+  bool preempt = 4;
+}
+
+message AcquireControlLeaseResponse {
+  string token = 1;
+  string token_hint = 2;
+  string owner_id = 3;
+  string source = 4;
+  int64 generation = 5;
+  double expires_monotonic_s = 6;
+}
+
+message ReleaseControlLeaseRequest {
+  string token = 1;
+}
+
+message ReleaseControlLeaseResponse {
+  bool released = 1;
+}
+
+service MachineService {
+  rpc GetMachineStatus(GetMachineStatusRequest) returns (GetMachineStatusResponse);
+  rpc SafeStopMachine(SafeStopMachineRequest) returns (SafeStopMachineResponse);
+  rpc AcquireControlLease(AcquireControlLeaseRequest) returns (AcquireControlLeaseResponse);
+  rpc ReleaseControlLease(ReleaseControlLeaseRequest) returns (ReleaseControlLeaseResponse);
+}
+
+// --- ArmService ---
+
+message ArmSummary {
+  string identity = 1;
+  repeated string joint_names = 2;
+  RuntimeLifecycleState lifecycle_state = 3;
+}
+
+message ArmStateMessage {
+  string identity = 1;
+  repeated string joint_names = 2;
+  repeated double joint_positions_rad = 3;
+  repeated double joint_velocities_rad_s = 4;
+  repeated double joint_torques_nm = 5;
+  RuntimeLifecycleState lifecycle_state = 6;
+}
+
+message ListArmsRequest {}
+
+message ListArmsResponse {
+  repeated ArmSummary arms = 1;
+}
+
+message GetArmStateRequest {
+  string identity = 1;
+}
+
+message GetArmStateResponse {
+  ArmStateMessage state = 1;
+}
+
+message CommandArmJointsRequest {
+  string identity = 1;
+  map<string, double> joint_targets_rad = 2;
+  string lease_token = 3;
+  double dt_seconds = 4;
+}
+
+message CommandArmJointsResponse {
+  ArmStateMessage state = 1;
+  string shield_verdict = 2;
+}
+
+message StopArmRequest {
+  string identity = 1;
+}
+
+message StopArmResponse {
+  ArmStateMessage state = 1;
+}
+
+service ArmService {
+  rpc ListArms(ListArmsRequest) returns (ListArmsResponse);
+  rpc GetArmState(GetArmStateRequest) returns (GetArmStateResponse);
+  rpc CommandArmJoints(CommandArmJointsRequest) returns (CommandArmJointsResponse);
+  rpc StopArm(StopArmRequest) returns (StopArmResponse);
+}
+
+// --- CameraService ---
+
+message CameraSummary {
+  string identity = 1;
+  bool has_depth = 2;
+  RuntimeLifecycleState lifecycle_state = 3;
+}
+
+message CameraIntrinsicsMessage {
+  int32 width = 1;
+  int32 height = 2;
+  double fx = 3;
+  double fy = 4;
+  double cx = 5;
+  double cy = 6;
+  repeated double distortion_coeffs = 7;
+}
+
+message CameraFrameMessage {
+  string identity = 1;
+  int32 width = 2;
+  int32 height = 3;
+  string pixel_format = 4;
+  bytes data = 5;
+  double timestamp_monotonic_s = 6;
+  int64 frame_id = 7;
+  bool has_intrinsics = 8;
+  CameraIntrinsicsMessage intrinsics = 9;
+  bytes depth_data = 10;
+  string depth_format = 11;
+}
+
+message ListCamerasRequest {}
+
+message ListCamerasResponse {
+  repeated CameraSummary cameras = 1;
+}
+
+message CaptureFrameRequest {
+  string identity = 1;
+}
+
+message CaptureFrameResponse {
+  CameraFrameMessage frame = 1;
+}
+
+service CameraService {
+  rpc ListCameras(ListCamerasRequest) returns (ListCamerasResponse);
+  rpc CaptureFrame(CaptureFrameRequest) returns (CaptureFrameResponse);
+}
+
+// --- PolicyService ---
+
+message JointActionStep {
+  repeated double positions_rad = 1;
+}
+
+message ShieldViolationMessage {
+  string code = 1;
+  string joint_name = 2;
+  double measured = 3;
+  double limit = 4;
+  string message = 5;
+}
+
+message EvaluatePolicyChunkRequest {
+  string policy_id = 1;
+  double dt_seconds = 2;
+  repeated string joint_names = 3;
+  repeated double observed_positions_rad = 4;
+  repeated double observed_velocities_rad_s = 5;
+  repeated double observed_torques_nm = 6;
+  repeated JointActionStep action_chunk = 7;
+}
+
+message EvaluatePolicyChunkResponse {
+  string verdict = 1;
+  bool passed = 2;
+  repeated double safe_action_rad = 3;
+  repeated string clipped_joints = 4;
+  repeated ShieldViolationMessage violations = 5;
+  double min_clearance_m = 6;
+  double manipulability = 7;
+  double peak_torque_ratio = 8;
+  double latency_ms = 9;
+}
+
+service PolicyService {
+  rpc EvaluatePolicyChunk(EvaluatePolicyChunkRequest) returns (EvaluatePolicyChunkResponse);
+}

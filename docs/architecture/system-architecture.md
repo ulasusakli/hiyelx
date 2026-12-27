@@ -49,19 +49,18 @@ flowchart TB
 
 ## 2. Core Python Packages (`src/hiyelx/`)
 
-For the full 9-module catalog and maturity matrix see [`preseed-modules.md`](preseed-modules.md).
+For the full 4-Product Family and 7-Module Runtime catalog see [`preseed-modules.md`](preseed-modules.md) and [`ADR 0009`](../decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md).
 
-| Package | Responsibility | Key Invariants |
-|---|---|---|
-| `hiyelx.resources` / `hiyelx.core` | Resource lifecycle state machine (`CREATED → STARTING → RUNNING → STOPPING → STOPPED / FAILED`), health & capabilities | Deterministic transitions; zero implicit I/O at construction |
-| `hiyelx.components` / `hiyelx.presets.sim` | Vendor-neutral `Motor` contract + composable simulation resources (`sim.arm`, `sim.servo`, `sim.bldc`, `sim.gripper`, `sim.imu`, `sim.encoder`, `sim.range_sensor`) | Standard SI units (`rad`, `rad/s`, `N·m`, `m`) across simulation and hardware |
-| `hiyelx.config` (`v2`, `v3`) | Strict Pydantic v2 schemas (`robot.yaml` v2 with `ComponentFrame`, `design_ref`, `bind_to`, `calibration`; `hiyelx.yaml` v3 Multi-Part) | `extra="forbid"`, strict types, zero dynamic Python imports from YAML |
-| `hiyelx.design` / `hiyelx.library` / `hiyelx.runtime.binding` | Single-source URDF `RobotDesign` packages, scoped `community / workspace / local` `LibraryProvider`, `CalibratedMotor` (`< 1e-4 rad` 3-way parity) | Shared `design.yaml` stays immutable; calibration stays machine-local |
-| `hiyelx.kinematics` / `hiyelx.motion` / `hiyelx.simulation` | `HIYELXSolver`, `MultiLimbKinematics`, frame-aware 6-stage `HiyelxMotionService`, `HIYELX Pulse` (50 Hz) & `HIYELX Forge` (500 Hz MuJoCo), `hiyelx verify` CI | See [`motion-and-simulation.md`](motion-and-simulation.md) |
-| `hiyelx.client` / `hiyelx.studio.machine_bridge` | `from hiyelx import Machine` (`ArmClient`, `GripperClient`, `MotionClient`) + `LiveMachineControlStore` loopback sync | Identical Python API against local YAML and live Studio 3D Scene |
-| `hiyelx.policy` | Fail-closed `PolicyShield` & `MultiLimbPolicyShield`, 50 Hz `PolicyRunner`, zero-dependency LeRobot `v2.1` recorder/validator | See [`ADR 0006`](../decisions/0006-policy-shield-and-lerobot-pipeline.md) |
-| `hiyelx.models` / `hiyelx.sdk` / `hiyelx.drivers` | `ModelRegistry`, software compliance harness, `hiyelx scaffold motor-driver`, and DYNAMIXEL XL430 reference driver | External drivers never require modifying HIYELX core |
-| `hiyelx.studio` (`assets/`) | Loopback `StudioHost` (`127.0.0.1`), embedded fallback shell (`src/hiyelx/studio/assets/`), SSE telemetry, `history.sqlite3` Replay, and typed RPC endpoints | Defense-in-depth loopback security contract below |
+| Runtime Module | Packages (`src/hiyelx/`) | Responsibility | Key Invariants |
+|---|---|---|---|
+| **HIYELX Kernel** | `runtime/`, `resources/`, `config/`, `probe.py`, `runner.py` | Lifecycle state machine (`CREATED → STARTING → RUNNING → STOPPING → STOPPED / FAILED`), Kahn DAG, `robot.yaml` (v2) / `hiyelx.yaml` (v3), `hiyelx probe`, and single-command `hiyelx run <target>` | Deterministic transitions; `extra="forbid"`, zero dynamic imports or hardware I/O at load time |
+| **HIYELX Bridge** | `core/`, `components/`, `presets/sim/`, `drivers/`, `models/`, `sdk/`, `acceptance/`, `runtime/binding.py` | Vendor-neutral HAL contracts, `CalibratedMotor` (`< 1e-4 rad` 3-way parity), 10 `@hiyelx` sim resources, `ModelRegistry`, External Driver SDK, and opt-in physical drivers (`hiyelx[dynamixel]`) | Standard SI units (`rad`, `rad/s`, `N·m`, `m`); zero vendor SDK types leak above HAL |
+| **HIYELX Shield** | `policy/shield.py`, `runtime/manager.py` (`safe_stop()`) | Fail-closed `PolicyShield` & `MultiLimbPolicyShield` (11 rules) and reverse-DAG `safe_stop()` | Hard safety breaches always fail closed; non-certified engineering baseline ([`ADR 0006`](../decisions/0006-policy-shield-and-lerobot-pipeline.md)) |
+| **HIYELX Motion** | `kinematics/`, `motion/` | `FrameTree`, `HIYELXSolver`, `MultiLimbKinematics`, 6-stage `HiyelxMotionService`, SHA-256 `MotionPlanSnapshot`, `routes/*.yaml`, 2D Hybrid A* | See [`motion-and-simulation.md`](motion-and-simulation.md) |
+| **HIYELX Pulse & Forge** | `simulation/`, `simulation/forge/` | Built-in 50 Hz `HIYELX Pulse` + optional 500 Hz `HIYELX Forge` (MuJoCo) + `hiyelx verify` Domain Randomization CI | `import mujoco` strictly encapsulated inside `simulation/forge/` ([`ADR 0005`](../decisions/0005-hiyelx-forge-mujoco-physics.md)) |
+| **HIYELX Cortex** | `policy/contracts.py`, `policy/shield.py` (`PolicyRunner`) | Vendor-neutral `PolicyProtocol`, `PolicyObservation`, `PolicyActionChunk`, and 50 Hz closed-loop `PolicyRunner` | Zero mandatory ML dependencies in core wheel |
+| **HIYELX Ledger** | `runtime/history.py`, `policy/lerobot.py`, `rpc/`, `studio/host.py`, `studio/machine_bridge.py` | Offline SQLite WAL `history.sqlite3`, zero-dependency LeRobot `v2.1` recorder/validator, loopback gRPC (`proto/hiyelx/v1`), 256-bit capability HTTP/SSE & `LiveMachineControlStore` | Defense-in-depth loopback security contract below |
+| **HIYELX Hub & SDK** | `design/`, `library/`, `program.py`, `client.py`, `connect_kit.py` | Single-source `RobotDesign` packages, scoped `LibraryProvider`, `HiyelxProgram` / `RobotCell`, and `from hiyelx import Machine` | Shared `design.yaml` immutable; calibration stays machine-local |
 
 ---
 
@@ -79,4 +78,4 @@ Every `hiyelx studio` session enforces defense-in-depth over loopback:
 ## 4. Safety & Real-Time Boundary
 
 - **Best-Effort Engineering Baseline:** Operation deadlines, Pre-Flight gates, `PolicyShield`, and `safe_stop()` provide deterministic software reliability — **not** certified functional safety (ISO 13849 / IEC 61508).
-- **Hard Real-Time Boundary:** Python `asyncio` does not guarantee sub-millisecond control-loop determinism. High-frequency closed-loop servo control belongs in MCU firmware or isolated Rust/C++ native HAL adapters (`v2.0`).
+- **Hard Real-Time Boundary:** Python `asyncio` does not guarantee sub-millisecond control-loop determinism. High-frequency closed-loop servo control belongs in MCU firmware or isolated Rust/C++ native HAL adapters (`v3.0.0` Seed target).

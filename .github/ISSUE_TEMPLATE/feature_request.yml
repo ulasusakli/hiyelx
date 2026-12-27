@@ -1,5 +1,5 @@
 name: Milestone Task / Feature Request
-description: Propose or track a bounded capability aligned with the HIYELX Pre-Seed Roadmap (v1.3 → v2.0)
+description: Propose or track a bounded capability aligned with the HIYELX v2.0.0 Pre-Seed GA Roadmap
 title: "[Task]: "
 labels: ["enhancement"]
 body:
@@ -8,17 +8,21 @@ body:
     attributes:
       label: Target Milestone
       options:
-        - "v1.3 — Portable Motion Routes, Multi-Machine Workcell Sim & Expanded Machine SDK"
-        - "v1.5 — Physical Hardware Bench Acceptance (HCA-HW-1) & Linux Edge Deployment"
-        - "v2.0 — Pre-Seed Multi-Team Platform, ONNX Policy Runtime & Native RT Bridge"
+        - "v2.0.0-alpha.2 (Faz 1) — HIYELX Hub, physics_profile.yaml, Verified SO-101 & UR5e"
+        - "v2.0.0-beta.1 (Faz 2) — HIYELX Bridge HAL v2, Kernel 50 Hz Loop, Shield Arbitrator & Drivers"
+        - "v2.0.0-beta.2 (Faz 3) — Forge GPU Camera, HIYELX Cortex ONNX/LeRobot, gRPC v1 & MCP"
+        - "v2.0.0 (Faz 4 — Pre-Seed GA) — Energized Bench Proof, hil-compare RMSE & Public Launch"
+        - "v3.0.0 (Seed Target) — HIYELX Cloud, Forge GPU (MJWarp/Newton), ROS 2 & Hard-RT Fieldbus"
     validations:
       required: true
 
   - type: input
     id: wbs
     attributes:
-      label: WBS / Module Reference
-      placeholder: "e.g. P2.4 — Portable routes/*.yaml or P3.1 — HCA-HW-1 Bench Acceptance"
+      label: WBS Track / Module Reference
+      placeholder: "e.g. Faz 1.1 (HIYELX Forge physics_profile.yaml) or Faz 2.1 (HIYELX Bridge HAL v2)"
+    validations:
+      required: true
 
   - type: textarea
     id: scope

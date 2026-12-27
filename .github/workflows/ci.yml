@@ -84,13 +84,17 @@ jobs:
       - name: Install locked dependencies with MuJoCo extra
         run: uv sync --locked --dev --extra mujoco
 
-      - name: HIYELX Forge & Frame-Aware Motion physics suite
+      - name: HIYELX Forge, Cortex GPU Camera & HIL/SysID physics suite
         run: >-
           uv run pytest
           tests/unit/simulation/test_forge_mujoco_physics.py
           tests/unit/simulation/test_forge_design_compiler.py
           tests/unit/simulation/test_forge_ci_and_dataset.py
+          tests/unit/simulation/test_forge_offscreen_rgbd_camera.py
+          tests/unit/simulation/test_hil_compare_sysid_and_bench.py
+          tests/unit/policy/test_cortex_adapters_and_closed_loop.py
           tests/unit/design/test_robot_design_and_library.py
+          tests/unit/design/test_verified_hub_twins.py
           tests/unit/motion/test_frame_aware_motion.py
 
   studio-app:

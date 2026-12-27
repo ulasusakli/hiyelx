@@ -1,7 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { LiveMachineState, ReplayRunSummary, ReplayTimeline } from "@hiyelx/api-client";
+import type {
+  HilComparisonReport,
+  LiveMachineState,
+  ObserveProofResponse,
+  ReplayRunSummary,
+  ReplayTimeline,
+} from "@hiyelx/api-client";
 import { validateRobotConfigYaml } from "@hiyelx/config-engine";
 import type { StructuredLogRecord } from "@hiyelx/telemetry";
 import {
@@ -423,5 +429,147 @@ describe("Observe Workbench (Machine-Scoped 3D Replay · Unified Monitor with Lo
 
     fireEvent.click(within(logsSection).getByRole("button", { name: /Open Operate/i }));
     expect(onOpenOperate).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders live HIYELX Shield Intervention Timeline and HIL Real-to-Sim RMSE evidence cards in MonitorView", () => {
+    const sampleHil: HilComparisonReport = {
+      robot_id: "so-101-bench",
+      profile_name: "so-101-sts3215-sysid",
+      provenance_source: "sysid_measured",
+      trace_source_kind: "physical_bench",
+      sample_count: 50,
+      dt_s: 0.02,
+      max_rmse_deg_threshold: 5.0,
+      overall_position_rmse_rad: 0.0143,
+      overall_position_rmse_deg: 0.82,
+      worst_joint: "elbow_flex",
+      worst_joint_rmse_deg: 1.15,
+      mean_velocity_rmse_rad_s: 0.09,
+      mean_torque_rmse_nm: 0.04,
+      mean_estimated_lag_ms: 4.5,
+      passed: true,
+      safety_disclaimer: "Engineering dynamics baseline; not certified functional safety.",
+      joints: [
+        {
+          joint_name: "shoulder_pan",
+          position_rmse_rad: 0.011,
+          position_rmse_deg: 0.63,
+          max_abs_error_rad: 0.02,
+          max_abs_error_deg: 1.15,
+          velocity_rmse_rad_s: 0.07,
+          torque_rmse_nm: 0.03,
+          estimated_lag_ms: 4.0,
+        },
+        {
+          joint_name: "elbow_flex",
+          position_rmse_rad: 0.02,
+          position_rmse_deg: 1.15,
+          max_abs_error_rad: 0.035,
+          max_abs_error_deg: 2.01,
+          velocity_rmse_rad_s: 0.11,
+          torque_rmse_nm: 0.05,
+          estimated_lag_ms: 5.0,
+        },
+      ],
+    };
+
+    const sampleProof: ObserveProofResponse = {
+      schema_version: "1",
+      safety_disclaimer: "Best-effort software engineering baseline.",
+      shield_timeline: {
+        summary: {
+          total_evaluations: 3,
+          allow_count: 1,
+          clipped_count: 1,
+          safe_stop_count: 1,
+          max_latency_ms: 0.42,
+        },
+        events: [
+          {
+            event_id: "shield-00003",
+            sequence: 3,
+            timestamp_utc: "2026-12-27T10:00:03Z",
+            robot_id: "so-101-bench",
+            policy_id: "act-so101-v1",
+            scenario: "nan_attack",
+            verdict: "safe_stop",
+            passed: false,
+            latency_ms: 0.42,
+            min_clearance_m: 0.042,
+            peak_torque_ratio: 0.35,
+            clipped_joints: [],
+            violation_codes: ["NAN_ACTION"],
+            violation_messages: ["Non-finite action target rejected before hardware dispatch"],
+          },
+          {
+            event_id: "shield-00002",
+            sequence: 2,
+            timestamp_utc: "2026-12-27T10:00:02Z",
+            robot_id: "so-101-bench",
+            policy_id: "act-so101-v1",
+            scenario: "limit_clip",
+            verdict: "clipped",
+            passed: true,
+            latency_ms: 0.31,
+            min_clearance_m: 0.05,
+            peak_torque_ratio: 0.4,
+            clipped_joints: ["shoulder_pan"],
+            violation_codes: [],
+            violation_messages: [],
+          },
+          {
+            event_id: "shield-00001",
+            sequence: 1,
+            timestamp_utc: "2026-12-27T10:00:01Z",
+            robot_id: "so-101-bench",
+            policy_id: "act-so101-v1",
+            scenario: "nominal",
+            verdict: "allow",
+            passed: true,
+            latency_ms: 0.25,
+            min_clearance_m: 0.06,
+            peak_torque_ratio: 0.28,
+            clipped_joints: [],
+            violation_codes: [],
+            violation_messages: [],
+          },
+        ],
+      },
+      hil_reports: [sampleHil],
+    };
+
+    const onRefresh = vi.fn();
+    render(
+      <MonitorView
+        machineName="LeRobot SO-101"
+        status="live"
+        frames={[]}
+        connectedOrigin="http://127.0.0.1:8765"
+        observeProof={sampleProof}
+        onRefreshObserveProof={onRefresh}
+      />,
+    );
+
+    const shieldCard = screen.getByLabelText("HIYELX Shield Intervention Timeline");
+    expect(shieldCard).toHaveTextContent("1 Safe-Stop");
+    expect(shieldCard).toHaveTextContent("NAN_ACTION");
+    expect(shieldCard).toHaveTextContent("act-so101-v1");
+    expect(shieldCard).toHaveTextContent("0.42 ms");
+
+    // Filter Shield timeline down to Safe-Stop verdicts only
+    const shieldFilterBar = within(shieldCard).getByLabelText("Shield verdict filters");
+    fireEvent.click(within(shieldFilterBar).getByRole("button", { name: "Safe-Stop" }));
+    expect(shieldCard).toHaveTextContent("nan_attack");
+    expect(shieldCard).not.toHaveTextContent("limit_clip");
+
+    fireEvent.click(within(shieldCard).getByRole("button", { name: "Refresh Observe proof telemetry" }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    const hilCard = screen.getByLabelText("HIL Real-to-Sim RMSE Evidence");
+    expect(hilCard).toHaveTextContent("PASS · 0.82°");
+    expect(hilCard).toHaveTextContent("sysid_measured");
+    expect(hilCard).toHaveTextContent("so-101-sts3215-sysid");
+    expect(hilCard).toHaveTextContent("elbow_flex");
+    expect(hilCard).toHaveTextContent("4.5 ms");
   });
 });

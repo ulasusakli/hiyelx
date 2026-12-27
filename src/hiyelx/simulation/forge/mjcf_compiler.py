@@ -19,6 +19,7 @@ from xml.sax.saxutils import escape
 from hiyelx.config.v2.models import ComponentDefinition, JointCalibration, RobotConfig
 from hiyelx.core.types import ComponentCategory
 from hiyelx.design.models import CollisionPrimitiveOverride, MountFrameSpec
+from hiyelx.design.physics_profile import ActuatorDynamicsProfile, ContactProfile, PhysicsProfile
 from hiyelx.design.urdf_tree import UrdfGeometry, UrdfJoint, UrdfLink
 from hiyelx.kinematics.urdf import KinematicChain
 from hiyelx.motion.frames import extract_frame_obstacles
@@ -81,6 +82,16 @@ class CompiledForgeConveyor:
 
 
 @dataclass(frozen=True, slots=True)
+class CompiledForgeCamera:
+    """Mapping between one HIYELX camera mount/view and its MuJoCo ``<camera>`` element."""
+
+    camera_name: str
+    mj_camera_name: str
+    fovy_deg: float = 60.0
+    mount_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CompiledForgeScene:
     """Immutable compiled MJCF scene ready to load into ``HIYELXForgeBackend``."""
 
@@ -98,6 +109,8 @@ class CompiledForgeScene:
     mount_site_names: tuple[tuple[str, str], ...] = ()
     mesh_assets: tuple[tuple[str, bytes], ...] = ()
     design_ref: str | None = None
+    cameras: tuple[CompiledForgeCamera, ...] = ()
+    light_names: tuple[str, ...] = ()
 
 
 def _sanitize_name(raw: str) -> str:
@@ -166,6 +179,55 @@ def _detect_archetype(actuators: list[ComponentDefinition]) -> ForgeArchetype:
     return "generic"
 
 
+def _resolve_joint_mjcf_dynamics(
+    *,
+    default_damping: float,
+    default_armature: float,
+    default_frictionloss: float,
+    joint_damping_scale: float,
+    actuator_profile: ActuatorDynamicsProfile | None,
+) -> tuple[float, float, float]:
+    """Resolve effective MJCF joint ``(damping, armature, frictionloss)``."""
+    base_damping = (
+        actuator_profile.damping_nm_s_rad
+        if (actuator_profile is not None and actuator_profile.damping_nm_s_rad is not None)
+        else default_damping
+    )
+    eff_damp = base_damping * joint_damping_scale
+    eff_armature = (
+        actuator_profile.armature_kg_m2
+        if (actuator_profile is not None and actuator_profile.armature_kg_m2 is not None)
+        else default_armature
+    )
+    eff_fric = (
+        actuator_profile.frictionloss_nm
+        if (actuator_profile is not None and actuator_profile.frictionloss_nm is not None)
+        else default_frictionloss
+    )
+    return (eff_damp, eff_armature, eff_fric)
+
+
+def _format_contact_attrs(
+    contact: ContactProfile | None,
+    *,
+    default_friction: str,
+    default_solimp: str,
+    default_solref: str,
+) -> str:
+    if contact is None:
+        return (
+            f'friction="{default_friction}" solimp="{default_solimp}" solref="{default_solref}"'
+        )
+    gf = contact.grasp_friction
+    si = contact.solimp
+    sr = contact.solref
+    return (
+        f'friction="{gf[0]:g} {gf[1]:g} {gf[2]:g}" '
+        f'solimp="{si[0]:g} {si[1]:g} {si[2]:g}" '
+        f'solref="{sr[0]:g} {sr[1]:g}"'
+    )
+
+
 def _build_joint_spec(
     comp: ComponentDefinition,
     mj_joint_name: str,
@@ -176,6 +238,7 @@ def _build_joint_spec(
     urdf_upper: float | None = None,
     urdf_max_vel: float | None = None,
     urdf_max_effort: float | None = None,
+    actuator_profile: ActuatorDynamicsProfile | None = None,
 ) -> CompiledForgeJoint:
     deg2rad = pi / 180.0
     bound_joint = (
@@ -188,6 +251,23 @@ def _build_joint_spec(
         min_m = _extract_float(comp, "min_aperture_m", 0.0)
         max_m = _extract_float(comp, "max_aperture_m", 0.08)
         max_force = max(8.0, _extract_float(comp, "max_force_n", 40.0))
+        if actuator_profile is not None and actuator_profile.stall_torque_nm is not None:
+            max_force = actuator_profile.stall_torque_nm
+        g_vel = (
+            actuator_profile.no_load_speed_rad_s
+            if (actuator_profile is not None and actuator_profile.no_load_speed_rad_s is not None)
+            else 0.35
+        )
+        g_kp = (
+            actuator_profile.kp_override
+            if (actuator_profile is not None and actuator_profile.kp_override is not None)
+            else 420.0
+        )
+        g_kd = (
+            actuator_profile.kd_override
+            if (actuator_profile is not None and actuator_profile.kd_override is not None)
+            else 24.0
+        )
         return CompiledForgeJoint(
             component_id=comp.id.value,
             mj_joint_name=mj_joint_name,
@@ -195,11 +275,11 @@ def _build_joint_spec(
             kind="gripper",
             min_rad=min_m,
             max_rad=max_m,
-            max_vel_rad_s=0.35,
+            max_vel_rad_s=g_vel,
             max_torque_nm=max_force,
             initial_rad=max_m,
-            kp=420.0,
-            kd=24.0,
+            kp=g_kp,
+            kd=g_kd,
             bound_joint=bound_joint,
             calibration=cal,
         )
@@ -207,6 +287,20 @@ def _build_joint_spec(
         max_rpm = _extract_float(comp, "max_rpm", 300.0)
         max_vel = max(1.0, (max_rpm * 2.0 * pi) / 60.0)
         max_trq = max(0.5, _extract_float(comp, "max_torque_nm", 4.0))
+        if actuator_profile is not None and actuator_profile.stall_torque_nm is not None:
+            max_trq = actuator_profile.stall_torque_nm
+        if actuator_profile is not None and actuator_profile.no_load_speed_rad_s is not None:
+            max_vel = actuator_profile.no_load_speed_rad_s
+        w_kp = (
+            actuator_profile.kp_override
+            if (actuator_profile is not None and actuator_profile.kp_override is not None)
+            else 8.0
+        )
+        w_kd = (
+            actuator_profile.kd_override
+            if (actuator_profile is not None and actuator_profile.kd_override is not None)
+            else 1.2
+        )
         return CompiledForgeJoint(
             component_id=comp.id.value,
             mj_joint_name=mj_joint_name,
@@ -217,8 +311,8 @@ def _build_joint_spec(
             max_vel_rad_s=max_vel,
             max_torque_nm=max_trq,
             initial_rad=0.0,
-            kp=8.0,
-            kd=1.2,
+            kp=w_kp,
+            kd=w_kd,
             bound_joint=bound_joint,
             calibration=cal,
         )
@@ -251,8 +345,23 @@ def _build_joint_spec(
     else:
         max_trq = max(0.5, _extract_float(comp, "max_torque_nm", 18.0))
 
+    if actuator_profile is not None and actuator_profile.stall_torque_nm is not None:
+        max_trq = actuator_profile.stall_torque_nm
+    if actuator_profile is not None and actuator_profile.no_load_speed_rad_s is not None:
+        max_vel = actuator_profile.no_load_speed_rad_s
+
     init_rad = _extract_float(comp, "home_rad", 0.5 * (min_rad + max_rad))
     init_rad = max(min_rad, min(max_rad, init_rad))
+    eff_kp = (
+        actuator_profile.kp_override
+        if (actuator_profile is not None and actuator_profile.kp_override is not None)
+        else max(4.5, max_trq * 3.2)
+    )
+    eff_kd = (
+        actuator_profile.kd_override
+        if (actuator_profile is not None and actuator_profile.kd_override is not None)
+        else max(0.55, max_trq * 0.32)
+    )
     return CompiledForgeJoint(
         component_id=comp.id.value,
         mj_joint_name=mj_joint_name,
@@ -263,8 +372,8 @@ def _build_joint_spec(
         max_vel_rad_s=max(0.1, max_vel),
         max_torque_nm=max_trq,
         initial_rad=init_rad,
-        kp=max(4.5, max_trq * 3.2),
-        kd=max(0.55, max_trq * 0.32),
+        kp=eff_kp,
+        kd=eff_kd,
         bound_joint=bound_joint,
         calibration=cal,
     )
@@ -353,6 +462,7 @@ def _format_collision_override_geom(
     *,
     is_root: bool,
     has_visual_mesh: bool,
+    contact: ContactProfile | None = None,
 ) -> str:
     ox, oy, oz = override.origin_xyz
     qw, qx, qy, qz = _rpy_to_quat_wxyz(*override.origin_rpy)
@@ -367,11 +477,16 @@ def _format_collision_override_geom(
         size_attr = f'type="cylinder" size="{override.radius_m:.6f} {override.length_m * 0.5:.6f}"'
     else:
         size_attr = f'type="capsule" size="{override.radius_m:.6f} {override.length_m * 0.5:.6f}"'
+    c_attrs = _format_contact_attrs(
+        contact,
+        default_friction="1.1 0.02 0.005",
+        default_solimp="0.95 0.99 0.001",
+        default_solref="0.01 1.0",
+    )
     return (
         f'<geom name="{geom_name}" {size_attr} '
         f'pos="{ox:.6f} {oy:.6f} {oz:.6f}" quat="{qw:.6f} {qx:.6f} {qy:.6f} {qz:.6f}" '
-        f'{contact_attr} condim="4" friction="1.1 0.02 0.005" '
-        f'solimp="0.95 0.99 0.001" solref="0.01 1.0" rgba="{rgba}"/>'
+        f'{contact_attr} condim="4" {c_attrs} rgba="{rgba}"/>'
     )
 
 
@@ -382,6 +497,7 @@ def _format_urdf_primitive_geom(
     is_collision: bool,
     is_root: bool,
     has_visual_mesh: bool,
+    contact: ContactProfile | None = None,
 ) -> str | None:
     if geom.kind == "mesh":
         return None
@@ -397,11 +513,16 @@ def _format_urdf_primitive_geom(
     if is_collision:
         contact_attr = 'contype="0" conaffinity="0"' if is_root else 'contype="1" conaffinity="1"'
         rgba = "0.22 0.45 0.85 0.18" if has_visual_mesh else "0.22 0.45 0.85 0.92"
+        c_attrs = _format_contact_attrs(
+            contact,
+            default_friction="1.1 0.02 0.005",
+            default_solimp="0.95 0.99 0.001",
+            default_solref="0.01 1.0",
+        )
         return (
             f'<geom name="{geom_name}" {shape_attr} '
             f'pos="{ox:.6f} {oy:.6f} {oz:.6f}" quat="{qw:.6f} {qx:.6f} {qy:.6f} {qz:.6f}" '
-            f'{contact_attr} condim="4" friction="1.1 0.02 0.005" '
-            f'solimp="0.95 0.99 0.001" solref="0.01 1.0" rgba="{rgba}"/>'
+            f'{contact_attr} condim="4" {c_attrs} rgba="{rgba}"/>'
         )
     return (
         f'<geom name="{geom_name}" {shape_attr} '
@@ -521,6 +642,7 @@ def _compile_design_tree_bodies(
     actuators: list[ComponentDefinition],
     *,
     joint_damping_scale: float,
+    physics_profile: PhysicsProfile | None = None,
 ) -> tuple[
     list[str],
     list[str],
@@ -529,13 +651,20 @@ def _compile_design_tree_bodies(
     list[tuple[str, str]],
     list[tuple[str, bytes]],
     str | None,
+    list[CompiledForgeCamera],
 ]:
     """Recursively compile a branching ``LoadedRobotDesign`` into MuJoCo MJCF bodies."""
     matched_comps = _match_design_components(design, actuators)
     mobile_base_joints: set[str] = set()
+    gripper_links: set[str] = set()
     for gspec in design.manifest.kinematic_groups.values():
         if gspec.role == "mobile_base":
             mobile_base_joints.update(gspec.joints)
+        elif gspec.role == "gripper":
+            for jname in gspec.joints:
+                gripper_links.add(design.tree.joint_by_name(jname).child_link)
+            if gspec.end_effector_link is not None:
+                gripper_links.add(gspec.end_effector_link)
 
     mounts_by_link: dict[str, list[MountFrameSpec]] = {}
     for mount in design.manifest.mounts:
@@ -549,9 +678,11 @@ def _compile_design_tree_bodies(
     mesh_assets: list[tuple[str, bytes]] = []
     mesh_asset_registry: dict[str, tuple[str, str]] = {}
     mount_site_names: list[tuple[str, str]] = []
+    compiled_cameras: list[CompiledForgeCamera] = []
     body_lines: list[str] = []
     used_body_names: set[str] = set()
     used_geom_names: set[str] = set()
+    used_cam_names: set[str] = set()
     chassis_body_name: str | None = None
 
     def _unique_name(base: str, used: set[str]) -> str:
@@ -663,6 +794,11 @@ def _compile_design_tree_bodies(
                     if incoming_joint.joint_type == "continuous"
                     else incoming_joint.upper
                 )
+                act_prof = (
+                    physics_profile.for_joint(incoming_joint.name, component_id=comp.id.value)
+                    if physics_profile is not None
+                    else None
+                )
                 spec = _build_joint_spec(
                     comp,
                     f"j_{safe_c}",
@@ -672,6 +808,7 @@ def _compile_design_tree_bodies(
                     urdf_upper=urdf_hi,
                     urdf_max_vel=incoming_joint.max_velocity,
                     urdf_max_effort=incoming_joint.max_effort,
+                    actuator_profile=act_prof,
                 )
                 compiled_joints.append(spec)
                 actuator_lines.append(
@@ -679,9 +816,13 @@ def _compile_design_tree_bodies(
                     f'ctrllimited="true" ctrlrange="{-spec.max_torque_nm:.4f} '
                     f'{spec.max_torque_nm:.4f}"/>'
                 )
-                eff_damp = max(0.02, min(0.5, spec.max_torque_nm * 0.025)) * joint_damping_scale
-                armature_val = max(0.002, min(0.025, spec.max_torque_nm * 0.0012))
-                eff_fric = max(0.002, min(0.05, spec.max_torque_nm * 0.002))
+                eff_damp, armature_val, eff_fric = _resolve_joint_mjcf_dynamics(
+                    default_damping=max(0.02, min(0.5, spec.max_torque_nm * 0.025)),
+                    default_armature=max(0.002, min(0.025, spec.max_torque_nm * 0.0012)),
+                    default_frictionloss=max(0.002, min(0.05, spec.max_torque_nm * 0.002)),
+                    joint_damping_scale=joint_damping_scale,
+                    actuator_profile=act_prof,
+                )
                 limit_attr = (
                     'limited="false"'
                     if incoming_joint.joint_type == "continuous"
@@ -695,6 +836,19 @@ def _compile_design_tree_bodies(
                 )
             else:
                 passive_j = _sanitize_name(f"passive_{incoming_joint.name}")
+                passive_prof = (
+                    physics_profile.joints.get(incoming_joint.name)
+                    if physics_profile is not None
+                    else None
+                )
+                p_damp, p_arm, p_fric = _resolve_joint_mjcf_dynamics(
+                    default_damping=0.25,
+                    default_armature=0.005,
+                    default_frictionloss=0.0,
+                    joint_damping_scale=joint_damping_scale,
+                    actuator_profile=passive_prof,
+                )
+                p_fric_attr = f' frictionloss="{p_fric:.4f}"' if p_fric > 0.0 else ""
                 limit_attr = (
                     'limited="false"'
                     if incoming_joint.joint_type == "continuous"
@@ -704,7 +858,7 @@ def _compile_design_tree_bodies(
                 body_lines.append(
                     f'{indent}  <joint name="{passive_j}" type="{mj_jtype}" '
                     f'axis="{ax:.6f} {ay:.6f} {az:.6f}" {limit_attr} '
-                    f'damping="{0.25 * joint_damping_scale:.4f}" armature="0.005"/>'
+                    f'damping="{p_damp:.4f}" armature="{p_arm:.4f}"{p_fric_attr}/>'
                 )
 
         # Visual STL/OBJ meshes (STRICTLY contype="0" conaffinity="0", never collision!)
@@ -726,6 +880,12 @@ def _compile_design_tree_bodies(
 
         # Collision geometry: ALWAYS convex primitives (override > primitive URDF > safe fallback)
         override = design.manifest.collision_overrides.get(link.name)
+        is_gripper_link = link.name in gripper_links or any(
+            tok in link.name.lower() for tok in ("jaw", "finger", "gripper", "pad")
+        )
+        link_contact = (
+            physics_profile.contact if (physics_profile is not None and is_gripper_link) else None
+        )
         collision_emitted = False
         if override is not None:
             cname = _unique_name(f"col_{link.name}", used_geom_names)
@@ -736,6 +896,7 @@ def _compile_design_tree_bodies(
                     override,
                     is_root=is_root and not design.manifest.floating_base,
                     has_visual_mesh=visual_mesh_emitted,
+                    contact=link_contact,
                 )
             )
             collision_emitted = True
@@ -748,6 +909,7 @@ def _compile_design_tree_bodies(
                     is_collision=True,
                     is_root=is_root and not design.manifest.floating_base,
                     has_visual_mesh=visual_mesh_emitted,
+                    contact=link_contact,
                 )
                 if cxml is not None:
                     body_lines.append(f"{indent}  {cxml}")
@@ -778,7 +940,7 @@ def _compile_design_tree_bodies(
                     f'{contact_attr} condim="4" friction="1.0 0.02 0.005" rgba="{rgba}"/>'
                 )
 
-        # Named HIYELX mount sites attached to this link
+        # Named HIYELX mount sites (and offscreen <camera> nodes for vision mounts)
         for mount in mounts_by_link.get(link.name, ()):
             site_name = f"mount_{_sanitize_name(mount.name)}"
             mox, moy, moz = mount.origin_xyz
@@ -789,6 +951,21 @@ def _compile_design_tree_bodies(
                 f'size="0.008" rgba="0.10 0.80 0.52 0.9"/>'
             )
             mount_site_names.append((mount.name, site_name))
+            if "vision" in mount.accepted_categories:
+                mj_cam_name = _unique_name(f"cam_{mount.name}", used_cam_names)
+                body_lines.append(
+                    f'{indent}  <camera name="{mj_cam_name}" '
+                    f'pos="{mox:.6f} {moy:.6f} {moz:.6f}" '
+                    f'quat="{mqw:.6f} {mqx:.6f} {mqy:.6f} {mqz:.6f}" fovy="60"/>'
+                )
+                compiled_cameras.append(
+                    CompiledForgeCamera(
+                        camera_name=mount.name,
+                        mj_camera_name=mj_cam_name,
+                        fovy_deg=60.0,
+                        mount_name=mount.name,
+                    )
+                )
 
         # Core HIYELX sensor & end-effector sites on the selected EE link
         if link.name == ee_link:
@@ -801,6 +978,18 @@ def _compile_design_tree_bodies(
             body_lines.append(
                 f'{indent}  <site name="range_site" pos="{ex:.6f} {ey:.6f} {ez:.6f}" '
                 'zaxis="1 0 0"/>'
+            )
+            ee_cam_name = _unique_name("cam_ee", used_cam_names)
+            body_lines.append(
+                f'{indent}  <camera name="{ee_cam_name}" pos="{ex:.6f} {ey:.6f} {ez:.6f}" '
+                'fovy="60"/>'
+            )
+            compiled_cameras.append(
+                CompiledForgeCamera(
+                    camera_name="ee_camera",
+                    mj_camera_name=ee_cam_name,
+                    fovy_deg=60.0,
+                )
             )
 
         for child_joint in design.tree.children_of(link.name):
@@ -819,6 +1008,7 @@ def _compile_design_tree_bodies(
         mount_site_names,
         mesh_assets,
         chassis_body_name,
+        compiled_cameras,
     )
 
 
@@ -826,6 +1016,7 @@ def compile_design_to_mjcf(
     design: LoadedRobotDesign,
     config: RobotConfig,
     *,
+    physics_profile: PhysicsProfile | None = None,
     obstacles: tuple[SceneObstacle, ...] = (),
     conveyors: tuple[SceneConveyor, ...] = (),
     dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -838,6 +1029,7 @@ def compile_design_to_mjcf(
     return compile_robot_to_mjcf(
         config,
         design=design,
+        physics_profile=physics_profile,
         obstacles=obstacles,
         conveyors=conveyors,
         dynamic_bodies=dynamic_bodies,
@@ -853,6 +1045,7 @@ def compile_robot_to_mjcf(
     *,
     kinematic_chain: KinematicChain | None = None,
     design: LoadedRobotDesign | None = None,
+    physics_profile: PhysicsProfile | None = None,
     obstacles: tuple[SceneObstacle, ...] = (),
     conveyors: tuple[SceneConveyor, ...] = (),
     dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -862,6 +1055,11 @@ def compile_robot_to_mjcf(
     joint_damping_scale: float = 1.0,
 ) -> CompiledForgeScene:
     """Compile a HIYELX ``RobotConfig`` (+ optional RobotDesign or URDF chain) into MJCF XML."""
+    effective_profile: PhysicsProfile | None = (
+        physics_profile
+        if physics_profile is not None
+        else (design.physics_profile if design is not None else None)
+    )
     actuators = [c for c in config.components if _is_actuator_component(c)]
     sensor_comps = [c for c in config.components if not _is_actuator_component(c)]
     archetype = _detect_archetype(actuators)
@@ -873,6 +1071,7 @@ def compile_robot_to_mjcf(
     robot_body_lines: list[str] = []
     mount_site_names: list[tuple[str, str]] = []
     mesh_assets: list[tuple[str, bytes]] = []
+    compiled_cameras: list[CompiledForgeCamera] = []
     chassis_body_name: str | None = None
     urdf_parity_active = False
     design_ref: str | None = None
@@ -913,10 +1112,12 @@ def compile_robot_to_mjcf(
             mount_site_names,
             mesh_assets,
             chassis_body_name,
+            compiled_cameras,
         ) = _compile_design_tree_bodies(
             design,
             actuators,
             joint_damping_scale=joint_damping_scale,
+            physics_profile=effective_profile,
         )
     elif archetype == "diff_drive":
         chassis_body_name = "rover_chassis"
@@ -924,17 +1125,35 @@ def compile_robot_to_mjcf(
         right_comp = next(c for c in actuators if "right_wheel" in c.id.value.lower())
         extra_actuators = [c for c in actuators if c not in (left_comp, right_comp)]
 
+        left_prof = (
+            effective_profile.for_joint(
+                (left_comp.bind_to.joint if left_comp.bind_to else None) or left_comp.id.value,
+                component_id=left_comp.id.value,
+            )
+            if effective_profile is not None
+            else None
+        )
+        right_prof = (
+            effective_profile.for_joint(
+                (right_comp.bind_to.joint if right_comp.bind_to else None) or right_comp.id.value,
+                component_id=right_comp.id.value,
+            )
+            if effective_profile is not None
+            else None
+        )
         left_j = _build_joint_spec(
             left_comp,
             f"j_{_sanitize_name(left_comp.id.value)}",
             f"act_{_sanitize_name(left_comp.id.value)}",
             "wheel",
+            actuator_profile=left_prof,
         )
         right_j = _build_joint_spec(
             right_comp,
             f"j_{_sanitize_name(right_comp.id.value)}",
             f"act_{_sanitize_name(right_comp.id.value)}",
             "wheel",
+            actuator_profile=right_prof,
         )
         compiled_joints.extend([left_j, right_j])
         for j in (left_j, right_j):
@@ -943,7 +1162,24 @@ def compile_robot_to_mjcf(
                 f'ctrllimited="true" ctrlrange="{-j.max_torque_nm:.4f} {j.max_torque_nm:.4f}"/>'
             )
 
-        wdamp = max(0.01, 0.08 * joint_damping_scale)
+        l_damp, l_arm, l_fric = _resolve_joint_mjcf_dynamics(
+            default_damping=0.08,
+            default_armature=0.01,
+            default_frictionloss=0.0,
+            joint_damping_scale=joint_damping_scale,
+            actuator_profile=left_prof,
+        )
+        r_damp, r_arm, r_fric = _resolve_joint_mjcf_dynamics(
+            default_damping=0.08,
+            default_armature=0.01,
+            default_frictionloss=0.0,
+            joint_damping_scale=joint_damping_scale,
+            actuator_profile=right_prof,
+        )
+        l_damp = max(0.01, l_damp) if left_prof is None else l_damp
+        r_damp = max(0.01, r_damp) if right_prof is None else r_damp
+        l_fric_attr = f' frictionloss="{l_fric:.4f}"' if l_fric > 0.0 else ""
+        r_fric_attr = f' frictionloss="{r_fric:.4f}"' if r_fric > 0.0 else ""
         robot_body_lines.append(
             '    <body name="rover_chassis" pos="0 0 0.0945">\n'
             '      <freejoint name="rover_freejoint"/>\n'
@@ -957,16 +1193,17 @@ def compile_robot_to_mjcf(
             '      <site name="ee_site" pos="0.18 0 0.02"/>\n'
             '      <site name="wrist_ft_site" pos="0.18 0 0.02"/>\n'
             '      <site name="range_site" pos="0.165 0 0.02" zaxis="1 0 0"/>\n'
+            '      <camera name="cam_ee" pos="0.18 0 0.06" xyaxes="0 -1 0 0 0 1" fovy="60"/>\n'
             '      <body name="left_wheel_body" pos="0.0 0.145 -0.02">\n'
             f'        <joint name="{left_j.mj_joint_name}" type="hinge" axis="0 1 0" '
-            f'damping="{wdamp:.4f}" armature="0.01"/>\n'
+            f'damping="{l_damp:.4f}" armature="{l_arm:g}"{l_fric_attr}/>\n'
             '        <geom name="left_wheel_geom" type="cylinder" size="0.075 0.022" '
             'quat="0.707107 0.707107 0 0" mass="0.35" condim="4" friction="1.4 0.02 0.005" '
             'solref="0.015 1.2" rgba="0.12 0.14 0.18 1"/>\n'
             "      </body>\n"
             '      <body name="right_wheel_body" pos="0.0 -0.145 -0.02">\n'
             f'        <joint name="{right_j.mj_joint_name}" type="hinge" axis="0 1 0" '
-            f'damping="{wdamp:.4f}" armature="0.01"/>\n'
+            f'damping="{r_damp:.4f}" armature="{r_arm:g}"{r_fric_attr}/>\n'
             '        <geom name="right_wheel_geom" type="cylinder" size="0.075 0.022" '
             'quat="0.707107 0.707107 0 0" mass="0.35" condim="4" friction="1.4 0.02 0.005" '
             'solref="0.015 1.2" rgba="0.12 0.14 0.18 1"/>\n'
@@ -975,21 +1212,43 @@ def compile_robot_to_mjcf(
         )
 
         for idx, extra in enumerate(extra_actuators):
+            extra_prof = (
+                effective_profile.for_joint(
+                    (extra.bind_to.joint if extra.bind_to else None) or extra.id.value,
+                    component_id=extra.id.value,
+                )
+                if effective_profile is not None
+                else None
+            )
             j = _build_joint_spec(
                 extra,
                 f"j_{_sanitize_name(extra.id.value)}",
                 f"act_{_sanitize_name(extra.id.value)}",
                 "hinge",
+                actuator_profile=extra_prof,
             )
             compiled_joints.append(j)
             actuator_lines.append(
                 f'    <motor name="{j.mj_actuator_name}" joint="{j.mj_joint_name}" '
                 f'ctrllimited="true" ctrlrange="{-j.max_torque_nm:.4f} {j.max_torque_nm:.4f}"/>'
             )
+            e_damp, e_arm, e_fric = _resolve_joint_mjcf_dynamics(
+                default_damping=0.3,
+                default_armature=0.0,
+                default_frictionloss=0.0,
+                joint_damping_scale=joint_damping_scale,
+                actuator_profile=extra_prof,
+            )
+            e_extra = ""
+            if e_arm > 0.0:
+                e_extra += f' armature="{e_arm:.4f}"'
+            if e_fric > 0.0:
+                e_extra += f' frictionloss="{e_fric:.4f}"'
             robot_body_lines.append(
                 f'    <body name="aux_{idx}" pos="0 0 {0.25 + idx * 0.05:.3f}">\n'
                 f'      <joint name="{j.mj_joint_name}" type="hinge" axis="0 0 1" '
-                f'limited="true" range="{j.min_rad:.6f} {j.max_rad:.6f}" damping="0.3"/>\n'
+                f'limited="true" range="{j.min_rad:.6f} {j.max_rad:.6f}" '
+                f'damping="{e_damp:g}"{e_extra}/>\n'
                 '      <geom type="sphere" size="0.015" mass="0.05" contype="0" conaffinity="0"/>\n'
                 "    </body>"
             )
@@ -1035,6 +1294,7 @@ def compile_robot_to_mjcf(
 
             chain_joints = effective_chain.joints
             urdf_specs: list[CompiledForgeJoint] = []
+            urdf_act_profiles: list[ActuatorDynamicsProfile | None] = []
             for idx, urdf_j in enumerate(chain_joints):
                 comp = (
                     arm_actuators[0]
@@ -1043,6 +1303,12 @@ def compile_robot_to_mjcf(
                 )
                 joint_label = urdf_j.name if is_integrated_arm else comp.id.value
                 safe = _sanitize_name(joint_label)
+                act_prof = (
+                    effective_profile.for_joint(urdf_j.name, component_id=joint_label)
+                    if effective_profile is not None
+                    else None
+                )
+                urdf_act_profiles.append(act_prof)
                 spec = _build_joint_spec(
                     comp,
                     f"j_{safe}",
@@ -1052,6 +1318,7 @@ def compile_robot_to_mjcf(
                     urdf_upper=urdf_j.limit.upper_rad,
                     urdf_max_vel=urdf_j.limit.max_velocity_rad_s,
                     urdf_max_effort=urdf_j.limit.max_effort_nm,
+                    actuator_profile=act_prof,
                 )
                 if is_integrated_arm:
                     spec = CompiledForgeJoint(
@@ -1072,16 +1339,25 @@ def compile_robot_to_mjcf(
                 urdf_specs.append(spec)
             avg_trq = sum(s.max_torque_nm for s in urdf_specs) / max(1, len(urdf_specs))
             base_link_mass = max(0.05, min(1.1, avg_trq * 0.055))
-            armature_val = max(0.002, min(0.025, avg_trq * 0.0012))
-            eff_damp = max(0.02, min(0.6, avg_trq * 0.025)) * joint_damping_scale
-            eff_fric = max(0.002, min(0.05, avg_trq * 0.002))
+            default_armature = max(0.002, min(0.025, avg_trq * 0.0012))
+            default_damp = max(0.02, min(0.6, avg_trq * 0.025))
+            default_fric = max(0.002, min(0.05, avg_trq * 0.002))
 
-            for idx, (urdf_j, j) in enumerate(zip(chain_joints, urdf_specs, strict=True)):
+            for idx, (urdf_j, j, act_prof) in enumerate(
+                zip(chain_joints, urdf_specs, urdf_act_profiles, strict=True)
+            ):
                 safe = _sanitize_name(j.component_id)
                 compiled_joints.append(j)
                 actuator_lines.append(
                     f'    <motor name="{j.mj_actuator_name}" joint="{j.mj_joint_name}" '
                     f'ctrllimited="true" ctrlrange="{-j.max_torque_nm:.4f} {j.max_torque_nm:.4f}"/>'
+                )
+                eff_damp, armature_val, eff_fric = _resolve_joint_mjcf_dynamics(
+                    default_damping=default_damp,
+                    default_armature=default_armature,
+                    default_frictionloss=default_fric,
+                    joint_damping_scale=joint_damping_scale,
+                    actuator_profile=act_prof,
                 )
                 ox, oy, oz = urdf_j.origin_xyz
                 qw, qx, qy, qz = _rpy_to_quat_wxyz(*urdf_j.origin_rpy)
@@ -1117,29 +1393,50 @@ def compile_robot_to_mjcf(
             )
             close_count += 1
 
-            arm_specs = [
-                _build_joint_spec(
-                    comp,
-                    f"j_{_sanitize_name(comp.id.value)}",
-                    f"act_{_sanitize_name(comp.id.value)}",
-                    "hinge",
+            arm_act_profiles: list[ActuatorDynamicsProfile | None] = []
+            arm_specs: list[CompiledForgeJoint] = []
+            for comp in arm_actuators:
+                act_prof = (
+                    effective_profile.for_joint(
+                        (comp.bind_to.joint if comp.bind_to else None) or comp.id.value,
+                        component_id=comp.id.value,
+                    )
+                    if effective_profile is not None
+                    else None
                 )
-                for comp in arm_actuators
-            ]
+                arm_act_profiles.append(act_prof)
+                arm_specs.append(
+                    _build_joint_spec(
+                        comp,
+                        f"j_{_sanitize_name(comp.id.value)}",
+                        f"act_{_sanitize_name(comp.id.value)}",
+                        "hinge",
+                        actuator_profile=act_prof,
+                    )
+                )
             avg_trq = sum(s.max_torque_nm for s in arm_specs) / max(1, len(arm_specs))
             base_link_mass = max(0.05, min(1.1, avg_trq * 0.055))
-            armature_val = max(0.002, min(0.025, avg_trq * 0.0012))
-            eff_damp = max(0.02, min(0.6, avg_trq * 0.025)) * joint_damping_scale
-            eff_fric = max(0.002, min(0.05, avg_trq * 0.002))
+            default_armature = max(0.002, min(0.025, avg_trq * 0.0012))
+            default_damp = max(0.02, min(0.6, avg_trq * 0.025))
+            default_fric = max(0.002, min(0.05, avg_trq * 0.002))
 
             link_lengths = (0.12, 0.22, 0.20, 0.10, 0.09, 0.07)
             prev_len = 0.06
-            for idx, (comp, j) in enumerate(zip(arm_actuators, arm_specs, strict=True)):
+            for idx, (comp, j, act_prof) in enumerate(
+                zip(arm_actuators, arm_specs, arm_act_profiles, strict=True)
+            ):
                 safe = _sanitize_name(comp.id.value)
                 compiled_joints.append(j)
                 actuator_lines.append(
                     f'    <motor name="{j.mj_actuator_name}" joint="{j.mj_joint_name}" '
                     f'ctrllimited="true" ctrlrange="{-j.max_torque_nm:.4f} {j.max_torque_nm:.4f}"/>'
+                )
+                eff_damp, armature_val, eff_fric = _resolve_joint_mjcf_dynamics(
+                    default_damping=default_damp,
+                    default_armature=default_armature,
+                    default_frictionloss=default_fric,
+                    joint_damping_scale=joint_damping_scale,
+                    actuator_profile=act_prof,
                 )
                 axis = _axis_vector(comp, idx)
                 seg_len = link_lengths[idx % len(link_lengths)]
@@ -1178,7 +1475,8 @@ def compile_robot_to_mjcf(
             f'{tip_indent}  <site name="imu_site" pos="0 0 0"/>\n'
             f'{tip_indent}  <site name="ee_site" pos="0 0 0"/>\n'
             f'{tip_indent}  <site name="wrist_ft_site" pos="0 0 0"/>\n'
-            f'{tip_indent}  <site name="range_site" pos="0 0 0" zaxis="1 0 0"/>'
+            f'{tip_indent}  <site name="range_site" pos="0 0 0" zaxis="1 0 0"/>\n'
+            f'{tip_indent}  <camera name="cam_ee" pos="0 0 0.02" fovy="60"/>'
         )
         close_count += 1
 
@@ -1186,7 +1484,21 @@ def compile_robot_to_mjcf(
         if gripper_comps:
             gcomp = gripper_comps[0]
             gsafe = _sanitize_name(gcomp.id.value)
-            gj = _build_joint_spec(gcomp, f"j_{gsafe}", f"act_{gsafe}", "gripper")
+            g_prof = (
+                effective_profile.for_joint(
+                    (gcomp.bind_to.joint if gcomp.bind_to else None) or gcomp.id.value,
+                    component_id=gcomp.id.value,
+                )
+                if effective_profile is not None
+                else None
+            )
+            gj = _build_joint_spec(
+                gcomp,
+                f"j_{gsafe}",
+                f"act_{gsafe}",
+                "gripper",
+                actuator_profile=g_prof,
+            )
             compiled_joints.append(gj)
             half_min = max(0.0, gj.min_rad * 0.5)
             half_max = max(half_min + 0.005, gj.max_rad * 0.5)
@@ -1201,11 +1513,24 @@ def compile_robot_to_mjcf(
             )
             palm_mass = max(0.015, 0.16 * tool_mass_scale)
             finger_mass = max(0.006, 0.055 * tool_mass_scale)
+            g_contact_attrs = _format_contact_attrs(
+                effective_profile.contact if effective_profile is not None else None,
+                default_friction="1.8 0.03 0.008",
+                default_solimp="0.95 0.99 0.001",
+                default_solref="0.008 1.0",
+            )
             pad_attr = (
                 f'size="0.016 0.006 0.034" mass="{finger_mass:.4f}" condim="4" '
-                'friction="1.8 0.03 0.008" solimp="0.95 0.99 0.001" solref="0.008 1.0" '
-                'rgba="0.12 0.68 0.52 1"'
+                f'{g_contact_attrs} rgba="0.12 0.68 0.52 1"'
             )
+            g_damp, g_arm, g_fric = _resolve_joint_mjcf_dynamics(
+                default_damping=3.0,
+                default_armature=0.005,
+                default_frictionloss=0.0,
+                joint_damping_scale=1.0 if g_prof is None else joint_damping_scale,
+                actuator_profile=g_prof,
+            )
+            g_fric_attr = f' frictionloss="{g_fric:.4f}"' if g_fric > 0.0 else ""
             palm_pos = "0 0 0.012"
             if gcomp.frame is not None:
                 gt = gcomp.frame.translation
@@ -1217,14 +1542,14 @@ def compile_robot_to_mjcf(
                 f'size="0.022 0.048 0.010" mass="{palm_mass:.4f}" rgba="0.25 0.28 0.34 1"/>\n'
                 f'{tip_indent}    <body name="gripper_finger_left" pos="0 0.006 0.042">\n'
                 f'{tip_indent}      <joint name="{gj.mj_joint_name}" type="slide" axis="0 1 0" '
-                f'limited="true" range="{half_min:.6f} {half_max:.6f}" damping="3.0" '
-                f'armature="0.005"/>\n'
+                f'limited="true" range="{half_min:.6f} {half_max:.6f}" damping="{g_damp:g}" '
+                f'armature="{g_arm:g}"{g_fric_attr}/>\n'
                 f'{tip_indent}      <geom name="finger_left_geom" type="box" {pad_attr}/>\n'
                 f"{tip_indent}    </body>\n"
                 f'{tip_indent}    <body name="gripper_finger_right" pos="0 -0.006 0.042">\n'
                 f'{tip_indent}      <joint name="{right_joint}" type="slide" axis="0 -1 0" '
-                f'limited="true" range="{half_min:.6f} {half_max:.6f}" damping="3.0" '
-                f'armature="0.005"/>\n'
+                f'limited="true" range="{half_min:.6f} {half_max:.6f}" damping="{g_damp:g}" '
+                f'armature="{g_arm:g}"{g_fric_attr}/>\n'
                 f'{tip_indent}      <geom name="finger_right_geom" type="box" {pad_attr}/>\n'
                 f"{tip_indent}    </body>\n"
                 f"{tip_indent}  </body>"
@@ -1319,6 +1644,87 @@ def compile_robot_to_mjcf(
                 )
             )
 
+    # Register built-in cameras + explicit VISION component cameras
+    if design is None and archetype in {"diff_drive", "arm"}:
+        compiled_cameras.append(
+            CompiledForgeCamera(
+                camera_name="ee_camera",
+                mj_camera_name="cam_ee",
+                fovy_deg=60.0,
+            )
+        )
+
+    world_camera_lines: list[str] = [
+        '    <camera name="cam_world_overview" pos="0.95 -0.95 0.78" '
+        'xyaxes="0.7071 0.7071 0 -0.35 0.35 0.868" fovy="55"/>',
+    ]
+    compiled_cameras.append(
+        CompiledForgeCamera(
+            camera_name="world_overview",
+            mj_camera_name="cam_world_overview",
+            fovy_deg=55.0,
+        )
+    )
+    existing_cam_by_mount = {
+        c.mount_name: c for c in compiled_cameras if c.mount_name is not None
+    }
+    existing_cam_names = {c.camera_name for c in compiled_cameras}
+    used_world_mj_cams = {c.mj_camera_name for c in compiled_cameras}
+    for comp in sensor_comps:
+        is_vision = comp.category is ComponentCategory.VISION or "camera" in comp.model.lower()
+        if not is_vision or comp.id.value in existing_cam_names:
+            continue
+        if (
+            comp.bind_to is not None
+            and comp.bind_to.mount is not None
+            and comp.bind_to.mount in existing_cam_by_mount
+        ):
+            bound_cam = existing_cam_by_mount[comp.bind_to.mount]
+            compiled_cameras.append(
+                CompiledForgeCamera(
+                    camera_name=comp.id.value,
+                    mj_camera_name=bound_cam.mj_camera_name,
+                    fovy_deg=bound_cam.fovy_deg,
+                    mount_name=bound_cam.mount_name,
+                )
+            )
+            existing_cam_names.add(comp.id.value)
+            continue
+        mj_cam = f"cam_{_sanitize_name(comp.id.value)}"
+        suffix = 2
+        while mj_cam in used_world_mj_cams:
+            mj_cam = f"cam_{_sanitize_name(comp.id.value)}_{suffix}"
+            suffix += 1
+        used_world_mj_cams.add(mj_cam)
+        fovy_deg = max(15.0, min(140.0, _extract_float(comp, "fovy_deg", 60.0)))
+        if comp.frame is not None:
+            ct = comp.frame.translation
+            cpos = f"{ct.x * 0.001:.6f} {ct.y * 0.001:.6f} {ct.z * 0.001:.6f}"
+            world_camera_lines.append(
+                f'    <camera name="{mj_cam}" pos="{cpos}" fovy="{fovy_deg:.2f}"/>'
+            )
+        else:
+            world_camera_lines.append(
+                f'    <camera name="{mj_cam}" pos="0.65 -0.65 0.65" '
+                f'xyaxes="0.7071 0.7071 0 -0.40 0.40 0.82" fovy="{fovy_deg:.2f}"/>'
+            )
+        compiled_cameras.append(
+            CompiledForgeCamera(
+                camera_name=comp.id.value,
+                mj_camera_name=mj_cam,
+                fovy_deg=fovy_deg,
+            )
+        )
+        existing_cam_names.add(comp.id.value)
+
+    studio_light_names = ("forge_key_light", "forge_fill_light")
+    studio_light_lines = [
+        '    <light name="forge_key_light" pos="0.8 -0.9 2.2" dir="-0.3 0.35 -0.88" '
+        'diffuse="0.82 0.80 0.78" specular="0.25 0.25 0.25" castshadow="true"/>',
+        '    <light name="forge_fill_light" pos="-1.0 1.0 1.8" dir="0.45 -0.45 -0.76" '
+        'diffuse="0.38 0.42 0.48" specular="0.08 0.08 0.08" castshadow="false"/>',
+    ]
+
     gx, gy, gz = gravity_xyz
     model_name = escape(_sanitize_name(config.robot.id))
     asset_block = (
@@ -1331,9 +1737,20 @@ def compile_robot_to_mjcf(
         if equality_lines
         else ""
     )
+    effective_floor_friction = (
+        effective_profile.contact.floor_friction
+        if (
+            effective_profile is not None
+            and effective_profile.contact.floor_friction is not None
+            and floor_friction == 1.0
+        )
+        else floor_friction
+    )
     worldbody_sections = [
+        *studio_light_lines,
+        *world_camera_lines,
         f'    <geom name="floor" type="plane" size="6 6 0.05" condim="4" '
-        f'friction="{floor_friction:.4f} 0.015 0.002" rgba="0.88 0.90 0.93 1"/>',
+        f'friction="{effective_floor_friction:.4f} 0.015 0.002" rgba="0.88 0.90 0.93 1"/>',
         *robot_body_lines,
         *conveyor_lines,
         *obstacle_lines,
@@ -1343,6 +1760,11 @@ def compile_robot_to_mjcf(
     xml = (
         f'<mujoco model="{model_name}">\n'
         f'  <compiler angle="radian" autolimits="true"/>\n'
+        '  <visual>\n'
+        '    <global offwidth="1280" offheight="720"/>\n'
+        '    <headlight diffuse="0.55 0.55 0.55" ambient="0.28 0.28 0.28" '
+        'specular="0.12 0.12 0.12"/>\n'
+        '  </visual>\n'
         f'  <option timestep="{substep_dt:.6f}" gravity="{gx:.4f} {gy:.4f} {gz:.4f}" '
         'integrator="implicitfast" solver="Newton" iterations="45"/>'
         + asset_block
@@ -1374,4 +1796,6 @@ def compile_robot_to_mjcf(
         mount_site_names=tuple(mount_site_names),
         mesh_assets=tuple(mesh_assets),
         design_ref=design_ref,
+        cameras=tuple(compiled_cameras),
+        light_names=studio_light_names,
     )

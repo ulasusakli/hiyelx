@@ -70,6 +70,8 @@ def test_connect_init_scaffolds_workspace_and_refuses_overwrite_by_default(
 
     api_key_path = out_dir / "api-key.json"
     assert api_key_path.is_file()
+    assert (out_dir / "pyproject.toml").is_file()
+    assert (out_dir / "environment.yaml").is_file()
     assert (out_dir / "helpers.py").is_file()
     assert (out_dir / "machine_app.py").is_file()
     assert (out_dir / ".gitignore").is_file()
@@ -91,7 +93,7 @@ def test_connect_init_scaffolds_workspace_and_refuses_overwrite_by_default(
     assert rc_overwrite == cli.SUCCESS
     out_text = capsys.readouterr().out
     assert "credentials=placeholder" in out_text
-    assert "files=5" in out_text
+    assert "files=7" in out_text
 
 
 def test_connect_check_fails_closed_on_placeholder_credentials(

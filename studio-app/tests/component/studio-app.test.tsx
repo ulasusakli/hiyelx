@@ -222,7 +222,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
   it("records a real machine-scoped 3D run from Operate into Observe -> Replay and displays unified Monitor (Live Telemetry + Embedded Logs & Faults)", () => {
     enterDiscobolusMachine();
 
-    // 1. Plan a real Smart Routine in Operate -> automatically recorded for this machine
+    // 1. Plan a real Smart Routine in Operate, then explicitly record it to Observe -> Replay
     fireEvent.click(screen.getByRole("button", { name: "Operate" }));
     fireEvent.click(screen.getByRole("tab", { name: "Control" }));
     fireEvent.click(screen.getByRole("button", { name: "Smart routines" }));
@@ -232,6 +232,7 @@ describe("HIYELX Studio Web Console & RDE Workbench", () => {
       }),
     );
     expect(screen.getByLabelText("50 Hz trajectory scrubber")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Run & Record Sequence/ }));
 
     // 2. Open Observe -> Replay shows ONLY this machine's recorded 3D run (no foreign arm-6dof-sim)
     fireEvent.click(screen.getByRole("button", { name: "Observe" }));

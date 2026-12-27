@@ -6,8 +6,11 @@ import importlib.util
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from hiyelx.components import CameraFrame
 from hiyelx.config.v2.models import PhysicsEngine, RobotConfig
+from hiyelx.design.physics_profile import PhysicsProfile
 from hiyelx.kinematics.urdf import KinematicChain
+from hiyelx.resources import ResourceIdentity
 
 if TYPE_CHECKING:
     from hiyelx.design.package import LoadedRobotDesign
@@ -24,6 +27,12 @@ from hiyelx.simulation.backend import (
     SimulationState,
 )
 from hiyelx.simulation.forge.backend import HIYELXForgeBackend, get_forge_kernel_info
+from hiyelx.simulation.forge.camera import (
+    ForgeCamera,
+    ForgeCameraConfig,
+    ForgeCameraRenderBackend,
+    ForgeCameraRenderError,
+)
 
 
 class OptionalPhysicsAdapterUnavailableError(SimulationBackendError):
@@ -58,6 +67,7 @@ class MuJoCoSimulationBackend(SimulationBackend):
         urdf_path: str | Path | None = None,
         kinematic_chain: KinematicChain | None = None,
         design: LoadedRobotDesign | None = None,
+        physics_profile: PhysicsProfile | None = None,
         allow_kinematic_fallback: bool = False,
         obstacles: tuple[SceneObstacle, ...] = (),
         conveyors: tuple[SceneConveyor, ...] = (),
@@ -82,6 +92,7 @@ class MuJoCoSimulationBackend(SimulationBackend):
                 config,
                 kinematic_chain=resolved_chain,
                 design=design,
+                physics_profile=physics_profile,
                 obstacles=obstacles,
                 conveyors=conveyors,
                 dynamic_bodies=dynamic_bodies,
@@ -135,6 +146,43 @@ class MuJoCoSimulationBackend(SimulationBackend):
     @property
     def compiled_mjcf_xml(self) -> str | None:
         return self._forge.compiled_mjcf_xml if self._forge is not None else None
+
+    @property
+    def camera_names(self) -> tuple[str, ...]:
+        """Return compiled Forge camera names when native MuJoCo physics is active."""
+        return self._forge.camera_names if self._forge is not None else ()
+
+    def create_camera(
+        self,
+        identity: str | ResourceIdentity = "world_overview",
+        *,
+        config: ForgeCameraConfig | None = None,
+        render_backend: ForgeCameraRenderBackend | None = None,
+    ) -> ForgeCamera:
+        """Create a HAL v2 ``ForgeCamera`` backed by native Forge GPU offscreen rendering."""
+        if self._forge is None:
+            raise ForgeCameraRenderError(
+                "Forge offscreen RGB-D camera requires native MuJoCo ('hiyelx[mujoco]')"
+            )
+        return self._forge.create_camera(identity, config=config, render_backend=render_backend)
+
+    def render_camera_frame(
+        self,
+        config: ForgeCameraConfig | None = None,
+        *,
+        camera_name: str | None = None,
+    ) -> CameraFrame:
+        """Synchronously render one validated HAL v2 ``CameraFrame`` from the native Forge scene."""
+        if self._forge is None:
+            raise ForgeCameraRenderError(
+                "Forge offscreen RGB-D camera requires native MuJoCo ('hiyelx[mujoco]')"
+            )
+        return self._forge.render_camera_frame(config, camera_name=camera_name)
+
+    def close_renderers(self) -> None:
+        """Release cached offscreen GPU/EGL/Metal renderers if native Forge is active."""
+        if self._forge is not None:
+            self._forge.close_renderers()
 
     def add_obstacle(self, obstacle: SceneObstacle) -> None:
         if self._forge is not None:
@@ -239,6 +287,7 @@ def create_simulation_backend(
     engine_override: PhysicsEngine | None = None,
     urdf_path: str | Path | None = None,
     design: LoadedRobotDesign | None = None,
+    physics_profile: PhysicsProfile | None = None,
     allow_kinematic_fallback: bool = False,
 ) -> SimulationBackend:
     """Create the configured HIYELX SimulationBackend from one ``hiyelx.yaml`` config.
@@ -254,6 +303,7 @@ def create_simulation_backend(
             config,
             urdf_path=urdf_path,
             design=design,
+            physics_profile=physics_profile,
             allow_kinematic_fallback=allow_kinematic_fallback,
         )
     return PyBulletSimulationBackend(

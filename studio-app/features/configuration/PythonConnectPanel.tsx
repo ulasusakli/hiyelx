@@ -33,6 +33,7 @@ import {
 import {
   evaluateDynamicWorld,
   getSceneZones,
+  serializeEnvironmentYaml,
   type SharedSimulationScene,
 } from "../simulation/sceneTypes.ts";
 import { formatSimulationHost, resolveHiyelxSimEngine } from "./simulationEngines.ts";
@@ -41,6 +42,7 @@ import { resolveFlagshipRobotLabel } from "./WorkingEnvironmentPanel.tsx";
 interface PythonConnectPanelProps {
   readonly machine: MachineFleetRecord;
   readonly robotConfig: RobotConfig | null;
+  readonly robotYaml?: string | null;
   readonly environmentScene?: SharedSimulationScene | null;
   readonly workspacePhysicsEngine?: PhysicsEngine;
   readonly connectedOrigin: string | null;
@@ -137,6 +139,80 @@ const IDE_GUIDES: Readonly<
 const STUDIO_HOST_CLI =
   "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
 
+const DEFAULT_ENVIRONMENT_YAML = `# HIYELX Machine Working Environment v2 (environment.yaml)
+schema_version: "2"
+kind: hiyelx.working_environment
+drop_zone_m: [-0.22, 0.14, 0.0]
+zones:
+  - id: zone-place
+    name: Green Place Zone
+    kind: place
+    shape: rect
+    position_m: [-0.22, 0.14, 0.0]
+    size_xyz_m: [0.16, 0.16, 0.014]
+    yaw_deg: 0
+    color: "#10b981"
+    color_name: green
+conveyors: []
+workpieces:
+  - id: blue-cube
+    name: Blue Cube
+    shape: cube
+    position_m: [0.24, -0.12, 0.044]
+    size_m: 0.044
+    mass_kg: 0.25
+    color: "#2563eb"
+    color_name: blue
+obstacles: []
+`;
+
+function buildConnectPyprojectToml(
+  slug: string,
+  machineName: string,
+  installSource: InstallSource,
+): string {
+  const safeSlug =
+    slug
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "hiyelx-machine-app";
+  const safeDesc = machineName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  if (installSource === "github") {
+    return `[project]
+name = "${safeSlug}-app"
+version = "0.1.0"
+description = "HIYELX local-first robotics project for ${safeDesc}"
+requires-python = ">=3.12"
+dependencies = [
+    "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git",
+]
+`;
+  }
+  if (installSource === "local") {
+    return `[project]
+name = "${safeSlug}-app"
+version = "0.1.0"
+description = "HIYELX local-first robotics project for ${safeDesc}"
+requires-python = ">=3.12"
+dependencies = [
+    "hiyelx",
+]
+
+[tool.uv.sources]
+hiyelx = { path = "/path/to/hiyelx", editable = true }
+`;
+  }
+  return `[project]
+name = "${safeSlug}-app"
+version = "0.1.0"
+description = "HIYELX local-first robotics project for ${safeDesc}"
+requires-python = ">=3.12"
+dependencies = [
+    "hiyelx>=2.0.0",
+]
+`;
+}
+
 function buildLocalKey(slug: string, seed: number): string {
   const clean = slug.replace(/[^a-z0-9]/gi, "").slice(0, 10) || "machine";
   const token = (seed * 2654435761).toString(16).padStart(8, "0").slice(0, 12);
@@ -173,6 +249,7 @@ function extractHostFromUrl(rawUrl: string): string {
 export function PythonConnectPanel({
   machine,
   robotConfig,
+  robotYaml = null,
   environmentScene = null,
   workspacePhysicsEngine = "kinematic",
   connectedOrigin,
@@ -265,14 +342,29 @@ export function PythonConnectPanel({
   const scriptFilename = `${machine.slug.replace(/[^a-z0-9_-]/gi, "_")}.py`;
   const envSetupCommand = useMemo(() => {
     const appDir = `${machine.slug}-app`;
+    const safeMachineName = machine.name.replace(/"/g, '\\"');
+    const initCmd =
+      installSource === "local"
+        ? `uv run hiyelx connect init . --machine-name "${safeMachineName}" --install-source local --local-path /path/to/hiyelx --overwrite`
+        : `uv run hiyelx connect init . --machine-name "${safeMachineName}" --install-source ${installSource} --overwrite`;
     if (installSource === "local") {
-      return `uv init ${appDir} && cd ${appDir} && uv add --editable /path/to/hiyelx`;
+      return `uv init ${appDir} && cd ${appDir} && uv add --editable /path/to/hiyelx && ${initCmd}`;
     }
     if (installSource === "pypi") {
-      return `uv init ${appDir} && cd ${appDir} && uv add hiyelx`;
+      return `uv init ${appDir} && cd ${appDir} && uv add hiyelx && ${initCmd}`;
     }
-    return `uv init ${appDir} && cd ${appDir} && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git"`;
-  }, [installSource, machine.slug]);
+    return `uv init ${appDir} && cd ${appDir} && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git" && ${initCmd}`;
+  }, [installSource, machine.name, machine.slug]);
+
+  const pyprojectTomlContent = useMemo(
+    () => buildConnectPyprojectToml(machine.slug, machine.name, installSource),
+    [installSource, machine.name, machine.slug],
+  );
+
+  const environmentYamlContent = useMemo(
+    () => (environmentScene ? serializeEnvironmentYaml(environmentScene) : DEFAULT_ENVIRONMENT_YAML),
+    [environmentScene],
+  );
 
   const apiKeyJsonPreview = useMemo(
     () =>
@@ -565,6 +657,8 @@ if __name__ == "__main__":
           "\nProgram completed cleanly.",
         code: `"""Smooth 2D autonomous patrol for ${machine.name} · ${envCalibration.summary}."""
 
+from pathlib import Path
+
 from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, RobotCell
 
 ROUTE: tuple[tuple[str, Pose2D], ...] = (
@@ -576,6 +670,10 @@ class NavigationPatrolProgram(HiyelxProgram):
     name = "${machine.slug}-patrol"
     default_speed = MotionSpeed.NOMINAL
     base_id = "mobile-base"
+
+    async def setup(self, cell: RobotCell) -> None:
+        if Path("environment.yaml").is_file():
+            await cell.load_environment("environment.yaml")
 
     async def run(self, cell: RobotCell) -> None:
         for step_name, waypoint in ROUTE:
@@ -604,6 +702,8 @@ if __name__ == "__main__":
           "▶ drive-to-infeed → ▶ grasp-billet → ▶ drive-to-drop → ▶ release-billet\nProgram completed cleanly.",
         code: `"""Smooth mobile tending for ${machine.name} · ${envCalibration.summary}."""
 
+from pathlib import Path
+
 from hiyelx import HiyelxProgram, MotionSpeed, Pose2D, Pose3D, RobotCell, Workpiece
 
 INFEED_DOCK = Pose2D(x=${envCalibration.infeedDock.x}, y=${envCalibration.infeedDock.y}, heading_deg=${envCalibration.infeedDock.headingDeg}.0)
@@ -628,6 +728,8 @@ class MobileTendingProgram(HiyelxProgram):
     target_frame = "${targetFrameId}"
 
     async def setup(self, cell: RobotCell) -> None:
+        if Path("environment.yaml").is_file():
+            await cell.load_environment("environment.yaml")
         await cell.spawn(BILLET, at=PICK_WORLD)
         await cell.open_gripper()
 
@@ -672,6 +774,8 @@ if __name__ == "__main__":
           `▶ approach-pick → ▶ grasp-${noun} → ▶ transfer → ▶ release-${noun}\nProgram completed cleanly.`,
         code: `"""Smooth Pick & Place for ${machine.name} · ${envCalibration.summary}."""
 
+from pathlib import Path
+
 from hiyelx import HiyelxProgram, MotionSpeed, Pose3D, RobotCell, Workpiece
 
 # Calibrated to active Working Environment (${envCalibration.summary})
@@ -693,6 +797,8 @@ class PickAndPlaceProgram(HiyelxProgram):
     target_frame = "${targetFrameId}"
 
     async def setup(self, cell: RobotCell) -> None:
+        if Path("environment.yaml").is_file():
+            await cell.load_environment("environment.yaml")
         await cell.spawn(${varName}, at=PICK)
         await cell.open_gripper()
 
@@ -767,8 +873,10 @@ if __name__ == "__main__":
       );
     }
     quickLines.push(
+      '        elif cmd == "env":',
+      '            await machine.world.load_environment("environment.yaml")',
       '        elif cmd == "box":',
-      `            await machine.world.set_box("${envCalibration.wpId}", ${pickX}, ${pickY}, ${pickZ}, size=(${sizeX}, ${sizeY}, ${sizeZ}), color="${envCalibration.wpColor}")`,
+      `            await machine.world.set_box("${envCalibration.wpId}", ${pickX}, ${pickY}, ${pickZ}, size_m=(${sizeX}, ${sizeY}, ${sizeZ}), color="${envCalibration.wpColor}")`,
       "",
       'if __name__ == "__main__":',
       "    asyncio.run(main())",
@@ -1331,6 +1439,69 @@ if __name__ == "__main__":
             <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-[#111317]">
               {envSetupCommand}
             </pre>
+            <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
+              Scaffolds <code className="font-mono text-[#111317]">pyproject.toml</code>,{" "}
+              <code className="font-mono text-[#111317]">environment.yaml</code>,{" "}
+              <code className="font-mono text-[#111317]">api-key.json</code> template, and{" "}
+              <code className="font-mono text-[#111317]">.gitignore</code> in one command.
+            </p>
+          </div>
+
+          <div
+            aria-label="Download workspace project bundle"
+            className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-slate-600">
+                Download Active Scene &amp; Project Files
+              </span>
+              <span className="font-mono text-[9.5px] text-slate-400">
+                Synced with Configure
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Download environment.yaml"
+                onClick={() => {
+                  downloadTextFile("environment.yaml", environmentYamlContent, "text/yaml;charset=utf-8");
+                  setProgress((p) => ({ ...p, ide: true }));
+                  onStatusMessage?.("Downloaded active Working Environment (environment.yaml).");
+                }}
+                className={studioButtonClass("secondary", "xs")}
+              >
+                <Download className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
+                environment.yaml
+              </button>
+              <button
+                type="button"
+                aria-label="Download pyproject.toml"
+                onClick={() => {
+                  downloadTextFile("pyproject.toml", pyprojectTomlContent, "text/plain;charset=utf-8");
+                  setProgress((p) => ({ ...p, ide: true }));
+                  onStatusMessage?.(`Downloaded pyproject.toml (${installSource}).`);
+                }}
+                className={studioButtonClass("secondary", "xs")}
+              >
+                <Download className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                pyproject.toml
+              </button>
+              {robotYaml && robotYaml.trim().length > 0 && (
+                <button
+                  type="button"
+                  aria-label="Download robot.yaml"
+                  onClick={() => {
+                    downloadTextFile("robot.yaml", robotYaml, "text/yaml;charset=utf-8");
+                    setProgress((p) => ({ ...p, ide: true }));
+                    onStatusMessage?.("Downloaded active robot.yaml.");
+                  }}
+                  className={studioButtonClass("secondary", "xs")}
+                >
+                  <Download className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                  robot.yaml
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-1.5">

@@ -91,6 +91,8 @@ class ResourceOperation(Enum):
     SHUTDOWN = "shutdown"
     MOTOR_COMMAND = "motor command"
     MOTOR_STATE_READ = "motor state read"
+    COMPONENT_COMMAND = "component command"
+    COMPONENT_STATE_READ = "component state read"
     SAFE_STOP = "safe-stop"
 
 

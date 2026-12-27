@@ -6,14 +6,33 @@ from dataclasses import dataclass
 
 import grpc
 
-from hiyelx.components import InvalidMotorCommandError, MotorUnavailableError
+from hiyelx.components import (
+    ArmUnavailableError,
+    CameraUnavailableError,
+    InvalidArmCommandError,
+    InvalidMotorCommandError,
+    MotorUnavailableError,
+)
 from hiyelx.resources import BackendUnavailableError, OperationDeadlineExceeded
 from hiyelx.rpc.errors import (
     InvalidRpcIdentityError,
+    ResourceNotArmError,
+    ResourceNotCameraError,
     ResourceNotMotorError,
+    RpcServiceFeatureUnavailableError,
     RuntimeNotRunningError,
 )
-from hiyelx.runtime import UnknownOwnedResourceError
+from hiyelx.runtime import (
+    ArbitratorError,
+    EStopActiveError,
+    LeaseConflictError,
+    LeaseExpiredError,
+    LeasePreemptionDeniedError,
+    LeaseRejectedError,
+    ShieldBlockedError,
+    UnknownOwnedResourceError,
+    WatchdogBlockedError,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +64,30 @@ def status_for_error(error: Exception) -> RpcStatus:
             grpc.StatusCode.FAILED_PRECONDITION,
             f"resource '{error.identity!s}' is not a motor",
         )
+    if isinstance(error, ResourceNotArmError):
+        return RpcStatus(
+            grpc.StatusCode.FAILED_PRECONDITION,
+            f"resource '{error.identity!s}' is not an arm",
+        )
+    if isinstance(error, ResourceNotCameraError):
+        return RpcStatus(
+            grpc.StatusCode.FAILED_PRECONDITION,
+            f"resource '{error.identity!s}' is not a camera",
+        )
+    if isinstance(error, InvalidArmCommandError):
+        return RpcStatus(grpc.StatusCode.INVALID_ARGUMENT, str(error))
+    if isinstance(error, (ArmUnavailableError, CameraUnavailableError)):
+        return RpcStatus(grpc.StatusCode.FAILED_PRECONDITION, str(error))
+    if isinstance(error, RpcServiceFeatureUnavailableError):
+        return RpcStatus(grpc.StatusCode.UNIMPLEMENTED, str(error))
+    if isinstance(error, (EStopActiveError, WatchdogBlockedError, ShieldBlockedError)):
+        return RpcStatus(grpc.StatusCode.FAILED_PRECONDITION, str(error))
+    if isinstance(error, (LeaseRejectedError, LeaseExpiredError, LeasePreemptionDeniedError)):
+        return RpcStatus(grpc.StatusCode.PERMISSION_DENIED, str(error))
+    if isinstance(error, LeaseConflictError):
+        return RpcStatus(grpc.StatusCode.ABORTED, str(error))
+    if isinstance(error, ArbitratorError):
+        return RpcStatus(grpc.StatusCode.INVALID_ARGUMENT, str(error))
     if isinstance(error, MotorUnavailableError):
         return RpcStatus(
             grpc.StatusCode.FAILED_PRECONDITION,

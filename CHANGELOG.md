@@ -5,6 +5,37 @@ Release milestones track the Pre-Seed to Seed engineering roadmap ([`PRESEED.md`
 
 ---
 
+## [2.0.0] — Pre-Seed GA Candidate
+
+### Faz 0 (`v2.0.0-alpha.1`) — Product Family Alignment, Single-Command Launch & Release Pipeline
+- **Product Family & 7-Module Runtime Taxonomy ([`ADR 0009`](docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md)):** Formalized the 4-Product Family (**`HIYELX Runtime` · `HIYELX Studio` · `HIYELX Hub` · `HIYELX Cloud [v3.0]`**) and 7 named Runtime modules (**`Kernel` · `Bridge` · `Shield` · `Motion` · `Pulse & Forge` · `Cortex` · `Ledger`**), consolidating the `v2.0.0` Pre-Seed GA roadmap and WBS into [`docs/ROADMAP.md`](docs/ROADMAP.md).
+- **`hiyelx probe [--json]` (`src/hiyelx/probe.py`):** Added read-only local diagnostics reporting Python/OS, CPU/GPU readiness (`CUDA` / `ROCm` / `Metal` / `CPU`), `HIYELX Pulse` / `Forge` / optional kernels, hardware extras, and Studio web bundle mode with zero vendor SDK leakage.
+- **Single-Command `hiyelx run <target>` (`src/hiyelx/runner.py`):** Extended `hiyelx run` to launch local v1/v2/v3 configs, `RobotDesign` directories, curated short aliases (`so-101`, `ur5e`, `discobolus-a6`, `kouros-s5`, `laocoon-b8`, `lagari-r2`, `hera-m6`), and scoped Hub refs with `--physics {auto,kinematic,mujoco}`, `--dry-run`, and `--json`.
+- **Wheel-Bundled Studio & OIDC PyPI Release (`scripts/bundle_studio_web.py`, `.github/workflows/release.yml`):** Added symlink-safe `bundled_wheel` resolution (`hiyelx/studio/web_dist/`) in `resolve_web_app_bundle()`, Hatchling `artifacts` packaging in `pyproject.toml`, and an OIDC Trusted Publishing workflow for TestPyPI/PyPI & GitHub Releases.
+
+### Faz 1 (`v2.0.0-alpha.2`) — `HIYELX Hub` & Calibrated Open-Source Robot Twins
+- **Strict `physics_profile.yaml` & Forge Dynamics (`src/hiyelx/design/physics_profile.py`, `src/hiyelx/simulation/forge/dynamics.py`):** Added Pydantic v2 actuator torque-speed derating, `armature` / `damping` / `frictionloss`, gearbox backlash, `LatencyBuffer` (`tx/rx/jitter ms`), contact friction, and sensor noise models compiled directly into 500 Hz `HIYELX Forge`.
+- **Verified Open-Source Twins (`src/hiyelx/design/hub_twins.py`):** Added **`community/lerobot/so-101@2.0.0`** (6-DOF arm + jaw + STS3215 profile + wrist/overhead camera mounts) and **`community/universal-robots/ur5e@2.0.0`** (6-DOF 850 mm industrial arm + RTDE profile), each verified across 20/20-seed 500 Hz Forge Domain Randomization.
+- **Signed Static Hub Pull (`hiyelx pull`, `src/hiyelx/library/registry.py`):** Added fail-closed HTTPS/local static registry client with HMAC-SHA256 index signature verification, archive + directory SHA-256 verification, symlink/zip-slip rejection, and 100% offline cache.
+
+### Faz 2 (`v2.0.0-beta.1`) — `Bridge` HAL v2, `Kernel` 50/100 Hz Loop & `Shield` Arbitrator
+- **HAL v2 Contracts & Multi-Type Scaffolds (`src/hiyelx/components/`, `src/hiyelx/sdk/hal_compliance.py`):** Added unified `MotorCommand` (`position`, `velocity`, `torque`, `impedance kp/kd`), `SyncBusTransport`, `Arm`, `Gripper`, `Camera`, and `Imu` SI HAL base classes, software-only compliance runners, and `hiyelx scaffold {motor-driver,camera-driver,imu-driver}`.
+- **`HIYELX Kernel` Control Loop & Watchdog (`src/hiyelx/runtime/loop.py`, `operations.py`):** Added drift-compensated `MonotonicControlLoop` (`50/100 Hz`, `p50/p99` jitter & overrun telemetry), fail-closed `RuntimeWatchdog` (`< 20 ms` reverse-DAG `safe_stop()`), and unified v1/v2/v3 `RuntimeOperations`.
+- **`HIYELX Shield` Lease-Based `CommandArbitrator` (`src/hiyelx/runtime/arbitrator.py`):** Enforced single active writer priority (`Hardware E-Stop > Watchdog > PolicyShield > Active Lease`) across manual jog, Python SDK, motion executor, and policy runners with TTL expiry `safe_stop()` and secret redaction.
+- **Opt-In Hardware Drivers (`src/hiyelx/drivers/{feetech,dynamixel,camera,imu}/`):** Shipped `hiyelx[feetech]` (`STS3215Motor` + `FeetechSyncBusTransport`), `hiyelx[dynamixel]` (`XL430Motor` position + `DynamixelSyncBusTransport`), `hiyelx[camera]` (`OpenCvCamera` zero-SDK-leak), and `hiyelx[imu]` (`SerialImu`), all verified via fake-transport compliance suites.
+
+### Faz 3 (`v2.0.0-beta.2`) — `Forge` GPU RGB-D Camera, `Cortex` Policies & `Ledger` MCP/Deploy
+- **Local GPU Offscreen RGB-D Camera (`src/hiyelx/simulation/forge/camera.py`):** Added `ForgeCamera` behind the HAL v2 `Camera` contract (`rgb8`/`bgr8`/`gray8`, `depth32f_m`/`depth16_mm`, exact pinhole `CameraIntrinsics`, seeded lighting/pose/FOV/noise/dropout Domain Randomization, bit-exact scene restoration).
+- **`HIYELX Cortex` Policy Engine (`src/hiyelx/policy/cortex.py`, `adapters/{onnx,remote}.py`):** Added `hiyelx[onnx]` (`OnnxPolicyAdapter`), `RemotePolicyClient` (`lerobot_http`, `vla_action`, `hiyelx_json` with HTTPS enforcement and token redaction), `TemporalEnsembler`, synchronized camera skew checks, and 50 Hz closed-loop `CortexRunner` behind `HIYELX Shield` exporting `LeRobot v2.1`.
+- **`HIYELX Ledger` gRPC v1, `hiyelx mcp` & `hiyelx deploy` (`proto/hiyelx/v1/runtime.proto`, `src/hiyelx/rpc/`, `src/hiyelx/mcp/`, `src/hiyelx/deploy/`):** Expanded gRPC v1 (`Machine`, `Arm`, `Camera`, `Policy`, `Motor`), added capability-guarded read-only-by-default local JSON-RPC 2.0 `hiyelx mcp` stdio server, and shipped hardened Linux SSH/`systemd` `hiyelx deploy systemd|rollback` with SHA-256 staging and automatic rollback.
+
+### Faz 4 (`v2.0.0`) — Real-to-Sim HIL/SysID Calibration, Bench Parity & Studio Proof Surfaces
+- **`hiyelx hil-compare` & `hiyelx sysid` (`src/hiyelx/simulation/forge/hil.py`):** Added causal 500 Hz Forge replay for native HIL JSON, `LeRobot v2.1` JSONL, and history JSONL traces with per-joint position/velocity/torque RMSE, lag estimation, JSON/Markdown reports, and deterministic pattern-search `physics_profile.yaml` SysID (`provenance.source = "sysid_measured"`).
+- **Consent-Gated Bench Validation (`src/hiyelx/acceptance/{bench,profiles}.py`, `tests/hardware/test_so101_bench_acceptance.py`):** Added `FEETECH_STS3215_ACCEPTANCE_PROFILE`, `run_so101_bench_parity` (`Pulse → Forge → SO-101 SyncBus` behind `PolicyShield` + `CommandArbitrator` with guaranteed `sync_disable_torque`), and opt-in `pytest -m hardware` acceptance tests.
+- **Studio `Observe` Proof Surfaces (`src/hiyelx/studio/observe_proof.py`, `studio-app/features/monitor/MonitorView.tsx`):** Added `GET /api/v1/observe/proof` and `POST /api/v1/observe/hil-compare` in `StudioHost`, live `HIYELX Shield Intervention Timeline` (verdict counts, latency, violation codes, interactive filters), and `HIL Real-to-Sim RMSE` evidence cards with per-joint bars and local JSON report import.
+
+---
+
 ## [1.4.0] — 2026-12-19
 
 ### HIYELX Python Coding Standard, Expanded SDK & Portable Routes

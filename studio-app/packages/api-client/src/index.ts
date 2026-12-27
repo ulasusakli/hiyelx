@@ -699,6 +699,98 @@ export type PolicyShieldScenario =
 export type PolicyShieldEvaluation = z.infer<typeof policyShieldEvaluationSchema>;
 export type HostPolicyShieldResponse = z.infer<typeof hostPolicyShieldResponseSchema>;
 
+export const shieldInterventionEventSchema = z
+  .object({
+    event_id: z.string().min(1),
+    sequence: z.number().int().positive(),
+    timestamp_utc: z.string().min(1),
+    robot_id: z.string().min(1),
+    policy_id: z.string().min(1),
+    scenario: z.string().min(1),
+    verdict: z.enum(["allow", "clipped", "safe_stop"]),
+    passed: z.boolean(),
+    latency_ms: z.number().nonnegative(),
+    min_clearance_m: z.number(),
+    peak_torque_ratio: z.number().nonnegative(),
+    clipped_joints: z.array(z.string()),
+    violation_codes: z.array(z.string()),
+    violation_messages: z.array(z.string()),
+  })
+  .strict();
+
+export const shieldTimelineSummarySchema = z
+  .object({
+    total_evaluations: z.number().int().nonnegative(),
+    allow_count: z.number().int().nonnegative(),
+    clipped_count: z.number().int().nonnegative(),
+    safe_stop_count: z.number().int().nonnegative(),
+    max_latency_ms: z.number().nonnegative(),
+  })
+  .strict();
+
+export const hilJointMetricSchema = z
+  .object({
+    joint_name: z.string().min(1),
+    position_rmse_rad: z.number().nonnegative(),
+    position_rmse_deg: z.number().nonnegative(),
+    max_abs_error_rad: z.number().nonnegative(),
+    max_abs_error_deg: z.number().nonnegative(),
+    velocity_rmse_rad_s: z.number().nonnegative().nullable(),
+    torque_rmse_nm: z.number().nonnegative().nullable(),
+    estimated_lag_ms: z.number(),
+  })
+  .strict();
+
+export const hilComparisonReportSchema = z
+  .object({
+    robot_id: z.string().min(1),
+    profile_name: z.string().min(1),
+    provenance_source: z.string().min(1),
+    trace_source_kind: z.string().min(1),
+    sample_count: z.number().int().min(2),
+    dt_s: z.number().positive(),
+    max_rmse_deg_threshold: z.number().positive(),
+    overall_position_rmse_rad: z.number().nonnegative(),
+    overall_position_rmse_deg: z.number().nonnegative(),
+    worst_joint: z.string().min(1),
+    worst_joint_rmse_deg: z.number().nonnegative(),
+    mean_velocity_rmse_rad_s: z.number().nonnegative().nullable(),
+    mean_torque_rmse_nm: z.number().nonnegative().nullable(),
+    mean_estimated_lag_ms: z.number(),
+    passed: z.boolean(),
+    joints: z.array(hilJointMetricSchema).min(1),
+    safety_disclaimer: z.string().min(1),
+  })
+  .strict();
+
+export const observeProofResponseSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    safety_disclaimer: z.string().min(1),
+    shield_timeline: z
+      .object({
+        summary: shieldTimelineSummarySchema,
+        events: z.array(shieldInterventionEventSchema),
+      })
+      .strict(),
+    hil_reports: z.array(hilComparisonReportSchema),
+  })
+  .strict();
+
+export const observeHilCompareResponseSchema = z
+  .object({
+    schema_version: z.literal("1"),
+    report: hilComparisonReportSchema,
+  })
+  .strict();
+
+export type ShieldInterventionEvent = z.infer<typeof shieldInterventionEventSchema>;
+export type ShieldTimelineSummary = z.infer<typeof shieldTimelineSummarySchema>;
+export type HilJointMetric = z.infer<typeof hilJointMetricSchema>;
+export type HilComparisonReport = z.infer<typeof hilComparisonReportSchema>;
+export type ObserveProofResponse = z.infer<typeof observeProofResponseSchema>;
+export type ObserveHilCompareResponse = z.infer<typeof observeHilCompareResponseSchema>;
+
 export interface HostPolicyShieldRequest {
   readonly mode?: "probe" | "evaluate";
   readonly scenario?: PolicyShieldScenario;
@@ -1462,6 +1554,90 @@ export class StudioApiClient {
         response.status,
         "invalid_response",
         "PolicyShield response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Fetches live PolicyShield intervention timeline and HIL Real-to-Sim RMSE reports
+   * from `GET /api/v1/observe/proof` on local Studio Host.
+   */
+  async getObserveProof(signal?: AbortSignal): Promise<ObserveProofResponse> {
+    return this.getJson("/api/v1/observe/proof", observeProofResponseSchema, signal);
+  }
+
+  /**
+   * Ingests a validated `hiyelx hil-compare` JSON report or executes a live Forge HIL
+   * comparison on `POST /api/v1/observe/hil-compare`.
+   */
+  async submitObserveHilCompare(
+    payload:
+      | { readonly mode: "ingest"; readonly report: HilComparisonReport }
+      | {
+          readonly mode: "compare";
+          readonly design?: string;
+          readonly max_rmse_deg?: number;
+          readonly trace: Readonly<Record<string, unknown>>;
+        },
+    signal?: AbortSignal,
+  ): Promise<ObserveHilCompareResponse> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/observe/hil-compare`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach the local HIYELX Observe HIL service.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Observe HIL endpoint returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = observeHilCompareResponseSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Observe HIL response failed strict schema validation.",
       );
     }
     return parsed.data;

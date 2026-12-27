@@ -19,6 +19,7 @@ from hiyelx.design.binding import (
     generate_bound_robot_config,
     verify_robot_design_binding,
 )
+from hiyelx.design.hub_twins import seed_verified_hub_twins
 from hiyelx.design.importer import import_urdf_design
 from hiyelx.design.models import AssetVisibility, DesignArchetype
 from hiyelx.design.package import DesignPackageError, LoadedRobotDesign, validate_robot_design
@@ -145,6 +146,11 @@ def build_design_detail_document(
         "links": links_payload,
         "joints": joints_payload,
         "default_bindings": dict(design.manifest.default_bindings),
+        "physics_profile": (
+            design.physics_profile.model_dump(mode="json")
+            if design.physics_profile is not None
+            else None
+        ),
     }
 
 
@@ -290,6 +296,7 @@ def handle_library_designs_rpc(
 
     if action == "seed_starters":
         seed_verified_hiyelx_designs(library_root, overwrite=False)
+        seed_verified_hub_twins(library_root, overwrite=False)
         listed = list_library_designs_document(
             library_root=library_root,
             workspace_id=workspace_id,

@@ -8,15 +8,20 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import threading
+import time
 from collections import deque
-from dataclasses import dataclass
-from math import cos, hypot, isfinite, sin, sqrt
+from dataclasses import dataclass, replace
+from math import cos, hypot, isfinite, pi, sin, sqrt
 from random import Random
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal
 
+from hiyelx.components import CameraFrame
 from hiyelx.config.v2.models import RobotConfig
+from hiyelx.design.physics_profile import ActuatorDynamicsProfile, PhysicsProfile
 from hiyelx.kinematics.urdf import KinematicChain
+from hiyelx.resources import ResourceIdentity
 
 if TYPE_CHECKING:
     from hiyelx.design.package import LoadedRobotDesign
@@ -38,9 +43,22 @@ from hiyelx.simulation.backend import (
     SimulationState,
     WristForceTorque,
 )
+from hiyelx.simulation.forge.camera import (
+    ForgeCamera,
+    ForgeCameraConfig,
+    ForgeCameraRenderBackend,
+    MuJoCoOffscreenRenderBackend,
+)
 from hiyelx.simulation.forge.controllers import (
     compute_hinge_control_torque,
     compute_mass_matrix_diag,
+)
+from hiyelx.simulation.forge.dynamics import (
+    CommandLatencyBuffer,
+    ObservationLatencyBuffer,
+    apply_gear_backlash,
+    apply_torque_speed_envelope,
+    quantize_encoder,
 )
 from hiyelx.simulation.forge.mjcf_compiler import (
     CompiledForgeJoint,
@@ -74,6 +92,7 @@ class _ForgeJointCommandState:
     integral_error: float = 0.0
     last_torque_nm: float = 0.0
     saturated: bool = False
+    actuator_profile: ActuatorDynamicsProfile | None = None
 
 
 class HIYELXForgeBackend(SimulationBackend):
@@ -85,6 +104,7 @@ class HIYELXForgeBackend(SimulationBackend):
         *,
         kinematic_chain: KinematicChain | None = None,
         design: LoadedRobotDesign | None = None,
+        physics_profile: PhysicsProfile | None = None,
         obstacles: tuple[SceneObstacle, ...] = (),
         conveyors: tuple[SceneConveyor, ...] = (),
         dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -104,15 +124,40 @@ class HIYELXForgeBackend(SimulationBackend):
         self._config = config
         self._kinematic_chain = kinematic_chain
         self._design = design
+        self._physics_profile: PhysicsProfile | None = (
+            physics_profile
+            if physics_profile is not None
+            else (design.physics_profile if design is not None else None)
+        )
         self._controller = controller or ControllerConfig()
         self._substep_dt = substep_dt
         self._gravity_xyz = gravity_xyz
         self._floor_friction = floor_friction
         self._joint_damping_scale = joint_damping_scale
-        self._sensor_noise_enabled = sensor_noise_enabled
-        self._sensor_noise_seed = sensor_noise_seed
-        self._rng = Random(sensor_noise_seed)
+        self._sensor_noise_enabled = sensor_noise_enabled or (
+            self._physics_profile is not None and self._physics_profile.sensor_noise.enabled
+        )
+        self._sensor_noise_seed = (
+            self._physics_profile.sensor_noise.seed
+            if (self._physics_profile is not None and sensor_noise_seed == 42)
+            else sensor_noise_seed
+        )
+        self._rng = Random(self._sensor_noise_seed)
         self._engine_label = engine_label
+
+        if self._physics_profile is not None:
+            self._bus_tx_buffer = CommandLatencyBuffer(
+                tx_latency_ms=self._physics_profile.bus.tx_latency_ms,
+                jitter_ms=self._physics_profile.bus.jitter_ms,
+                seed=self._physics_profile.bus.seed,
+            )
+            self._obs_rx_buffer = ObservationLatencyBuffer(
+                rx_latency_ms=self._physics_profile.bus.rx_latency_ms,
+                max_samples=512,
+            )
+        else:
+            self._bus_tx_buffer = CommandLatencyBuffer()
+            self._obs_rx_buffer = ObservationLatencyBuffer()
 
         self._obstacles: dict[str, SceneObstacle] = {o.id: o for o in obstacles}
         self._conveyors: dict[str, SceneConveyor] = {c.id: c for c in conveyors}
@@ -144,6 +189,12 @@ class HIYELXForgeBackend(SimulationBackend):
         self._sensor_adr_dim: dict[str, tuple[int, int]] = {}
         self._mount_site_ids: dict[str, int] = {}
         self._ee_site_id: int = -1
+        self._render_lock = threading.RLock()
+        self._camera_ids: dict[str, int] = {}
+        self._light_ids: tuple[int, ...] = ()
+        self._render_backends: list[MuJoCoOffscreenRenderBackend] = []
+        self._default_renderer: MuJoCoOffscreenRenderBackend | None = None
+        self._sync_frame_counter = 0
 
         self._rebuild_model()
 
@@ -170,9 +221,101 @@ class HIYELXForgeBackend(SimulationBackend):
         return self._scene.design_ref
 
     @property
+    def physics_profile(self) -> PhysicsProfile | None:
+        """Return the active ``PhysicsProfile`` governing Sim-to-Real dynamics, if any."""
+        return self._physics_profile
+
+    @property
     def mount_names(self) -> tuple[str, ...]:
         """Return named HIYELX mount sites compiled into this physics scene."""
         return tuple(self._mount_site_ids.keys())
+
+    @property
+    def camera_names(self) -> tuple[str, ...]:
+        """Return compiled HIYELX logical camera names available for RGB-D rendering."""
+        return tuple(self._camera_ids.keys())
+
+    @property
+    def render_lock(self) -> threading.RLock:
+        """Re-entrant lock serializing MuJoCo model/data access during offscreen rendering."""
+        return self._render_lock
+
+    def get_render_context(
+        self,
+    ) -> tuple[Any, Any, Any, Any, dict[str, int], tuple[int, ...]]:
+        """Internal ``ForgeSceneSource`` hook returning live MuJoCo render handles."""
+        return (
+            self._mj,
+            self._np,
+            self._model,
+            self._data,
+            dict(self._camera_ids),
+            self._light_ids,
+        )
+
+    def create_camera(
+        self,
+        identity: str | ResourceIdentity = "world_overview",
+        *,
+        config: ForgeCameraConfig | None = None,
+        render_backend: ForgeCameraRenderBackend | None = None,
+    ) -> ForgeCamera:
+        """Create a HAL v2 ``ForgeCamera`` bound live to this Forge physics scene."""
+        res_id = identity if isinstance(identity, ResourceIdentity) else ResourceIdentity(identity)
+        if config is None:
+            default_cam_name = (
+                res_id.value
+                if res_id.value in self._camera_ids
+                else (self.camera_names[0] if self.camera_names else "world_overview")
+            )
+            resolved_cfg = ForgeCameraConfig(camera_name=default_cam_name)
+        else:
+            resolved_cfg = config
+        if render_backend is None:
+            backend = MuJoCoOffscreenRenderBackend(self)
+            self._render_backends.append(backend)
+            active_backend: ForgeCameraRenderBackend = backend
+        else:
+            active_backend = render_backend
+        return ForgeCamera(res_id, resolved_cfg, active_backend)
+
+    def render_camera_frame(
+        self,
+        config: ForgeCameraConfig | None = None,
+        *,
+        camera_name: str | None = None,
+        rng: Random | None = None,
+    ) -> CameraFrame:
+        """Synchronously render one validated HAL v2 ``CameraFrame`` from the live scene."""
+        base_cfg = config or ForgeCameraConfig()
+        if camera_name is not None:
+            base_cfg = replace(base_cfg, camera_name=camera_name)
+        if self._default_renderer is None:
+            self._default_renderer = MuJoCoOffscreenRenderBackend(self)
+            self._render_backends.append(self._default_renderer)
+        active_rng = rng if rng is not None else self._rng
+        result = self._default_renderer.render(base_cfg, active_rng)
+        frame_id = self._sync_frame_counter
+        self._sync_frame_counter += 1
+        return CameraFrame(
+            width=base_cfg.width,
+            height=base_cfg.height,
+            pixel_format=base_cfg.pixel_format,
+            data=result.rgb_bytes,
+            timestamp_monotonic_s=time.monotonic(),
+            frame_id=frame_id,
+            intrinsics=result.intrinsics,
+            depth_data=result.depth_bytes,
+            depth_format=base_cfg.depth_format if base_cfg.include_depth else None,
+        )
+
+    def close_renderers(self) -> None:
+        """Release all cached offscreen GPU/EGL/Metal framebuffers cleanly."""
+        with self._render_lock:
+            for renderer in self._render_backends:
+                renderer.close()
+            self._render_backends.clear()
+            self._default_renderer = None
 
     @property
     def controller_config(self) -> ControllerConfig:
@@ -280,13 +423,32 @@ class HIYELXForgeBackend(SimulationBackend):
                 self._data.qpos[jstate.right_finger_qpos_adr] = q_val
             jstate.target_rad = angle
         self._mj.mj_forward(self._model, self._data)
+        if self._obs_rx_buffer.active:
+            self._obs_rx_buffer.reset()
+            self._record_obs_snapshot(self._sim_time_s)
+
+    def _record_obs_snapshot(self, timestamp_s: float) -> None:
+        self._obs_rx_buffer.record(
+            timestamp_s,
+            {
+                cid: (self._read_joint_position(js), self._read_joint_velocity(js))
+                for cid, js in self._joints.items()
+            },
+        )
 
     def _rebuild_model(self) -> None:
+        with self._render_lock:
+            for renderer in self._render_backends:
+                renderer.close()
+            self._rebuild_model_unlocked()
+
+    def _rebuild_model_unlocked(self) -> None:
         mj = self._mj
         self._scene = compile_robot_to_mjcf(
             self._config,
             kinematic_chain=self._kinematic_chain,
             design=self._design,
+            physics_profile=self._physics_profile,
             obstacles=tuple(self._obstacles.values()),
             conveyors=tuple(self._conveyors.values()),
             dynamic_bodies=tuple(self._dynamic_bodies.values()),
@@ -322,6 +484,14 @@ class HIYELXForgeBackend(SimulationBackend):
                 )
                 if rj_id >= 0:
                     right_adr = int(self._model.jnt_qposadr[rj_id])
+            act_prof = (
+                self._physics_profile.for_joint(
+                    spec.bound_joint or spec.component_id,
+                    component_id=spec.component_id,
+                )
+                if self._physics_profile is not None
+                else None
+            )
             self._joints[spec.component_id] = _ForgeJointCommandState(
                 spec=spec,
                 qpos_adr=qpos_adr,
@@ -330,6 +500,7 @@ class HIYELXForgeBackend(SimulationBackend):
                 right_finger_qpos_adr=right_adr,
                 mode="velocity" if spec.kind == "wheel" else "position",
                 target_rad=spec.initial_rad,
+                actuator_profile=act_prof,
             )
             if spec.bound_joint is not None:
                 self._joint_alias_to_id[spec.bound_joint] = spec.component_id
@@ -379,6 +550,17 @@ class HIYELXForgeBackend(SimulationBackend):
             msid = int(mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_SITE, mj_site_name))
             if msid >= 0:
                 self._mount_site_ids[mount_name] = msid
+        self._camera_ids.clear()
+        for ccam in self._scene.cameras:
+            cid = int(mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_CAMERA, ccam.mj_camera_name))
+            if cid >= 0:
+                self._camera_ids[ccam.camera_name] = cid
+        resolved_lights: list[int] = []
+        for lname in self._scene.light_names:
+            lid = int(mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_LIGHT, lname))
+            if lid >= 0:
+                resolved_lights.append(lid)
+        self._light_ids = tuple(resolved_lights)
         self._apply_initial_joint_pose()
         self._refresh_obstacle_clearance()
 
@@ -401,6 +583,10 @@ class HIYELXForgeBackend(SimulationBackend):
             jstate.last_torque_nm = 0.0
             jstate.saturated = False
         mj.mj_forward(self._model, self._data)
+        self._bus_tx_buffer.reset()
+        self._obs_rx_buffer.reset()
+        if self._obs_rx_buffer.active:
+            self._record_obs_snapshot(self._sim_time_s)
 
     def _read_joint_position(self, jstate: _ForgeJointCommandState) -> float:
         raw = float(self._data.qpos[jstate.qpos_adr])
@@ -445,6 +631,8 @@ class HIYELXForgeBackend(SimulationBackend):
         self._safe_stopped = True
         self._last_fault_reason = reason
         self._delayed_commands.clear()
+        self._bus_tx_buffer.reset()
+        self._obs_rx_buffer.reset()
 
         if physical_brake and self._joints:
             start_positions = {
@@ -540,6 +728,10 @@ class HIYELXForgeBackend(SimulationBackend):
                 raise SimulationFaultTriggeredError("latency", reason)
             deliver_at = self._sim_time_s + (latency_fault.latency_ms / 1000.0)
             self._delayed_commands.append((deliver_at, command))
+            return
+
+        if self._bus_tx_buffer.active:
+            self._bus_tx_buffer.enqueue(self._sim_time_s, command)
             return
 
         self._apply_command_now(command)
@@ -649,20 +841,37 @@ class HIYELXForgeBackend(SimulationBackend):
         sub_dt: float,
     ) -> float:
         limit = jstate.spec.max_torque_nm
+        act_prof = jstate.actuator_profile
+        vel = self._read_joint_velocity(jstate)
+        bw_override = act_prof.torque_bandwidth_hz if act_prof is not None else None
+
         if jstate.mode == "torque":
             raw_tau = jstate.target_torque_nm
+            if bw_override is not None and bw_override > 0.0:
+                tau_rc = 1.0 / (2.0 * pi * bw_override)
+                alpha = sub_dt / (tau_rc + sub_dt)
+                raw_tau = jstate.last_torque_nm + alpha * (raw_tau - jstate.last_torque_nm)
         elif jstate.mode == "velocity":
-            vel = self._read_joint_velocity(jstate)
             raw_tau = jstate.spec.kp * (jstate.target_vel_rad_s - vel)
+            if bw_override is not None and bw_override > 0.0:
+                tau_rc = 1.0 / (2.0 * pi * bw_override)
+                alpha = sub_dt / (tau_rc + sub_dt)
+                raw_tau = jstate.last_torque_nm + alpha * (raw_tau - jstate.last_torque_nm)
         elif jstate.spec.kind == "gripper":
             pos = self._read_joint_position(jstate)
-            vel = self._read_joint_velocity(jstate)
             err = 0.5 * (jstate.target_rad - pos)
+            if act_prof is not None and act_prof.backlash_rad > 0.0:
+                err = apply_gear_backlash(err, act_prof.backlash_rad)
             raw_tau = jstate.spec.kp * err - jstate.spec.kd * (0.5 * vel)
+            if bw_override is not None and bw_override > 0.0:
+                tau_rc = 1.0 / (2.0 * pi * bw_override)
+                alpha = sub_dt / (tau_rc + sub_dt)
+                raw_tau = jstate.last_torque_nm + alpha * (raw_tau - jstate.last_torque_nm)
         else:
             pos = self._read_joint_position(jstate)
-            vel = self._read_joint_velocity(jstate)
             err = jstate.target_rad - pos
+            if act_prof is not None and act_prof.backlash_rad > 0.0:
+                err = apply_gear_backlash(err, act_prof.backlash_rad)
             if self._controller.ki > 0.0:
                 jstate.integral_error = max(
                     -1.5, min(1.5, jstate.integral_error + err * sub_dt)
@@ -687,19 +896,34 @@ class HIYELXForgeBackend(SimulationBackend):
                 inertia_diag=inertia_diag,
                 prev_torque_nm=jstate.last_torque_nm,
                 substep_dt=sub_dt,
+                torque_bandwidth_hz_override=bw_override,
             )
 
-        clamped = max(-limit, min(limit, raw_tau))
-        jstate.saturated = abs(raw_tau) > limit * 1.001
+        if act_prof is not None and act_prof.no_load_speed_rad_s is not None:
+            clamped, saturated = apply_torque_speed_envelope(
+                raw_tau,
+                vel,
+                stall_torque_nm=limit,
+                no_load_speed_rad_s=act_prof.no_load_speed_rad_s,
+            )
+        else:
+            clamped = max(-limit, min(limit, raw_tau))
+            saturated = abs(raw_tau) > limit * 1.001
+        jstate.saturated = saturated
         jstate.last_torque_nm = clamped
         return clamped
 
     def step(self, dt: float) -> SimulationState:
+        with self._render_lock:
+            return self._step_unlocked(dt)
+
+    def _step_unlocked(self, dt: float) -> SimulationState:
         if not isfinite(dt) or dt <= 0.0:
             raise InvalidSimulationStepError("dt must be a finite positive number")
 
         t0 = perf_counter()
-        self._sim_time_s = round(self._sim_time_s + dt, 9)
+        step_start_s = self._sim_time_s
+        self._sim_time_s = round(step_start_s + dt, 9)
         self._step_count += 1
 
         if self._safe_stopped:
@@ -748,8 +972,14 @@ class HIYELXForgeBackend(SimulationBackend):
         mj = self._mj
         needs_mass = self._controller.architecture == "computed_torque"
         empty_mass = self._np.zeros((0, 0), dtype=self._np.float64)
+        tx_active = self._bus_tx_buffer.active
+        rx_active = self._obs_rx_buffer.active
 
-        for _ in range(n_substeps):
+        for sub_idx in range(n_substeps):
+            if tx_active:
+                sub_t = step_start_s + sub_idx * sub_dt
+                for ready_cmd in self._bus_tx_buffer.pop_ready(sub_t):
+                    self._apply_command_now(ready_cmd)
             self._apply_conveyor_traction()
             mass_mat = (
                 compute_mass_matrix_diag(mj, self._np, self._model, self._data)
@@ -762,6 +992,8 @@ class HIYELXForgeBackend(SimulationBackend):
                         jstate, mass_mat, sub_dt
                     )
             mj.mj_step(self._model, self._data)
+            if rx_active:
+                self._record_obs_snapshot(step_start_s + (sub_idx + 1) * sub_dt)
 
         self._data.xfrc_applied[:] = 0.0
         mj.mj_forward(self._model, self._data)
@@ -793,13 +1025,16 @@ class HIYELXForgeBackend(SimulationBackend):
         t_info = self._sensor_adr_dim.get("hiyelx_wrist_torque")
         if f_info is None or t_info is None:
             return None
+        s_prof = self._physics_profile.sensor_noise if self._physics_profile is not None else None
+        f_sigma = s_prof.wrist_force_std_n if s_prof is not None else 0.02
+        t_sigma = s_prof.wrist_torque_std_nm if s_prof is not None else 0.005
         sdata = self._data.sensordata
-        fx = self._add_noise(float(sdata[f_info[0]]), 0.02)
-        fy = self._add_noise(float(sdata[f_info[0] + 1]), 0.02)
-        fz = self._add_noise(float(sdata[f_info[0] + 2]), 0.02)
-        tx = self._add_noise(float(sdata[t_info[0]]), 0.005)
-        ty = self._add_noise(float(sdata[t_info[0] + 1]), 0.005)
-        tz = self._add_noise(float(sdata[t_info[0] + 2]), 0.005)
+        fx = self._add_noise(float(sdata[f_info[0]]), f_sigma)
+        fy = self._add_noise(float(sdata[f_info[0] + 1]), f_sigma)
+        fz = self._add_noise(float(sdata[f_info[0] + 2]), f_sigma)
+        tx = self._add_noise(float(sdata[t_info[0]]), t_sigma)
+        ty = self._add_noise(float(sdata[t_info[0] + 1]), t_sigma)
+        tz = self._add_noise(float(sdata[t_info[0] + 2]), t_sigma)
         return WristForceTorque(
             force_xyz_n=(fx, fy, fz),
             torque_xyz_nm=(tx, ty, tz),
@@ -808,6 +1043,12 @@ class HIYELXForgeBackend(SimulationBackend):
     def _read_sensors(self) -> tuple[SimulationSensorState, ...]:
         results: list[SimulationSensorState] = []
         sdata = self._data.sensordata
+        s_prof = self._physics_profile.sensor_noise if self._physics_profile is not None else None
+        acc_sigma = s_prof.imu_accel_std_m_s2 if s_prof is not None else 0.015
+        gyro_sigma = s_prof.imu_gyro_std_rad_s if s_prof is not None else 0.002
+        range_sigma = s_prof.range_std_m if s_prof is not None else 0.003
+        enc_sigma = s_prof.joint_position_std_rad if s_prof is not None else 0.0005
+        enc_res = s_prof.encoder_resolution_rad if s_prof is not None else 0.0
         for sensor in self._scene.sensors:
             connected = sensor.component_id not in self._disconnected_sensors
             if sensor.kind == "imu":
@@ -815,7 +1056,7 @@ class HIYELXForgeBackend(SimulationBackend):
                 gyro_info = self._sensor_adr_dim.get("hiyelx_imu_gyro")
                 acc = (
                     tuple(
-                        self._add_noise(float(sdata[acc_info[0] + i]), 0.015)
+                        self._add_noise(float(sdata[acc_info[0] + i]), acc_sigma)
                         for i in range(acc_info[1])
                     )
                     if acc_info is not None
@@ -823,7 +1064,7 @@ class HIYELXForgeBackend(SimulationBackend):
                 )
                 gyro = (
                     tuple(
-                        self._add_noise(float(sdata[gyro_info[0] + i]), 0.002)
+                        self._add_noise(float(sdata[gyro_info[0] + i]), gyro_sigma)
                         for i in range(gyro_info[1])
                     )
                     if gyro_info is not None
@@ -840,15 +1081,19 @@ class HIYELXForgeBackend(SimulationBackend):
                         else sensor.max_range_m
                     )
                 else:
-                    dist = max(0.02, min(sensor.max_range_m, self._add_noise(raw_d, 0.003)))
+                    dist = max(
+                        0.02, min(sensor.max_range_m, self._add_noise(raw_d, range_sigma))
+                    )
                 reading = (dist,)
             elif sensor.kind == "encoder":
                 first_j = next(iter(self._joints.values()), None)
-                reading = (
-                    (self._add_noise(self._read_joint_position(first_j), 0.0005),)
-                    if first_j is not None
-                    else (0.0,)
-                )
+                if first_j is not None:
+                    enc_val = self._add_noise(self._read_joint_position(first_j), enc_sigma)
+                    if enc_res > 0.0:
+                        enc_val = quantize_encoder(enc_val, enc_res)
+                    reading = (enc_val,)
+                else:
+                    reading = (0.0,)
             else:
                 reading = (0.0,)
             results.append(
@@ -929,10 +1174,28 @@ class HIYELXForgeBackend(SimulationBackend):
         return sqrt(sum(hinge_errs) / len(hinge_errs))
 
     def read_state(self) -> SimulationState:
+        delayed_pv = (
+            self._obs_rx_buffer.sample(self._sim_time_s)
+            if (self._obs_rx_buffer.active and not self._safe_stopped)
+            else None
+        )
+        s_prof = self._physics_profile.sensor_noise if self._physics_profile is not None else None
         joint_snapshots: list[SimulationJointState] = []
         for j in self._joints.values():
-            pos = self._read_joint_position(j)
-            vel = 0.0 if self._safe_stopped else self._read_joint_velocity(j)
+            if delayed_pv is not None and j.spec.component_id in delayed_pv:
+                pos, raw_vel = delayed_pv[j.spec.component_id]
+            else:
+                pos = self._read_joint_position(j)
+                raw_vel = self._read_joint_velocity(j)
+            vel = 0.0 if self._safe_stopped else raw_vel
+            if s_prof is not None:
+                if not self._safe_stopped:
+                    if s_prof.joint_position_std_rad > 0.0:
+                        pos = self._add_noise(pos, s_prof.joint_position_std_rad)
+                    if s_prof.joint_velocity_std_rad_s > 0.0:
+                        vel = self._add_noise(vel, s_prof.joint_velocity_std_rad_s)
+                if s_prof.encoder_resolution_rad > 0.0:
+                    pos = quantize_encoder(pos, s_prof.encoder_resolution_rad)
             joint_snapshots.append(
                 SimulationJointState(
                     name=j.spec.component_id,

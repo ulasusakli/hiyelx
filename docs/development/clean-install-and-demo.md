@@ -4,12 +4,20 @@
 
 ---
 
-## 1. Automated Verification Commands
+## 1. Automated Verification & Release Bundling Commands
 
 ```bash
 uv sync --locked --dev
 uv lock --check
 TMPDIR=/tmp uv run python scripts/verify_clean_install.py
+```
+
+To package a self-contained release wheel with the built **HIYELX Studio** web console embedded (`hiyelx/studio/web_dist/`, verified by `.github/workflows/release.yml`):
+
+```bash
+uv run python scripts/bundle_studio_web.py --build
+uv build --wheel --out-dir dist
+uv run python scripts/bundle_studio_web.py --clean
 ```
 
 For external HAL driver packages scaffolded via `hiyelx scaffold motor-driver`, run the companion wheel verifier:

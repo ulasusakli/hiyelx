@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADRs)
 
-Authoritative architectural decisions governing **HIYELX (`v1.4.0`)** and its roadmap through **`v1.5` (Hardware Gate)** and **`v2.0` (Multi-Team Platform)**.
+Authoritative architectural decisions governing **HIYELX (`v1.4.0` → `v2.0.0` Pre-Seed GA)** and its **`v3.0` Seed** platform roadmap.
 
 | ADR | Title | Status |
 |---|---|---|
@@ -12,6 +12,8 @@ Authoritative architectural decisions governing **HIYELX (`v1.4.0`)** and its ro
 | [`0006`](0006-policy-shield-and-lerobot-pipeline.md) | Fail-Closed `PolicyShield` & Zero-Dependency LeRobot `v2.1` Pipeline | Accepted |
 | [`0007`](0007-design-bound-machines-and-workspace-simulation.md) | Single-Source Design-Bound Machines, Curated Platforms & Workspace Simulation Scope | Accepted *(Refined by 0008)* |
 | [`0008`](0008-frame-system-and-composable-resources.md) | Composable Resources, Component Frame Tree & `hiyelx.Machine` Python SDK | Accepted |
+| [`0009`](0009-v2-product-family-runtime-modules-and-hal-v2.md) | HIYELX v2.0 Product Family, 7-Module Runtime Architecture & HAL v2 Boundary | Accepted |
+| [`0010`](0010-cloud-auth-rbac-and-community-hub.md) | Cloud Control Plane (`auth.hiyelx.com` / `app.hiyelx.com`), Workspace RBAC & Open Community Hub | Accepted |
 
 ## Policy
 

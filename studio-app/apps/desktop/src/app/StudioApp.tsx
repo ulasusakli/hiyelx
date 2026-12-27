@@ -17,8 +17,10 @@ import {
   StudioApiClient,
   StudioApiError,
   parseStudioLaunchUrl,
+  type HilComparisonReport,
   type LibraryDesignDetail,
   type LiveMachineState,
+  type ObserveProofResponse,
   type ReplayRunSummary,
   type ReplayTimeline,
 } from "@hiyelx/api-client";
@@ -68,9 +70,13 @@ import {
   type ApplicationWorkflowDocument,
 } from "@hiyelx/workflow-engine";
 import {
+  DEFAULT_COMMUNITY_MACHINES,
+  addOrUpdateWorkspaceMember,
+  buildCommunityMachinePackage,
   compileMachineToJsonV3,
   compileMachineToYamlV3,
   createCanonicalWorkspaceBundle,
+  createControlPlaneRepository,
   createDefaultMaintenanceWindow,
   createFirstRunSetupBundle,
   createGoogleAuthSession,
@@ -79,6 +85,7 @@ import {
   ensureMachineRecordForProject,
   findMachineByProjectId,
   findRobotTemplate,
+  generateMachinePythonSdkCode,
   getLocationPath,
   getPartJobs,
   getPartModules,
@@ -86,6 +93,7 @@ import {
   getPartTriggers,
   loadWorkspacePlatformState,
   normalizeComputeTarget,
+  parseSupabaseOAuthHash,
   promoteFragmentTag,
   registerEmailAccount,
   resolveStudioRuntimeEnv,
@@ -93,6 +101,8 @@ import {
   signInEmailAccount,
   slugifyName,
   type AssistedSetupRecipe,
+  type CommunityLicense,
+  type CommunityMachinePackage,
   type FragmentAttachment,
   type FragmentDefinition,
   type LocationNode,
@@ -112,7 +122,22 @@ import {
 import { HiyelxLogoMark, StatusBadge } from "@hiyelx/ui";
 import { ApplicationStudioView } from "../../../../features/applications/ApplicationStudioView.tsx";
 import { AccountSettingsView } from "../../../../features/auth/AccountSettingsView.tsx";
-import { AuthGateView } from "../../../../features/auth/AuthGateView.tsx";
+import {
+  AuthGateView,
+  type AuthScreenMode,
+} from "../../../../features/auth/AuthGateView.tsx";
+import { LegalDocumentView } from "../../../../features/auth/LegalDocumentView.tsx";
+import {
+  CommunityHubView,
+  PublishMachineModal,
+  type CommunitySubView,
+} from "../../../../features/community/CommunityHubView.tsx";
+import {
+  buildStudioPath,
+  parseStudioLocation,
+  syncBrowserPath,
+  type LegalDocKind,
+} from "../../../../features/routing/studioRouter.ts";
 import type { AddComponentModalPayload } from "../../../../features/configuration/ComponentCatalogModal.tsx";
 import {
   loadCustomRobotDesigns,
@@ -176,6 +201,8 @@ import { useStudioUiStore, type StudioViewId } from "../../../../features/shell/
 import { SimulationStageView } from "../../../../features/simulation/SimulationStageView.tsx";
 import {
   findEnvironmentTemplate,
+  parseEnvironmentYaml,
+  serializeEnvironmentYaml,
   type RealToSimHandoff,
   type SharedMotionHandoff,
   type SharedSimulationScene,
@@ -272,6 +299,36 @@ function StudioWorkbench() {
   const [newMachineModalOpen, setNewMachineModalOpen] = useState(false);
   const [newMachineDefaultLocationId, setNewMachineDefaultLocationId] = useState<string>("");
   const [settingsTab, setSettingsTab] = useState<WorkspaceSettingsTab>("general");
+
+  // Vercel / auth.hiyelx.com / app.hiyelx.com path & surface routing state
+  const initialRoute = useMemo(
+    () =>
+      typeof window !== "undefined"
+        ? parseStudioLocation(window.location.pathname, window.location.hostname)
+        : ({ kind: "root" } as const),
+    [],
+  );
+  const [authScreenMode, setAuthScreenMode] = useState<AuthScreenMode>(
+    initialRoute.kind === "register" ? "register" : "signin",
+  );
+  const [activeLegalDoc, setActiveLegalDoc] = useState<LegalDocKind | null>(
+    initialRoute.kind === "legal" ? initialRoute.doc : null,
+  );
+  const [publicCommunityOpen, setPublicCommunityOpen] = useState<boolean>(
+    initialRoute.kind === "community" ||
+      initialRoute.kind === "developer_profile" ||
+      initialRoute.kind === "community_machine",
+  );
+  const [communitySubView, setCommunitySubView] = useState<CommunitySubView>(() => {
+    if (initialRoute.kind === "developer_profile") {
+      return { kind: "profile", username: initialRoute.username };
+    }
+    if (initialRoute.kind === "community_machine") {
+      return { kind: "package", username: initialRoute.username, slug: initialRoute.slug };
+    }
+    return { kind: "explore" };
+  });
+  const [publishModalMachineId, setPublishModalMachineId] = useState<string | null>(null);
 
   // Single canonical workspace physics engine & machine identity shared across ALL modules
   const activeWorkspace = useMemo(
@@ -446,6 +503,8 @@ function StudioWorkbench() {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
+  const [observeProof, setObserveProof] = useState<ObserveProofResponse | null>(null);
+  const [localHilReports, setLocalHilReports] = useState<readonly HilComparisonReport[]>([]);
   const [localReplayTimelinesByMachine, setLocalReplayTimelinesByMachine] = useState<
     Readonly<Record<string, readonly ReplayTimeline[]>>
   >(() => loadLocalReplayTimelinesByMachine());
@@ -777,20 +836,101 @@ function StudioWorkbench() {
   const canSave = validation.ok && dagValidation.ok && isDirty;
   const activeSection = sectionForView(activeView);
 
-  // Automatically refresh persisted & live recorded runs whenever entering Observe while online
+  // Automatically refresh persisted runs & Observe proof surfaces whenever entering Observe online
   useEffect(() => {
     if (activeSection === "observe" && connectedOrigin && apiClientRef.current) {
       void handleRefreshHistoryRuns();
+      void handleRefreshObserveProof();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSection, connectedOrigin]);
   const inHub = activeView === "projects";
   const inFleetConsole =
     activeView === "projects" ||
+    activeView === "community" ||
     activeView === "fragments" ||
     activeView === "deploy" ||
     activeView === "workspace-settings" ||
     activeView === "account-settings";
+
+  // Sync initial path route (e.g. /community, /@username, /w/:slug) and browser popstate
+  useEffect(() => {
+    if (
+      initialRoute.kind === "community" ||
+      initialRoute.kind === "developer_profile" ||
+      initialRoute.kind === "community_machine"
+    ) {
+      setActiveView("community");
+    } else if (initialRoute.kind === "workspace") {
+      const ws = workspaceState.workspaces.find((w) => w.slug === initialRoute.workspaceSlug);
+      if (ws) {
+        setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: ws.id }));
+      }
+      setActiveView("projects");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Hydrate Supabase Google OAuth callback (#access_token=...) when deployed on Vercel / app.hiyelx.com
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const oauth = parseSupabaseOAuthHash(window.location.hash);
+    if (!oauth) return;
+    const repo = createControlPlaneRepository();
+    if (!repo.configured) return;
+    try {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch {
+      // Ignore history errors in sandboxed iframes.
+    }
+    void repo.getUserFromAccessToken(oauth.accessToken).then((res) => {
+      if (!res.ok || !res.email) return;
+      handleSignInGoogle({
+        ...(res.fullName ? { fullName: res.fullName } : {}),
+        email: res.email,
+        ...(res.username ? { username: res.username } : {}),
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function handlePopState() {
+      const next = parseStudioLocation(window.location.pathname, window.location.hostname);
+      if (next.kind === "legal") {
+        setActiveLegalDoc(next.doc);
+        return;
+      }
+      setActiveLegalDoc(null);
+      if (next.kind === "signin" || next.kind === "register") {
+        setPublicCommunityOpen(false);
+        setAuthScreenMode(next.kind);
+        return;
+      }
+      if (next.kind === "community") {
+        setCommunitySubView({ kind: "explore" });
+        setPublicCommunityOpen(true);
+        setActiveView("community");
+        return;
+      }
+      if (next.kind === "developer_profile") {
+        setCommunitySubView({ kind: "profile", username: next.username });
+        setPublicCommunityOpen(true);
+        setActiveView("community");
+        return;
+      }
+      if (next.kind === "community_machine") {
+        setCommunitySubView({ kind: "package", username: next.username, slug: next.slug });
+        setPublicCommunityOpen(true);
+        setActiveView("community");
+        return;
+      }
+      setPublicCommunityOpen(false);
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [setActiveView]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -904,73 +1044,160 @@ function StudioWorkbench() {
   }
 
   function applyAuthenticatedOwner(nextSession: WorkspacePlatformState["session"]) {
+    setPublicCommunityOpen(false);
+    setActiveLegalDoc(null);
     setWorkspaceState((prev) => {
       const profile = nextSession.profile;
       if (!profile) return { ...prev, session: nextSession };
-      // Single-user Pre-Seed policy: bind workspaces cleanly to the active authenticated Owner (1/1 seat)
+      // Preserve multi-member Workspace RBAC while ensuring the signed-in user has access
       return {
         ...prev,
         session: nextSession,
-        workspaces: prev.workspaces.map((ws) => ({
-          ...ws,
-          members: [
-            {
-              userId: profile.userId,
-              fullName: profile.fullName,
-              email: profile.email,
-              role: "workspace_owner",
-              locationScopeId: null,
-            },
-          ],
-        })),
+        workspaces: prev.workspaces.map((ws) => {
+          const hasMember = ws.members.some(
+            (m) =>
+              m.userId === profile.userId ||
+              m.email.toLowerCase() === profile.email.toLowerCase(),
+          );
+          if (hasMember) {
+            return {
+              ...ws,
+              members: ws.members.map((m) =>
+                m.userId === profile.userId || m.email.toLowerCase() === profile.email.toLowerCase()
+                  ? {
+                      ...m,
+                      userId: profile.userId,
+                      username: profile.username,
+                      fullName: profile.fullName,
+                      email: profile.email,
+                    }
+                  : m,
+              ),
+            };
+          }
+          // Replace placeholder default local-owner seat when a real account signs in on a fresh workspace
+          if (ws.members.length === 1 && ws.members[0]?.userId === "usr-local-owner") {
+            return {
+              ...ws,
+              members: [
+                {
+                  userId: profile.userId,
+                  username: profile.username,
+                  fullName: profile.fullName,
+                  email: profile.email,
+                  role: "workspace_owner",
+                  locationScopeId: null,
+                  allTeamsAccess: true,
+                },
+              ],
+            };
+          }
+          return addOrUpdateWorkspaceMember(ws, {
+            userId: profile.userId,
+            username: profile.username,
+            fullName: profile.fullName,
+            email: profile.email,
+            role: "workspace_owner",
+            locationScopeId: null,
+            allTeamsAccess: true,
+          });
+        }),
       };
     });
+    syncBrowserPath(buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug }));
   }
 
-  function handleSignInGoogle(payload?: { readonly fullName?: string; readonly email?: string }) {
+  function handleSignInGoogle(payload?: {
+    readonly fullName?: string;
+    readonly email?: string;
+    readonly username?: string;
+    readonly isRegistration?: boolean;
+  }) {
     const googleSession = createGoogleAuthSession({
       ...(payload?.fullName ? { fullName: payload.fullName } : {}),
       ...(payload?.email ? { email: payload.email } : {}),
+      ...(payload?.username ? { username: payload.username } : {}),
       authOrigin: runtimeEnv.authOrigin,
     });
     applyAuthenticatedOwner(googleSession);
   }
 
+  const allTakenUsernames = useMemo(() => {
+    const handles = new Set<string>(["hiyelx"]);
+    for (const acc of workspaceState.registeredAccounts) {
+      if (acc.username) handles.add(acc.username.toLowerCase());
+    }
+    for (const pkg of workspaceState.communityMachines ?? DEFAULT_COMMUNITY_MACHINES) {
+      if (pkg.publisherUsername) handles.add(pkg.publisherUsername.toLowerCase());
+    }
+    if (workspaceState.session.profile?.username) {
+      handles.add(workspaceState.session.profile.username.toLowerCase());
+    }
+    return Array.from(handles);
+  }, [
+    workspaceState.communityMachines,
+    workspaceState.registeredAccounts,
+    workspaceState.session.profile?.username,
+  ]);
+
   function handleSignUpEmail(payload: {
     readonly fullName: string;
+    readonly username: string;
     readonly email: string;
     readonly password: string;
     readonly roleTitle: string;
+    readonly acceptedTerms: boolean;
   }): string | null {
     const result = registerEmailAccount({
       fullName: payload.fullName,
+      username: payload.username,
       email: payload.email,
       password: payload.password,
       roleTitle: payload.roleTitle,
+      acceptedTerms: payload.acceptedTerms,
       existingAccounts: workspaceState.registeredAccounts,
+      takenUsernames: allTakenUsernames,
       authOrigin: runtimeEnv.authOrigin,
     });
     if (!result.ok) return result.error;
+    setPublicCommunityOpen(false);
+    setActiveLegalDoc(null);
     setWorkspaceState((prev) => {
       const profile = result.session.profile!;
       return {
         ...prev,
         registeredAccounts: [...prev.registeredAccounts, result.account],
         session: result.session,
-        workspaces: prev.workspaces.map((ws) => ({
-          ...ws,
-          members: [
-            {
-              userId: profile.userId,
-              fullName: profile.fullName,
-              email: profile.email,
-              role: "workspace_owner",
-              locationScopeId: null,
-            },
-          ],
-        })),
+        workspaces: prev.workspaces.map((ws) => {
+          if (ws.members.length === 1 && ws.members[0]?.userId === "usr-local-owner") {
+            return {
+              ...ws,
+              members: [
+                {
+                  userId: profile.userId,
+                  username: profile.username,
+                  fullName: profile.fullName,
+                  email: profile.email,
+                  role: "workspace_owner",
+                  locationScopeId: null,
+                  allTeamsAccess: true,
+                },
+              ],
+            };
+          }
+          return addOrUpdateWorkspaceMember(ws, {
+            userId: profile.userId,
+            username: profile.username,
+            fullName: profile.fullName,
+            email: profile.email,
+            role: "workspace_owner",
+            locationScopeId: null,
+            allTeamsAccess: true,
+          });
+        }),
       };
     });
+    syncBrowserPath(buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug }));
     return null;
   }
 
@@ -2066,6 +2293,236 @@ function StudioWorkbench() {
     }
   }
 
+  function handleCreateMachineFromCommunity(
+    pkg: CommunityMachinePackage,
+    target: {
+      readonly workspaceId: string;
+      readonly locationId: string;
+      readonly machineName: string;
+      readonly computeTarget: MachineComputeTarget;
+    },
+  ) {
+    const cleanName = target.machineName.trim() || pkg.name;
+    const base = createStarterProjectSnapshot(
+      "blank-robot",
+      makeUniqueProjectId(cleanName, projects),
+      cleanName,
+    );
+    const parsed = validateRobotConfigYaml(pkg.robotYaml);
+    let nextGraphYaml = base.graphYaml;
+    let nextLayout = base.layout;
+    let nextManifest = base.manifest;
+    if (parsed.ok) {
+      const reconciled = reconcileGraphFromComponents(
+        parseRobotGraphYaml(base.graphYaml),
+        base.layout.positions,
+        parsed.config.components,
+      );
+      nextGraphYaml = serializeRobotGraphYaml(reconciled.graph);
+      nextLayout = { schema_version: "1", positions: reconciled.positions };
+      nextManifest = {
+        ...base.manifest,
+        project: {
+          ...base.manifest.project,
+          name: cleanName,
+        },
+      };
+    }
+
+    const createdProject: StoredStudioProject = {
+      id: nextManifest.project.id,
+      manifest: nextManifest,
+      robotYaml: pkg.robotYaml,
+      graphYaml: nextGraphYaml,
+      layout: nextLayout,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const createdMachineBase = createMachineRecord({
+      workspaceId: target.workspaceId,
+      locationId: target.locationId,
+      machineName: cleanName,
+      primaryProjectId: createdProject.id,
+      archetype: pkg.archetype,
+      computeTarget: target.computeTarget,
+      existingMachines: workspaceState.machines,
+    });
+    const createdMachine = {
+      ...createdMachineBase,
+      forkedFromRef: pkg.ref,
+    };
+
+    const parsedEnv = parseEnvironmentYaml(pkg.environmentYaml);
+    if (parsedEnv.ok) {
+      setEnvironmentsByMachine((prev) => ({
+        ...prev,
+        [createdMachine.id]: parsedEnv.scene,
+      }));
+    }
+
+    setProjects((prev) => [createdProject, ...prev]);
+    setWorkspaceState((prev) => {
+      const existingPackages = prev.communityMachines ?? DEFAULT_COMMUNITY_MACHINES;
+      return {
+        ...prev,
+        activeWorkspaceId: target.workspaceId,
+        machines: {
+          ...prev.machines,
+          [createdMachine.id]: createdMachine,
+        },
+        communityMachines: existingPackages.map((item) =>
+          item.id === pkg.id ? { ...item, forksCount: item.forksCount + 1 } : item,
+        ),
+      };
+    });
+    setPublicCommunityOpen(false);
+    hydrateWorkspace(createdProject, "configurator");
+    const targetWs = workspaceState.workspaces.find((w) => w.id === target.workspaceId);
+    if (targetWs) {
+      syncBrowserPath(
+        buildStudioPath({
+          kind: "machine",
+          workspaceSlug: targetWs.slug,
+          machineSlug: createdMachine.slug,
+        }),
+      );
+    }
+  }
+
+  function handlePublishMachineToCommunity(payload: {
+    readonly machineId: string;
+    readonly name: string;
+    readonly slug: string;
+    readonly version: string;
+    readonly license: CommunityLicense;
+    readonly summary: string;
+    readonly tags: readonly string[];
+    readonly readmeMd: string;
+  }) {
+    const profile = workspaceState.session.profile;
+    const machine = workspaceState.machines[payload.machineId];
+    if (!profile || !machine) return;
+    const project = projects.find((p) => p.id === machine.projectId);
+    const robotYamlText =
+      machine.projectId === activeProjectId ? workingRobotYaml : (project?.robotYaml ?? "");
+    const parsedRobot = validateRobotConfigYaml(robotYamlText);
+    const machineEnvScene = resolveMachineEnvironment(environmentsByMachine, {
+      machineId: machine.id,
+      projectId: machine.projectId,
+      template: project?.manifest.project.template ?? null,
+    });
+    const envYamlText = serializeEnvironmentYaml(machineEnvScene);
+    const ws =
+      workspaceState.workspaces.find((w) => w.id === machine.workspaceId) ?? activeWorkspace;
+    const mainPy = generateMachinePythonSdkCode({
+      machine,
+      projectName: payload.name,
+      robotConfig: parsedRobot.ok ? parsedRobot.config : null,
+      workspaceSlug: ws.slug,
+    });
+    const pyprojectToml = `[project]\nname = "${payload.slug}"\nversion = "${payload.version}"\nrequires-python = ">=3.12"\ndependencies = ["hiyelx>=2.0.0"]\n`;
+
+    const existingList = workspaceState.communityMachines ?? DEFAULT_COMMUNITY_MACHINES;
+    const { pkg } = buildCommunityMachinePackage({
+      publisher: profile,
+      machine,
+      sourceWorkspaceSlug: ws.slug,
+      name: payload.name,
+      slug: payload.slug,
+      summary: payload.summary,
+      version: payload.version,
+      license: payload.license,
+      tags: payload.tags,
+      simEngine: ws.defaultPhysicsEngine,
+      dofCount: parsedRobot.ok ? parsedRobot.config.components.length : 6,
+      designRef: parsedRobot.ok ? (parsedRobot.config.robot.design_ref ?? null) : null,
+      readmeMd: payload.readmeMd,
+      robotYaml: robotYamlText,
+      environmentYaml: envYamlText,
+      routes: [],
+      codeFiles: [
+        { path: "main.py", language: "python", content: mainPy },
+        { path: "pyproject.toml", language: "toml", content: pyprojectToml },
+      ],
+      existingPackages: existingList,
+    });
+
+    setWorkspaceState((prev) => {
+      const currentList = prev.communityMachines ?? DEFAULT_COMMUNITY_MACHINES;
+      const withoutPrev = currentList.filter((item) => item.id !== pkg.id && item.ref !== pkg.ref);
+      return {
+        ...prev,
+        communityMachines: [pkg, ...withoutPrev],
+        machines: {
+          ...prev.machines,
+          [machine.id]: {
+            ...machine,
+            publishedCommunityRef: pkg.ref,
+          },
+        },
+      };
+    });
+
+    setCommunitySubView({
+      kind: "package",
+      username: pkg.publisherUsername,
+      slug: pkg.slug,
+    });
+    setActiveView("community");
+    syncBrowserPath(
+      buildStudioPath({
+        kind: "community_machine",
+        username: pkg.publisherUsername,
+        slug: pkg.slug,
+      }),
+    );
+  }
+
+  function handleToggleCommunityStar(pkgId: string) {
+    setWorkspaceState((prev) => {
+      const currentStars = prev.starredCommunityIds ?? [];
+      const alreadyStarred = currentStars.includes(pkgId);
+      const nextStars = alreadyStarred
+        ? currentStars.filter((id) => id !== pkgId)
+        : [...currentStars, pkgId];
+      const list = prev.communityMachines ?? DEFAULT_COMMUNITY_MACHINES;
+      return {
+        ...prev,
+        starredCommunityIds: nextStars,
+        communityMachines: list.map((pkg) =>
+          pkg.id === pkgId
+            ? { ...pkg, starsCount: Math.max(0, pkg.starsCount + (alreadyStarred ? -1 : 1)) }
+            : pkg,
+        ),
+      };
+    });
+  }
+
+  function handleOpenCommunity(nextSubView: CommunitySubView = { kind: "explore" }) {
+    setActiveLegalDoc(null);
+    setCommunitySubView(nextSubView);
+    if (!workspaceState.session.authenticated) {
+      setPublicCommunityOpen(true);
+    } else {
+      setActiveView("community");
+    }
+    if (nextSubView.kind === "explore") {
+      syncBrowserPath(buildStudioPath({ kind: "community" }));
+    } else if (nextSubView.kind === "profile") {
+      syncBrowserPath(
+        buildStudioPath({ kind: "developer_profile", username: nextSubView.username }),
+      );
+    } else {
+      syncBrowserPath(
+        buildStudioPath({
+          kind: "community_machine",
+          username: nextSubView.username,
+          slug: nextSubView.slug,
+        }),
+      );
+    }
+  }
+
   function handleImportYaml(name: string, yamlText: string) {
     const base = createStarterProjectSnapshot(
       "blank-robot",
@@ -2680,6 +3137,29 @@ function StudioWorkbench() {
     }
   }
 
+  async function handleRefreshObserveProof() {
+    const client = apiClientRef.current;
+    if (client === null) return;
+    try {
+      const proof = await client.getObserveProof();
+      setObserveProof(proof);
+    } catch {
+      // Keep previous Observe proof snapshot if host is momentarily unreachable.
+    }
+  }
+
+  async function handleImportHilReport(report: HilComparisonReport) {
+    setLocalHilReports((prev) => [report, ...prev].slice(0, 10));
+    const client = apiClientRef.current;
+    if (client === null) return;
+    try {
+      await client.submitObserveHilCompare({ mode: "ingest", report });
+      await handleRefreshObserveProof();
+    } catch {
+      // Local browser state already holds the validated imported report.
+    }
+  }
+
   async function handleSelectHistoryRun(runId: string) {
     const client = apiClientRef.current;
     if (client === null) return;
@@ -2860,14 +3340,75 @@ function StudioWorkbench() {
     return counts;
   }, [diagnosticLogsByMachine]);
 
+  const communityPackages = workspaceState.communityMachines ?? DEFAULT_COMMUNITY_MACHINES;
+
+  if (activeLegalDoc !== null) {
+    return (
+      <LegalDocumentView
+        doc={activeLegalDoc}
+        onSelectDoc={(doc) => {
+          setActiveLegalDoc(doc);
+          syncBrowserPath(buildStudioPath({ kind: "legal", doc }));
+        }}
+        onBack={() => {
+          setActiveLegalDoc(null);
+          syncBrowserPath(
+            workspaceState.session.authenticated
+              ? buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug })
+              : buildStudioPath({ kind: authScreenMode }),
+          );
+        }}
+      />
+    );
+  }
+
+  if (!workspaceState.session.authenticated && publicCommunityOpen) {
+    return (
+      <CommunityHubView
+        subView={communitySubView}
+        communityMachines={communityPackages}
+        starredIds={workspaceState.starredCommunityIds ?? []}
+        registeredAccounts={workspaceState.registeredAccounts}
+        activeProfile={null}
+        workspaces={workspaceState.workspaces}
+        activeWorkspaceId={activeWorkspace.id}
+        locations={workspaceState.locations}
+        authenticated={false}
+        onChangeSubView={handleOpenCommunity}
+        onToggleStar={handleToggleCommunityStar}
+        onForkToWorkspace={handleCreateMachineFromCommunity}
+        onBackToWorkspace={() => {
+          setPublicCommunityOpen(false);
+          syncBrowserPath(buildStudioPath({ kind: "signin" }));
+        }}
+        onRequireAuth={() => {
+          setPublicCommunityOpen(false);
+          setAuthScreenMode("signin");
+          syncBrowserPath(buildStudioPath({ kind: "signin" }));
+        }}
+      />
+    );
+  }
+
   if (!workspaceState.session.authenticated) {
     return (
       <AuthGateView
         runtimeEnv={runtimeEnv}
+        mode={authScreenMode}
+        takenUsernames={allTakenUsernames}
+        onChangeMode={(nextMode) => {
+          setAuthScreenMode(nextMode);
+          syncBrowserPath(buildStudioPath({ kind: nextMode }));
+        }}
         onSignInGoogle={handleSignInGoogle}
         onSignUpEmail={handleSignUpEmail}
         onSignInEmail={handleSignInEmail}
         onContinueLocal={handleContinueLocal}
+        onOpenLegal={(doc) => {
+          setActiveLegalDoc(doc);
+          syncBrowserPath(buildStudioPath({ kind: "legal", doc }));
+        }}
+        onOpenCommunity={() => handleOpenCommunity({ kind: "explore" })}
       />
     );
   }
@@ -3305,6 +3846,8 @@ function StudioWorkbench() {
             projects={projects}
             activeProjectId={activeProjectId}
             activeMachineId={activeMachineId}
+            currentUserId={userProfile?.userId ?? null}
+            currentUsername={userProfile?.username ?? null}
             deployMode={runtimeEnv.mode}
             connectedOrigin={connectedOrigin}
             hostHealth={hostHealth}
@@ -3316,10 +3859,19 @@ function StudioWorkbench() {
             activeWorkspace={activeWorkspace}
             locations={workspaceState.locations}
             machines={workspaceState.machines}
-            onSelectWorkspace={(workspaceId) =>
-              setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }))
-            }
+            onSelectWorkspace={(workspaceId) => {
+              const target = workspaceState.workspaces.find((w) => w.id === workspaceId);
+              setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }));
+              if (target) {
+                syncBrowserPath(buildStudioPath({ kind: "workspace", workspaceSlug: target.slug }));
+              }
+            }}
             onOpenWorkspaceSettings={handleOpenWorkspaceSettings}
+            onOpenCommunity={() => handleOpenCommunity({ kind: "explore" })}
+            onOpenDeveloperProfile={(username) =>
+              handleOpenCommunity({ kind: "profile", username })
+            }
+            onPublishMachine={(machineId) => setPublishModalMachineId(machineId)}
             onOpenNewMachineModal={(locId) => {
               setNewMachineDefaultLocationId(locId ?? "");
               setNewMachineModalOpen(true);
@@ -3337,12 +3889,39 @@ function StudioWorkbench() {
           />
         )}
 
+        {activeView === "community" && (
+          <CommunityHubView
+            subView={communitySubView}
+            communityMachines={communityPackages}
+            starredIds={workspaceState.starredCommunityIds ?? []}
+            registeredAccounts={workspaceState.registeredAccounts}
+            activeProfile={userProfile}
+            workspaces={workspaceState.workspaces}
+            activeWorkspaceId={activeWorkspace.id}
+            locations={workspaceState.locations}
+            authenticated={workspaceState.session.authenticated}
+            onChangeSubView={handleOpenCommunity}
+            onToggleStar={handleToggleCommunityStar}
+            onForkToWorkspace={handleCreateMachineFromCommunity}
+            onBackToWorkspace={() => {
+              setActiveView("projects");
+              syncBrowserPath(
+                buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug }),
+              );
+            }}
+          />
+        )}
+
         {activeView === "account-settings" && (
           <AccountSettingsView
             profile={userProfile}
             session={workspaceState.session}
             runtimeEnv={runtimeEnv}
+            takenUsernames={allTakenUsernames}
             onUpdateProfile={handleUpdateProfile}
+            onOpenDeveloperProfile={(username) =>
+              handleOpenCommunity({ kind: "profile", username })
+            }
             onSignOut={handleSignOut}
             onBackToFleet={() => setActiveView("projects")}
           />
@@ -3566,6 +4145,7 @@ function StudioWorkbench() {
               <PythonConnectPanel
                 machine={activeMachineRecord}
                 robotConfig={effectiveRobotConfig}
+                robotYaml={workingRobotYaml}
                 environmentScene={sharedScene}
                 workspacePhysicsEngine={workspacePhysicsEngine}
                 connectedOrigin={connectedOrigin}
@@ -3664,6 +4244,14 @@ function StudioWorkbench() {
             liveExternalState={liveExternalState}
             liveMachineSamples={activeLiveMachineSamples}
             logs={activeDiagnosticLogs}
+            observeProof={observeProof}
+            localHilReports={localHilReports}
+            onRefreshObserveProof={() => {
+              void handleRefreshObserveProof();
+            }}
+            onImportHilReport={(report) => {
+              void handleImportHilReport(report);
+            }}
             onClearTelemetry={handleClearTelemetry}
             onClearLogs={clearActiveDiagnosticLogs}
             onOpenConnect={handleOpenPythonConnect}
@@ -3678,11 +4266,70 @@ function StudioWorkbench() {
         activeWorkspaceId={activeWorkspace.id}
         locations={workspaceState.locations}
         defaultLocationId={newMachineDefaultLocationId}
+        communityMachines={communityPackages}
         onClose={() => setNewMachineModalOpen(false)}
         onCreateMachine={handleCreateMachine}
+        onCreateFromCommunity={handleCreateMachineFromCommunity}
         onImportYaml={handleImportYaml}
         onCreateFromStarter={loadTemplate}
       />
+
+      {(() => {
+        const targetMachine = publishModalMachineId
+          ? (workspaceState.machines[publishModalMachineId] ?? null)
+          : null;
+        const targetProj = targetMachine
+          ? (projects.find((p) => p.id === targetMachine.projectId) ?? null)
+          : null;
+        const targetRobotYaml =
+          targetMachine?.projectId === activeProjectId
+            ? workingRobotYaml
+            : (targetProj?.robotYaml ?? "");
+        const targetEnvScene = targetMachine
+          ? resolveMachineEnvironment(environmentsByMachine, {
+              machineId: targetMachine.id,
+              projectId: targetMachine.projectId,
+              template: targetProj?.manifest.project.template ?? null,
+            })
+          : sharedScene;
+        const targetParsed = validateRobotConfigYaml(targetRobotYaml);
+        const targetWs = targetMachine
+          ? (workspaceState.workspaces.find((w) => w.id === targetMachine.workspaceId) ??
+            activeWorkspace)
+          : activeWorkspace;
+        return (
+          <PublishMachineModal
+            open={targetMachine !== null}
+            machine={targetMachine}
+            publisher={userProfile}
+            robotYaml={targetRobotYaml}
+            environmentYaml={serializeEnvironmentYaml(targetEnvScene)}
+            starterCodeFiles={
+              targetMachine
+                ? [
+                    {
+                      path: "main.py",
+                      language: "python",
+                      content: generateMachinePythonSdkCode({
+                        machine: targetMachine,
+                        projectName: targetMachine.name,
+                        robotConfig: targetParsed.ok ? targetParsed.config : null,
+                        workspaceSlug: targetWs.slug,
+                      }),
+                    },
+                    {
+                      path: "pyproject.toml",
+                      language: "toml",
+                      content: `[project]\nname = "${targetMachine.slug}"\nversion = "1.0.0"\nrequires-python = ">=3.12"\ndependencies = ["hiyelx>=2.0.0"]\n`,
+                    },
+                  ]
+                : []
+            }
+            onClose={() => setPublishModalMachineId(null)}
+            onPublish={handlePublishMachineToCommunity}
+          />
+        );
+      })()}
 
       <WorkspaceOnboardingModal
         open={createWorkspaceOpen}

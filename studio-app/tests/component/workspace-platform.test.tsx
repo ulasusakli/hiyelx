@@ -89,8 +89,9 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Create Account" }));
+    fireEvent.change(screen.getByLabelText("Username"), { target: { value: "selin_robotics" } });
     fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Selin Yılmaz" } });
-    fireEvent.change(screen.getByLabelText("Work Email"), {
+    fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "selin@hiyelx.com" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
@@ -102,7 +103,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByText("Selin Yılmaz")).toBeInTheDocument();
   });
 
-  it("operates simplified 3-tab Workspace Settings (General, Teams / Locations, Workspaces) without fake Billing, locked Members, or cloud Data Region", () => {
+  it("operates 4-tab Workspace Settings (General, Teams, Members & Access, Workspaces) without fake Billing or cloud Data Region", () => {
     render(<StudioApp />);
 
     // Decluttered UI: no top navbar Settings, no sidebar +New workspace, no Fragments Library, no pulsing runtime card
@@ -116,13 +117,13 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     const settings = screen.getByLabelText("HIYELX Workspace Settings");
     expect(settings).toBeInTheDocument();
 
-    // Exactly 3 real working tabs; no Payments & Billing or Members & Invites tabs
+    // 4 real working tabs (General, Teams, Members & Access, Workspaces); no fake Payments & Billing
     const tablist = within(settings).getByRole("tablist", { name: "Workspace settings sections" });
     expect(within(tablist).getByRole("tab", { name: /General/ })).toBeInTheDocument();
     expect(within(tablist).getByRole("tab", { name: /Teams/ })).toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: /Members & Access/ })).toBeInTheDocument();
     expect(within(tablist).getByRole("tab", { name: /Workspaces/ })).toBeInTheDocument();
     expect(within(tablist).queryByRole("tab", { name: /Payments & Billing/ })).not.toBeInTheDocument();
-    expect(within(tablist).queryByRole("tab", { name: /Members & Invites/ })).not.toBeInTheDocument();
 
     // Honest Local-First Pre-Seed Edition info card & no inactive cloud Data Region selector
     expect(within(settings).getByLabelText("Local-First Pre-Seed Edition")).toBeInTheDocument();
@@ -595,7 +596,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(envTabs).toHaveLength(2);
     expect(within(envStudio).queryByRole("button", { name: "Add place zone" })).not.toBeInTheDocument();
     expect(within(envStudio).queryByRole("button", { name: "Add box product" })).not.toBeInTheDocument();
-    expect(envStudio).toHaveTextContent("Pre-Seed · Templates & YAML Only");
+    expect(envStudio).toHaveTextContent("Environment as Code · Live Operate Sync");
     expect(
       within(envStudio).getByLabelText("Matched environments for Discobolus A6"),
     ).toBeInTheDocument();

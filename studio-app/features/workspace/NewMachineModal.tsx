@@ -1,11 +1,14 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   BadgeCheck,
   Box,
   Building2,
+  Compass,
   Cpu,
+  GitFork,
   Laptop,
   Lock,
+  Search,
   Server,
   Upload,
   Users,
@@ -14,6 +17,7 @@ import type { StarterTemplate } from "@hiyelx/project-engine";
 import { studioButtonClass, studioCardClass, StudioModalShell } from "@hiyelx/ui";
 import {
   HIYELX_ROBOT_TEMPLATES,
+  type CommunityMachinePackage,
   type LocationNode,
   type MachineComputeTarget,
   type Workspace,
@@ -79,8 +83,10 @@ export function NewMachineModal({
   activeWorkspaceId,
   locations,
   defaultLocationId,
+  communityMachines = [],
   onClose,
   onCreateMachine,
+  onCreateFromCommunity,
   onImportYaml,
 }: {
   readonly open: boolean;
@@ -88,8 +94,18 @@ export function NewMachineModal({
   readonly activeWorkspaceId: string;
   readonly locations: readonly LocationNode[];
   readonly defaultLocationId: string;
+  readonly communityMachines?: readonly CommunityMachinePackage[];
   readonly onClose: () => void;
   readonly onCreateMachine: (input: CreateMachineInput) => void;
+  readonly onCreateFromCommunity?: (
+    pkg: CommunityMachinePackage,
+    target: {
+      readonly workspaceId: string;
+      readonly locationId: string;
+      readonly machineName: string;
+      readonly computeTarget: MachineComputeTarget;
+    },
+  ) => void;
   readonly onImportYaml?: (name: string, yamlText: string) => void;
   readonly onCreateFromStarter?: (template: StarterTemplate) => void;
 }) {
@@ -99,10 +115,29 @@ export function NewMachineModal({
   const [robotTemplateId, setRobotTemplateId] = useState<string | null>(
     HIYELX_ROBOT_TEMPLATES[0]?.id ?? "tpl-hiyelx-discobolus-a6",
   );
+  const [selectedCommunityId, setSelectedCommunityId] = useState<string | null>(null);
+  const [communitySearch, setCommunitySearch] = useState("");
   const [computeTarget, setComputeTarget] = useState<MachineComputeTarget>("local-runtime");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const filteredCommunity = useMemo(() => {
+    const q = communitySearch.trim().toLowerCase();
+    if (!q) return communityMachines.slice(0, 6);
+    return communityMachines
+      .filter(
+        (pkg) =>
+          pkg.ref.toLowerCase().includes(q) ||
+          pkg.name.toLowerCase().includes(q) ||
+          pkg.summary.toLowerCase().includes(q) ||
+          pkg.tags.some((t) => t.toLowerCase().includes(q)),
+      )
+      .slice(0, 6);
+  }, [communityMachines, communitySearch]);
+
   if (!open) return null;
+
+  const selectedCommunity =
+    communityMachines.find((pkg) => pkg.id === selectedCommunityId) ?? null;
 
   const activeWs =
     workspaces.find((w) => w.id === workspaceId) ??
@@ -131,14 +166,25 @@ export function NewMachineModal({
     event.preventDefault();
     const cleanName = machineName.trim();
     if (!cleanName || !effectiveLocationId) return;
-    onCreateMachine({
-      workspaceId: effectiveWorkspaceId,
-      locationId: effectiveLocationId,
-      machineName: cleanName,
-      computeTarget,
-      robotTemplateId,
-    });
+    if (selectedCommunity && onCreateFromCommunity) {
+      onCreateFromCommunity(selectedCommunity, {
+        workspaceId: effectiveWorkspaceId,
+        locationId: effectiveLocationId,
+        machineName: cleanName,
+        computeTarget,
+      });
+    } else {
+      onCreateMachine({
+        workspaceId: effectiveWorkspaceId,
+        locationId: effectiveLocationId,
+        machineName: cleanName,
+        computeTarget,
+        robotTemplateId,
+      });
+    }
     setMachineName("");
+    setSelectedCommunityId(null);
+    setCommunitySearch("");
     setRobotTemplateId(HIYELX_ROBOT_TEMPLATES[0]?.id ?? "tpl-hiyelx-discobolus-a6");
     setComputeTarget("local-runtime");
     onClose();
@@ -271,14 +317,17 @@ export function NewMachineModal({
                 className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2"
               >
                 {flagshipPlatforms.map((tpl) => {
-                  const selected = robotTemplateId === tpl.id;
+                  const selected = !selectedCommunity && robotTemplateId === tpl.id;
                   return (
                     <button
                       key={tpl.id}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      onClick={() => setRobotTemplateId(tpl.id)}
+                      onClick={() => {
+                        setSelectedCommunityId(null);
+                        setRobotTemplateId(tpl.id);
+                      }}
                       className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition ${
                         selected
                           ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
@@ -310,10 +359,13 @@ export function NewMachineModal({
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={robotTemplateId === null}
-                  onClick={() => setRobotTemplateId(null)}
+                  aria-checked={!selectedCommunity && robotTemplateId === null}
+                  onClick={() => {
+                    setSelectedCommunityId(null);
+                    setRobotTemplateId(null);
+                  }}
                   className={`flex items-center gap-2.5 rounded-xl border border-dashed px-3 py-2 text-left transition ${
-                    robotTemplateId === null
+                    !selectedCommunity && robotTemplateId === null
                       ? "border-[#111317] bg-[#fafafa] ring-1 ring-[#111317]"
                       : "border-[#d6dae0] bg-white hover:border-slate-400"
                   }`}
@@ -333,6 +385,73 @@ export function NewMachineModal({
                 </button>
               </div>
             </div>
+
+            {/* Optional Community Hub Import (`@username/machine-slug`) */}
+            {communityMachines.length > 0 && onCreateFromCommunity && (
+              <div aria-label="Import from Community Hub" className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                    <Compass className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+                    Or Import from Community Hub
+                  </p>
+                  <div className="relative w-44">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-slate-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      aria-label="Filter community machines"
+                      value={communitySearch}
+                      onChange={(e) => setCommunitySearch(e.target.value)}
+                      placeholder="@user/machine..."
+                      className="w-full rounded-md border border-[#d6dae0] bg-[#fafafa] py-1 pr-2 pl-6 font-mono text-[10px] text-[#111317] outline-none focus:border-[#2563eb] focus:bg-white"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {filteredCommunity.map((pkg) => {
+                    const active = selectedCommunity?.id === pkg.id;
+                    return (
+                      <button
+                        key={pkg.id}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={`Select community machine ${pkg.ref}`}
+                        onClick={() => {
+                          setSelectedCommunityId(active ? null : pkg.id);
+                          if (!active && !machineName.trim()) {
+                            setMachineName(pkg.name);
+                          }
+                        }}
+                        className={`flex flex-col rounded-lg border px-2.5 py-2 text-left transition ${
+                          active
+                            ? "border-[#2563eb] bg-blue-50/60 ring-1 ring-[#2563eb]"
+                            : "border-[#e2e5e9] bg-white hover:border-slate-400"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[10px] font-semibold text-[#2563eb]">
+                            <GitFork className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{pkg.ref}</span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[9px] text-slate-500">
+                            v{pkg.version}
+                          </span>
+                        </div>
+                        <span className="mt-0.5 truncate text-[11px] font-semibold text-[#111317]">
+                          {pkg.name}
+                        </span>
+                        <span className="truncate font-mono text-[9px] text-slate-500">
+                          robot.yaml · environment.yaml · {pkg.codeFiles.length} code file
+                          {pkg.codeFiles.length === 1 ? "" : "s"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Row 3: Compute Host (2 Clear Standard Modes) */}
             <div>
@@ -426,7 +545,40 @@ export function NewMachineModal({
                 recommendedEnvName={selectedEnvName}
                 showSpecs
               />
-              {selectedTemplate ? (
+              {selectedCommunity ? (
+                <div className={studioCardClass(false, "space-y-2 p-3")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10.5px] font-semibold text-[#2563eb]">
+                      {selectedCommunity.ref}
+                    </span>
+                    <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+                      {selectedCommunity.license}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    {selectedCommunity.summary}
+                  </p>
+                  <div className="flex flex-wrap gap-1 font-mono text-[9.5px] text-slate-600">
+                    <span className="rounded border border-[#eceef1] bg-[#fafafa] px-1.5 py-0.5">
+                      robot.yaml
+                    </span>
+                    <span className="rounded border border-[#eceef1] bg-[#fafafa] px-1.5 py-0.5">
+                      environment.yaml
+                    </span>
+                    <span className="rounded border border-[#eceef1] bg-[#fafafa] px-1.5 py-0.5">
+                      README.md
+                    </span>
+                    {selectedCommunity.codeFiles.map((cf) => (
+                      <span
+                        key={cf.path}
+                        className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-blue-700"
+                      >
+                        {cf.path}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : selectedTemplate ? (
                 <div className={studioCardClass(false, "p-3")}>
                   <p className="text-[11px] leading-relaxed text-slate-600">
                     {selectedTemplate.summary}

@@ -7,9 +7,14 @@ from dataclasses import dataclass
 from math import degrees, sqrt
 from random import Random
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 from hiyelx.config.v2.models import RobotConfig
+from hiyelx.design.physics_profile import PhysicsProfile
 from hiyelx.kinematics.urdf import KinematicChain
+
+if TYPE_CHECKING:
+    from hiyelx.design.package import LoadedRobotDesign
 from hiyelx.simulation.backend import (
     ControllerConfig,
     DynamicBodySpec,
@@ -99,6 +104,8 @@ def verify_trajectory_in_forge(
     *,
     dt: float = 0.02,
     kinematic_chain: KinematicChain | None = None,
+    design: LoadedRobotDesign | None = None,
+    physics_profile: PhysicsProfile | None = None,
     obstacles: tuple[SceneObstacle, ...] = (),
     conveyors: tuple[SceneConveyor, ...] = (),
     dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -114,6 +121,8 @@ def verify_trajectory_in_forge(
     backend = HIYELXForgeBackend(
         config,
         kinematic_chain=kinematic_chain,
+        design=design,
+        physics_profile=physics_profile,
         obstacles=obstacles,
         conveyors=conveyors,
         dynamic_bodies=dynamic_bodies,
@@ -210,6 +219,8 @@ def run_domain_randomization_suite(
     spec: DomainRandomizationSpec | None = None,
     dt: float = 0.02,
     kinematic_chain: KinematicChain | None = None,
+    design: LoadedRobotDesign | None = None,
+    physics_profile: PhysicsProfile | None = None,
     obstacles: tuple[SceneObstacle, ...] = (),
     conveyors: tuple[SceneConveyor, ...] = (),
     dynamic_bodies: tuple[DynamicBodySpec, ...] = (),
@@ -217,6 +228,16 @@ def run_domain_randomization_suite(
 ) -> DomainRandomizationSummary:
     """Verify trajectory robustness across deterministic randomized physics seeds."""
     dr = spec or DomainRandomizationSpec()
+    eff_profile = (
+        physics_profile
+        if physics_profile is not None
+        else (design.physics_profile if design is not None else None)
+    )
+    base_floor = (
+        eff_profile.contact.floor_friction
+        if (eff_profile is not None and eff_profile.contact.floor_friction is not None)
+        else 1.0
+    )
     reports: list[ForgeVerificationReport] = []
 
     for i in range(max(1, dr.seed_count)):
@@ -242,11 +263,13 @@ def run_domain_randomization_suite(
             frames,
             dt=dt,
             kinematic_chain=kinematic_chain,
+            design=design,
+            physics_profile=physics_profile,
             obstacles=obstacles,
             conveyors=conveyors,
             dynamic_bodies=perturbed_bodies,
             controller=controller,
-            floor_friction=max(0.2, 1.0 * fric_mult),
+            floor_friction=max(0.2, base_floor * fric_mult),
             joint_damping_scale=max(0.25, damp_mult),
             measure_brake_stop=(i == 0),
         )

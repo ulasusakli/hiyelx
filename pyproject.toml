@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hiyelx"
-version = "1.4.0"
+version = "2.0.0"
 description = "Local-first robotics development environment, deterministic HAL runtime, and Physical-AI safety stack"
 readme = "README.md"
 license = "Apache-2.0"
@@ -43,8 +43,17 @@ Changelog = "https://github.com/ulasusakli/hiyelx/blob/main/CHANGELOG.md"
 hiyelx = "hiyelx.cli:main"
 
 [project.optional-dependencies]
+camera = [
+  "opencv-python-headless>=4.10",
+]
 dynamixel = [
   "dynamixel-sdk>=4.1,<5",
+]
+feetech = [
+  "pyserial>=3.5",
+]
+imu = [
+  "pyserial>=3.5",
 ]
 kinematics = [
   "pin>=2.7",
@@ -53,6 +62,9 @@ kinematics = [
 ]
 mujoco = [
   "mujoco>=3.2",
+]
+onnx = [
+  "onnxruntime>=1.19",
 ]
 pybullet = [
   "pybullet>=3.2",
@@ -69,6 +81,7 @@ dev = [
 ]
 
 [tool.hatch.build]
+artifacts = ["src/hiyelx/studio/web_dist/**"]
 exclude = ["**/.DS_Store"]
 
 [tool.hatch.build.targets.wheel]
@@ -98,6 +111,6 @@ addopts = "--strict-config --strict-markers -ra"
 asyncio_mode = "auto"
 pythonpath = ["."]
 markers = [
-  "hardware: opt-in tests requiring the physical XL430 reference kit",
+  "hardware: opt-in tests requiring energized physical hardware (SO-101 / XL430 reference kits)",
 ]
 testpaths = ["tests"]

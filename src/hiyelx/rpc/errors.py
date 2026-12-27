@@ -28,6 +28,26 @@ class ResourceNotMotorError(RpcBoundaryError):
         super().__init__(f"resource {identity!s} is not a motor")
 
 
+class ResourceNotArmError(RpcBoundaryError):
+    """Raised when an owned resource does not implement Arm."""
+
+    def __init__(self, identity: ResourceIdentity) -> None:
+        self.identity = identity
+        super().__init__(f"resource {identity!s} is not an arm")
+
+
+class ResourceNotCameraError(RpcBoundaryError):
+    """Raised when an owned resource does not implement Camera."""
+
+    def __init__(self, identity: ResourceIdentity) -> None:
+        self.identity = identity
+        super().__init__(f"resource {identity!s} is not a camera")
+
+
+class RpcServiceFeatureUnavailableError(RpcBoundaryError):
+    """Raised when an optional runtime subsystem (Arbitrator / PolicyShield) is not attached."""
+
+
 class RuntimeNotRunningError(RpcBoundaryError):
     """Raised when an RPC is attempted outside a running runtime."""
 
