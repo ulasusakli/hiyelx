@@ -282,7 +282,7 @@ describe("Paket C + Paket D: Working Environment Auto-Sync, Operate Scene Manage
         installSource: "github",
       }),
     ).toBe(
-      'uv run --from "git+https://github.com/ulasusakli/hiyelx.git" hiyelx studio --web --port 8765 --allow-origin https://hiyelx.vercel.app --write-credentials api-key.json',
+      'uvx --from "git+https://github.com/ulasusakli/hiyelx.git" hiyelx studio --web --port 8765 --allow-origin https://hiyelx.vercel.app --write-credentials api-key.json',
     );
     // Loopback stays clean with zero unnecessary --allow-origin flag
     expect(
@@ -307,19 +307,18 @@ describe("Paket C + Paket D: Working Environment Auto-Sync, Operate Scene Manage
     );
 
     const step1 = screen.getByLabelText("Step 1: Connect StudioHost");
-    expect(step1).toHaveTextContent(
-      '(test -f pyproject.toml || uv init --no-readme) && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git"',
-    );
+    // Step 01 stays single-path and uncluttered (no duplicate GitHub/Local/PyPI tabs inside Step 01)
+    expect(within(step1).queryByRole("tablist", { name: "Step 1 install source" })).not.toBeInTheDocument();
     const launchPreview = within(step1).getByLabelText("StudioHost launch command preview");
     expect(launchPreview).toHaveTextContent(
       "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json",
     );
 
-    // Switching Step 1b to Zero-Install produces a directly runnable `uv run --from ...` command
+    // Switching Step 01 to `No Install (uvx)` produces a directly runnable `uvx --from ...` command
     const modeTabs = within(step1).getByRole("tablist", { name: "StudioHost launch mode" });
-    fireEvent.click(within(modeTabs).getByRole("tab", { name: "Zero-Install" }));
+    fireEvent.click(within(modeTabs).getByRole("tab", { name: "No Install (uvx)" }));
     expect(launchPreview).toHaveTextContent(
-      'uv run --from "git+https://github.com/ulasusakli/hiyelx.git" hiyelx studio --web --port 8765 --write-credentials api-key.json',
+      'uvx --from "git+https://github.com/ulasusakli/hiyelx.git" hiyelx studio --web --port 8765 --write-credentials api-key.json',
     );
   });
 });

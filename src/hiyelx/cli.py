@@ -1400,16 +1400,37 @@ def _studio(
 ) -> int:
     running = False
     web_app_root: Path | None = None
-    if web or app_dir is not None:
+    if app_dir is not None:
         web_app_root = resolve_web_app_root(app_dir)
         if web_app_root is None:
             print(
                 "error: HIYELX Studio web bundle not found "
-                "(build studio-app with `pnpm --dir studio-app build` "
+                f"at {app_dir} (build studio-app with `pnpm --dir studio-app build` "
                 "or bundle with `scripts/bundle_studio_web.py`)",
                 file=sys.stderr,
             )
             return FAILURE
+    elif web:
+        # When installed from GitHub without a prebuilt `web_dist`, fall back cleanly to the
+        # local StudioHost API bridge + embedded assets so hosted Studio (`--allow-origin`)
+        # and Python SDK scripts (`--write-credentials api-key.json`) connect immediately.
+        web_app_root = resolve_web_app_root(None)
+
+    is_plain_local = (
+        not web
+        and app_dir is None
+        and web_app_root is None
+        and port == 0
+        and write_credentials is None
+        and not allow_origins
+    )
+
+    def on_launch_url(url: str) -> None:
+        print(f"launch_url={url}", flush=True)
+        if write_credentials is not None:
+            print(f"credentials_file={write_credentials}", flush=True)
+        if allow_origins:
+            print(f"allowed_origins={','.join(allow_origins)}", flush=True)
 
     def ready() -> None:
         nonlocal running
@@ -1417,21 +1438,18 @@ def _studio(
         running = True
 
     try:
-        if (
-            web_app_root is None
-            and port == 0
-            and write_credentials is None
-            and not allow_origins
-        ):
+        if is_plain_local:
             asyncio.run(launch_studio(ready_callback=ready))
         else:
             asyncio.run(
                 launch_studio(
                     ready_callback=ready,
+                    launch_url_callback=on_launch_url,
                     web_app_root=web_app_root,
                     port=port,
                     credentials_path=write_credentials,
                     allowed_origins=allow_origins,
+                    open_browser=not bool(allow_origins),
                 )
             )
     except (KeyboardInterrupt, asyncio.CancelledError):

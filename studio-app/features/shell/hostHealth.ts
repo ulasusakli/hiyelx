@@ -117,12 +117,12 @@ export function buildStudioHostCliCommand(options?: {
     const src = options?.installSource ?? "github";
     if (src === "local") {
       const cleanLocal = (options?.localPath ?? "/path/to/hiyelx").trim() || "/path/to/hiyelx";
-      return `uv run --from ${cleanLocal} hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;
+      return `uvx --from ${cleanLocal} hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;
     }
     if (src === "pypi") {
-      return `uv run --from hiyelx hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;
+      return `uvx hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;
     }
-    return `uv run --from "${DEFAULT_GITHUB_REPO_URL}" hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;
+    return `uvx --from "${DEFAULT_GITHUB_REPO_URL}" hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;
   }
 
   return `uv run hiyelx studio --web --port ${port}${originFlag} --write-credentials ${creds}`;

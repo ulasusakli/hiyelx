@@ -189,3 +189,62 @@ async def test_studio_host_disk_workspace_snapshot_persists_across_restarts(
         doc = json.loads(load_body.decode("utf-8"))
         assert doc["exists"] is True
         assert doc["snapshot"]["machines"]["mach-01"]["name"] == "SO-101 Bench"
+
+
+def test_studio_web_cli_works_without_prebuilt_web_dist_and_prints_launch_url(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """GitHub installs omit built `web_dist`; `--web --allow-origin` must still start cleanly."""
+    from hiyelx import cli
+    from hiyelx.studio import launcher as studio_launcher
+
+    creds_path = tmp_path / "api-key.json"
+    browser_calls: list[str] = []
+
+    async def stop_immediately() -> None:
+        return None
+
+    def fail_if_browser_opened(url: str) -> bool:
+        browser_calls.append(url)
+        return True
+
+    def _missing_bundle(_app_dir: Path | None = None) -> Path | None:
+        return None
+
+    monkeypatch.setattr(cli, "resolve_web_app_root", _missing_bundle)
+    monkeypatch.setattr(studio_launcher, "_wait_forever", stop_immediately)
+    monkeypatch.setattr(studio_launcher, "_open_default_browser", fail_if_browser_opened)
+
+    rc = cli.main(
+        [
+            "studio",
+            "--web",
+            "--port",
+            "0",
+            "--allow-origin",
+            "https://hiyelx.vercel.app",
+            "--write-credentials",
+            str(creds_path),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == cli.SUCCESS, captured.err
+    assert browser_calls == []
+    assert "launch_url=http://127.0.0.1:" in captured.out
+    assert "#capability=" in captured.out
+    assert f"credentials_file={creds_path}" in captured.out
+    assert "allowed_origins=https://hiyelx.vercel.app" in captured.out
+    assert "studio=running" in captured.out
+    assert "studio=stopped" in captured.out
+    assert creds_path.is_file()
+    creds_doc = json.loads(creds_path.read_text(encoding="utf-8"))
+    assert creds_doc["address"].startswith("http://127.0.0.1:")
+    assert len(creds_doc["key"]) == 43
+
+    # Explicit `--app-dir` pointing to a nonexistent directory must still fail closed.
+    bad_rc = cli.main(["studio", "--app-dir", str(tmp_path / "missing-web-dist")])
+    bad_captured = capsys.readouterr()
+    assert bad_rc == cli.FAILURE
+    assert "web bundle not found" in bad_captured.err

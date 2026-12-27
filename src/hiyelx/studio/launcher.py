@@ -46,6 +46,7 @@ STUDIO_ASSET_NAMES = (
 )
 
 BrowserOpener = Callable[[str], bool]
+LaunchUrlCallback = Callable[[str], None]
 ReadyCallback = Callable[[], None]
 ShutdownWaiter = Callable[[], Awaitable[None]]
 
@@ -157,11 +158,13 @@ async def launch_studio(
     browser_opener: BrowserOpener | None = None,
     host_factory: StudioHostFactory | None = None,
     ready_callback: ReadyCallback | None = None,
+    launch_url_callback: LaunchUrlCallback | None = None,
     shutdown_waiter: ShutdownWaiter | None = None,
     web_app_root: Path | None = None,
     port: int = 0,
     credentials_path: Path | None = None,
     allowed_origins: tuple[str, ...] = (),
+    open_browser: bool = True,
 ) -> None:
     """Run one foreground Studio Host from private installed-asset copies."""
     opener = _open_default_browser if browser_opener is None else browser_opener
@@ -223,12 +226,20 @@ async def launch_studio(
                 )
             except Exception:
                 raise StudioLauncherLifecycleError from None
-            try:
-                opened = opener(launch_url)
-            except Exception:
-                raise StudioBrowserOpenError from None
-            if not opened:
-                raise StudioBrowserOpenError
+
+            if launch_url_callback is not None:
+                try:
+                    launch_url_callback(launch_url)
+                except Exception:
+                    raise StudioLauncherLifecycleError from None
+
+            if open_browser:
+                try:
+                    opened = opener(launch_url)
+                except Exception:
+                    raise StudioBrowserOpenError from None
+                if not opened:
+                    raise StudioBrowserOpenError
 
             if ready_callback is not None:
                 try:
