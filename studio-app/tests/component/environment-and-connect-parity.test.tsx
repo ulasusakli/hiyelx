@@ -4,6 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { validateRobotConfigYaml } from "@hiyelx/config-engine";
 import type { MachineFleetRecord } from "@hiyelx/workspace-engine";
 import { PythonConnectPanel } from "../../features/configuration/PythonConnectPanel.tsx";
+import {
+  buildProjectInstallCommand,
+  buildStudioHostCliCommand,
+} from "../../features/shell/hostHealth.ts";
 import { WorkingEnvironmentPanel } from "../../features/configuration/WorkingEnvironmentPanel.tsx";
 import { KinematicsLabView } from "../../features/kinematics/KinematicsLabView.tsx";
 import {
@@ -261,6 +265,61 @@ describe("Paket C + Paket D: Working Environment Auto-Sync, Operate Scene Manage
     fireEvent.click(within(recipeTabs).getByRole("tab", { name: /Quickstart CLI/i }));
     expect(screen.getByLabelText("Python connect script preview")).toHaveTextContent(
       'await machine.world.load_environment("environment.yaml")',
+    );
+  });
+
+  it("includes Step 1a project install + Zero-Install StudioHost launcher and automatically injects --allow-origin for hosted cloud deployments", () => {
+    // 1. Hosted cloud origins (Vercel / app.hiyelx.com) automatically receive --allow-origin
+    expect(
+      buildStudioHostCliCommand({ hostedOrigin: "https://hiyelx.vercel.app" }),
+    ).toBe(
+      "uv run hiyelx studio --web --port 8765 --allow-origin https://hiyelx.vercel.app --write-credentials api-key.json",
+    );
+    expect(
+      buildStudioHostCliCommand({
+        hostedOrigin: "https://hiyelx.vercel.app",
+        launchMode: "zero_install",
+        installSource: "github",
+      }),
+    ).toBe(
+      'uv run --from "git+https://github.com/ulasusakli/hiyelx.git" hiyelx studio --web --port 8765 --allow-origin https://hiyelx.vercel.app --write-credentials api-key.json',
+    );
+    // Loopback stays clean with zero unnecessary --allow-origin flag
+    expect(
+      buildStudioHostCliCommand({ hostedOrigin: "http://127.0.0.1:8765" }),
+    ).toBe("uv run hiyelx studio --web --port 8765 --write-credentials api-key.json");
+    expect(buildProjectInstallCommand("github")).toContain(
+      'uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git"',
+    );
+
+    // 2. Step 01 UI exposes Step 1a install + Step 1b Project venv / Zero-Install switcher
+    const parsed = validateRobotConfigYaml(TEST_ARM_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    render(
+      <PythonConnectPanel
+        machine={TEST_MACHINE}
+        robotConfig={parsed.config}
+        robotYaml={TEST_ARM_YAML}
+        connectedOrigin={null}
+      />,
+    );
+
+    const step1 = screen.getByLabelText("Step 1: Connect StudioHost");
+    expect(step1).toHaveTextContent(
+      '(test -f pyproject.toml || uv init --no-readme) && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git"',
+    );
+    const launchPreview = within(step1).getByLabelText("StudioHost launch command preview");
+    expect(launchPreview).toHaveTextContent(
+      "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json",
+    );
+
+    // Switching Step 1b to Zero-Install produces a directly runnable `uv run --from ...` command
+    const modeTabs = within(step1).getByRole("tablist", { name: "StudioHost launch mode" });
+    fireEvent.click(within(modeTabs).getByRole("tab", { name: "Zero-Install" }));
+    expect(launchPreview).toHaveTextContent(
+      'uv run --from "git+https://github.com/ulasusakli/hiyelx.git" hiyelx studio --web --port 8765 --write-credentials api-key.json',
     );
   });
 });

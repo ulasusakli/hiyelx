@@ -80,6 +80,7 @@ import {
   type SharedSimulationScene,
 } from "../simulation/sceneTypes.ts";
 import {
+  buildStudioHostCliCommand,
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
@@ -885,8 +886,7 @@ export function MachineConfigurationStudio({
   const workspacePhysicsEngine: PhysicsEngine =
     workspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic";
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
-  const cliStartCommand =
-    "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
+  const cliStartCommand = buildStudioHostCliCommand();
 
   return (
     <section

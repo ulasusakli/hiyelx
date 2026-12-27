@@ -19,6 +19,7 @@ import type { LiveMachineState } from "@hiyelx/api-client";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
 import type { MachineFleetRecord } from "@hiyelx/workspace-engine";
 import {
+  buildStudioHostCliCommand,
   formatHostCheckedTime,
   resolveEffectiveHostState,
   type HostConnectionHealth,
@@ -52,9 +53,6 @@ interface PingFeedback {
   readonly summary: string;
   readonly checkedAt: string;
 }
-
-const LIVE_HOST_CLI_COMMAND =
-  "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
 
 function extractHostLabel(rawUrl: string): string {
   try {
@@ -106,6 +104,7 @@ export function MachineStatusPopover({
   const [pinging, setPinging] = useState(false);
   const [pingFeedback, setPingFeedback] = useState<PingFeedback | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const liveHostCliCommand = buildStudioHostCliCommand();
 
   const hostState = resolveEffectiveHostState(connectedOrigin, hostHealth);
   const isOnline = hostState === "online";
@@ -474,7 +473,7 @@ export function MachineStatusPopover({
                     <button
                       type="button"
                       aria-label="Copy StudioHost launch command"
-                      onClick={() => copyValue("cli", LIVE_HOST_CLI_COMMAND)}
+                      onClick={() => copyValue("cli", liveHostCliCommand)}
                       className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#d6dae0] bg-white px-2 py-0.5 font-mono text-[9.5px] font-medium text-slate-700 transition hover:border-[#111317] hover:text-[#111317]"
                     >
                       {copiedKey === "cli" ? (
@@ -486,7 +485,7 @@ export function MachineStatusPopover({
                     </button>
                   </div>
                   <code className="block overflow-x-auto rounded-lg border border-[#e2e5e9] bg-white px-2.5 py-1.5 font-mono text-[10px] text-slate-700">
-                    {LIVE_HOST_CLI_COMMAND}
+                    {liveHostCliCommand}
                   </code>
                 </div>
 

@@ -27,8 +27,12 @@ import { resolveMachineFrameTree } from "@hiyelx/kinematics-engine";
 import { studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
 import type { MachineFleetRecord } from "@hiyelx/workspace-engine";
 import {
+  buildProjectInstallCommand,
+  buildStudioHostCliCommand,
+  detectHostedStudioOrigin,
   resolveEffectiveHostState,
   type HostConnectionHealth,
+  type StudioHostLaunchMode,
 } from "../shell/hostHealth.ts";
 import {
   evaluateDynamicWorld,
@@ -135,9 +139,6 @@ const IDE_GUIDES: Readonly<
     ],
   },
 };
-
-const STUDIO_HOST_CLI =
-  "uv run hiyelx studio --web --port 8765 --write-credentials api-key.json";
 
 const DEFAULT_ENVIRONMENT_YAML = `# HIYELX Machine Working Environment v2 (environment.yaml)
 schema_version: "2"
@@ -268,6 +269,7 @@ export function PythonConnectPanel({
   void onOpenTopology;
   const [selectedIde, setSelectedIde] = useState<IdeId>("vscode");
   const [installSource, setInstallSource] = useState<InstallSource>("github");
+  const [hostLaunchMode, setHostLaunchMode] = useState<StudioHostLaunchMode>("installed");
   const [revealKey, setRevealKey] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pinging, setPinging] = useState(false);
@@ -338,6 +340,20 @@ export function PythonConnectPanel({
   const isMobileManipulator = robotLabel === "Hera M6" || (hasMobileBase && hasArm);
   const isPureAmr = robotLabel === "Lagari R2" || (hasMobileBase && !hasArm);
   const isBimanual = robotLabel === "Laocoon B8";
+
+  const hostedOrigin = useMemo(() => detectHostedStudioOrigin(), []);
+  const projectInstallCli = useMemo(
+    () => buildProjectInstallCommand(installSource),
+    [installSource],
+  );
+  const studioHostCli = useMemo(
+    () =>
+      buildStudioHostCliCommand({
+        launchMode: hostLaunchMode,
+        installSource,
+      }),
+    [hostLaunchMode, installSource],
+  );
 
   const scriptFilename = `${machine.slug.replace(/[^a-z0-9_-]/gi, "_")}.py`;
   const envSetupCommand = useMemo(() => {
@@ -1011,8 +1027,7 @@ if __name__ == "__main__":
         return;
       }
 
-      const offlineMsg =
-        "StudioHost is not connected. Run Step 1 (`uv run hiyelx studio --web --port 8765 --write-credentials api-key.json`) and attach the Launch URL.";
+      const offlineMsg = `StudioHost is not connected. Run Step 1 (\`${studioHostCli}\`) and attach the Launch URL.`;
       setPingResponse({
         status: "offline",
         configValid: true,
@@ -1297,66 +1312,177 @@ if __name__ == "__main__":
             )}
 
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-              <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-7">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600">
-                    <Terminal className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                    Run in your terminal
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Copy StudioHost launch CLI"
-                    onClick={() => copyText("hostcli", STUDIO_HOST_CLI, "StudioHost CLI")}
-                    className={studioButtonClass("secondary", "xs")}
-                  >
-                    {copiedId === "hostcli" ? (
-                      <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    {copiedId === "hostcli" ? "Copied" : "Copy"}
-                  </button>
+              <div className="space-y-3 rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-7">
+                {/* 1a. Install HIYELX CLI in this folder (prevents `Failed to spawn: hiyelx` in fresh directories) */}
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                        <Terminal className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                        1a. Install HIYELX in your project folder
+                      </span>
+                      <div
+                        role="tablist"
+                        aria-label="Step 1 install source"
+                        className="inline-flex rounded-md border border-[#e2e5e9] bg-white p-0.5 text-[10px]"
+                      >
+                        {(
+                          [
+                            { id: "github", label: "GitHub" },
+                            { id: "local", label: "Local" },
+                            { id: "pypi", label: "PyPI" },
+                          ] as const
+                        ).map((src) => (
+                          <button
+                            key={src.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={installSource === src.id}
+                            onClick={() => setInstallSource(src.id)}
+                            className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                              installSource === src.id
+                                ? "bg-[#111317] text-white"
+                                : "text-slate-500 hover:text-[#111317]"
+                            }`}
+                          >
+                            {src.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Copy HIYELX project install CLI"
+                      onClick={() => copyText("installcli", projectInstallCli, "HIYELX install CLI")}
+                      className={studioButtonClass("secondary", "xs")}
+                    >
+                      {copiedId === "installcli" ? (
+                        <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {copiedId === "installcli" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-1.5 font-mono text-[10.5px] text-[#111317]">
+                    {projectInstallCli}
+                  </pre>
                 </div>
-                <pre className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-2 font-mono text-[11px] text-[#111317]">
-                  {STUDIO_HOST_CLI}
-                </pre>
+
+                {/* 1b. Launch StudioHost (automatically includes --allow-origin on Vercel / cloud) */}
+                <div className="border-t border-[#e8ebef] pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                        1b. Start StudioHost &amp; write <code className="font-mono">api-key.json</code>
+                      </span>
+                      <div
+                        role="tablist"
+                        aria-label="StudioHost launch mode"
+                        className="inline-flex rounded-md border border-[#e2e5e9] bg-white p-0.5 text-[10px]"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={hostLaunchMode === "installed"}
+                          onClick={() => setHostLaunchMode("installed")}
+                          className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                            hostLaunchMode === "installed"
+                              ? "bg-[#111317] text-white"
+                              : "text-slate-500 hover:text-[#111317]"
+                          }`}
+                        >
+                          Project venv
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={hostLaunchMode === "zero_install"}
+                          onClick={() => setHostLaunchMode("zero_install")}
+                          className={`rounded px-1.5 py-0.5 font-medium transition-colors ${
+                            hostLaunchMode === "zero_install"
+                              ? "bg-[#111317] text-white"
+                              : "text-slate-500 hover:text-[#111317]"
+                          }`}
+                        >
+                          Zero-Install
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Copy StudioHost launch CLI"
+                      onClick={() => copyText("hostcli", studioHostCli, "StudioHost CLI")}
+                      className={studioButtonClass("secondary", "xs")}
+                    >
+                      {copiedId === "hostcli" ? (
+                        <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      {copiedId === "hostcli" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <pre
+                    aria-label="StudioHost launch command preview"
+                    className="mt-1.5 overflow-x-auto rounded-md border border-[#eceef1] bg-white px-2.5 py-2 font-mono text-[10.5px] text-[#111317]"
+                  >
+                    {studioHostCli}
+                  </pre>
+                  {hostedOrigin && (
+                    <p className="mt-1.5 flex items-center gap-1.5 font-mono text-[10px] text-emerald-700">
+                      <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      CORS pre-authorized for <span className="font-semibold">{hostedOrigin}</span>
+                    </p>
+                  )}
+                </div>
               </div>
 
-              <div className="rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-5">
-                <span className="block text-[11px] font-medium text-slate-600">
-                  Paste the printed Launch URL
-                </span>
-                {onConnectLaunchUrl && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (launchUrlDraft.trim()) onConnectLaunchUrl(launchUrlDraft.trim());
-                    }}
-                    className="mt-1.5 flex items-center gap-1.5"
-                  >
-                    <input
-                      type="text"
-                      aria-label="Connect launch URL"
-                      value={launchUrlDraft}
-                      onChange={(e) => setLaunchUrlDraft(e.target.value)}
-                      placeholder="http://127.0.0.1:8765/app/#capability=..."
-                      className="min-w-0 flex-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!launchUrlDraft.trim() || isBusy}
-                      className={studioButtonClass("primary", "sm", "font-semibold")}
-                    >
-                      <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      {isBusy ? "Connecting…" : "Attach"}
-                    </button>
-                  </form>
-                )}
-                {connectionError && (
-                  <p role="alert" className="mt-1.5 font-mono text-[10px] text-rose-700">
-                    {connectionError}
+              <div className="flex flex-col justify-between rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-3 lg:col-span-5">
+                <div>
+                  <span className="block text-[11px] font-semibold text-slate-700">
+                    1c. Paste the printed Launch URL
+                  </span>
+                  <p className="mt-0.5 text-[10.5px] leading-relaxed text-slate-500">
+                    Copy the <code className="font-mono text-[#111317]">http://127.0.0.1:8765/app/#capability=…</code>{" "}
+                    line printed by Step 1b and click Attach.
                   </p>
-                )}
+                  {onConnectLaunchUrl && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (launchUrlDraft.trim()) onConnectLaunchUrl(launchUrlDraft.trim());
+                      }}
+                      className="mt-2 flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        aria-label="Connect launch URL"
+                        value={launchUrlDraft}
+                        onChange={(e) => setLaunchUrlDraft(e.target.value)}
+                        placeholder="http://127.0.0.1:8765/app/#capability=..."
+                        className="min-w-0 flex-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!launchUrlDraft.trim() || isBusy}
+                        className={studioButtonClass("primary", "sm", "font-semibold")}
+                      >
+                        <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {isBusy ? "Connecting…" : "Attach"}
+                      </button>
+                    </form>
+                  )}
+                  {connectionError && (
+                    <p role="alert" className="mt-1.5 font-mono text-[10px] text-rose-700">
+                      {connectionError}
+                    </p>
+                  )}
+                </div>
+                <p className="mt-3 rounded-md border border-[#e8ebef] bg-white px-2.5 py-2 text-[10px] leading-relaxed text-slate-500">
+                  Tip: Choose <strong className="font-semibold text-[#111317]">Zero-Install</strong>{" "}
+                  to launch StudioHost directly in an empty folder without running Step 1a first.
+                </p>
               </div>
             </div>
           </div>
