@@ -340,7 +340,9 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
     // Second explicit click confirms overwrite=true
     fireEvent.click(saveBtn);
     await waitFor(() => {
-      expect(screen.getByText(/Saved pick_and_place\.py directly to uyas-app\//)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Saved pick_and_place\.py to your connected local workspace\./),
+      ).toBeInTheDocument();
     });
     expect(onWrite).toHaveBeenNthCalledWith(2, "pick_and_place.py", expect.any(String), true);
   });
@@ -762,9 +764,12 @@ parts:
     );
 
     const step2 = screen.getByLabelText("Step 2: Setup Python and IDE");
-    expect(step2.textContent).not.toContain("uv init ");
+    expect(step2.textContent).not.toContain("uv init uyas-app");
+    expect(step2.textContent).toContain("(test -f pyproject.toml || uv init --no-readme)");
+    expect(step2.textContent).toContain('uv add "hiyelx @');
     expect(step2.textContent).toContain("hiyelx connect init .");
-    expect(step2.textContent).toContain("uyas-app/");
+    expect(step2.textContent).toContain("Open your project folder directly in VS Code");
+    expect(step2.textContent).not.toContain("Open uyas-app/ directly");
 
     // Save starter script directly into scenes/ so Operate discovers it!
     fireEvent.click(

@@ -96,6 +96,66 @@ def test_connect_init_scaffolds_workspace_and_refuses_overwrite_by_default(
     assert "files=7" in out_text
 
 
+def test_connect_init_overwrite_preserves_live_api_key_and_synced_environment(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ws_dir = tmp_path / "live-workspace"
+    ws_dir.mkdir()
+    live_key = "k" * 43
+    (ws_dir / "api-key.json").write_text(
+        json.dumps(
+            {
+                "address": "http://127.0.0.1:9123",
+                "key": live_key,
+                "key_id": "machine-default",
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    custom_env = """schema_version: "2"
+kind: hiyelx.working_environment
+drop_zone_m: [0.1, 0.2, 0.0]
+zones: []
+conveyors: []
+workpieces:
+  - id: custom-part
+    name: Custom Part
+    shape: cube
+    position_m: [0.25, 0.0, 0.04]
+    size_m: 0.04
+    mass_kg: 0.2
+    color: "#2563eb"
+    color_name: blue
+obstacles: []
+"""
+    (ws_dir / "environment.yaml").write_text(custom_env, encoding="utf-8")
+
+    rc = cli.main(
+        [
+            "connect",
+            "init",
+            str(ws_dir),
+            "--machine-name",
+            "Live Cell",
+            "--install-source",
+            "github",
+            "--overwrite",
+            "--json",
+        ]
+    )
+    assert rc == cli.SUCCESS
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["has_live_credentials"] is True
+    assert payload["address"] == "http://127.0.0.1:9123"
+
+    saved_key = json.loads((ws_dir / "api-key.json").read_text(encoding="utf-8"))
+    assert saved_key["key"] == live_key
+    assert saved_key["address"] == "http://127.0.0.1:9123"
+    assert "custom-part" in (ws_dir / "environment.yaml").read_text(encoding="utf-8")
+
+
 def test_connect_check_fails_closed_on_placeholder_credentials(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

@@ -382,10 +382,17 @@ export function PythonConnectPanel({
         ? `uv run hiyelx connect init . --machine-name "${safeMachineName}" --install-source local --local-path /path/to/hiyelx --overwrite`
         : `uv run hiyelx connect init . --machine-name "${safeMachineName}" --install-source ${installSource} --overwrite`;
 
-    // When StudioHost is already bound to a local project directory, NEVER tell the engineer to
-    // `uv init <slug>-app && cd <slug>-app` into a nested subfolder — keep ONE unified project root!
+    // When StudioHost is already bound to a local project directory, initialize/install in-place
+    // (works even when Step 01 was started via zero-install `uvx` with no local `.venv` yet)
+    // without creating a nested `<slug>-app/` subfolder.
     if (projectSync?.enabled) {
-      return initCmd;
+      if (installSource === "local") {
+        return `(test -f pyproject.toml || uv init --no-readme) && uv add --editable /path/to/hiyelx && ${initCmd}`;
+      }
+      if (installSource === "pypi") {
+        return `(test -f pyproject.toml || uv init --no-readme) && uv add hiyelx && ${initCmd}`;
+      }
+      return `(test -f pyproject.toml || uv init --no-readme) && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git" && ${initCmd}`;
     }
 
     if (installSource === "local") {
@@ -1570,8 +1577,8 @@ if __name__ == "__main__":
                   </pre>
                   <div className="border-t border-slate-800/90 bg-[#0b0e13] px-3.5 py-2 font-mono text-[10px] text-slate-400">
                     {hostLaunchMode === "zero_install"
-                      ? `Run inside your project folder (${appDirName}/) — StudioHost binds THIS directory and writes api-key.json here.`
-                      : `Run inside your project folder (${appDirName}/) — robot.yaml, environment.yaml, poses.yaml & hiyelx.yaml sync to THIS folder.`}
+                      ? "Run inside your project directory — StudioHost binds the current working directory and writes api-key.json automatically."
+                      : "Run inside your project directory — robot.yaml, environment.yaml, poses.yaml & hiyelx.yaml sync directly with this workspace."}
                   </div>
                 </div>
 
@@ -1681,8 +1688,8 @@ if __name__ == "__main__":
               <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
                 <span className="font-mono text-[10.5px] text-slate-400">
                   {projectSync?.enabled
-                    ? `Optional in-place scaffold inside ${projectSync.projectDirName ?? "project"}/ (no nested subfolder)`
-                    : `Create ONE project folder (${appDirName}/) + install SDK (${installSource})`}
+                    ? `Install SDK & initialize workspace in-place (${installSource})`
+                    : `Create project workspace + install SDK (${installSource})`}
                 </span>
                 <button
                   type="button"
@@ -1703,8 +1710,8 @@ if __name__ == "__main__":
               </pre>
               <div className="border-t border-slate-800/90 bg-[#0b0e13] px-3.5 py-2 font-mono text-[10px] text-slate-400">
                 {projectSync?.enabled
-                  ? `Open ${projectSync.projectDirName ?? "this folder"}/ directly in ${activeIdeGuide.label} — all configs, api-key.json, routes/ & scenes/ stay in this ONE folder.`
-                  : `Then run Step 01 StudioHost from inside ${appDirName}/ so api-key.json and 2-way IDE sync share this exact folder.`}
+                  ? `Open your project folder directly in ${activeIdeGuide.label} — configs, api-key.json, routes/ & scenes/ stay unified in one workspace root.`
+                  : `Then run Step 01 StudioHost inside the same project folder so api-key.json and 2-way IDE sync share one workspace root.`}
               </div>
             </div>
 
@@ -1717,10 +1724,15 @@ if __name__ == "__main__":
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
                     <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                    2-Way IDE Sync Active ·{" "}
-                    <code className="font-mono text-emerald-800">
-                      {projectSync.projectDirName ?? "project"}/
-                    </code>
+                    2-Way IDE Sync Active
+                    {projectSync.projectDirName && (
+                      <span
+                        title="Current working directory detected by your connected local StudioHost"
+                        className="rounded-md border border-emerald-200 bg-white/80 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-800"
+                      >
+                        Local root: ./{projectSync.projectDirName}/
+                      </span>
+                    )}
                   </span>
                   <span className="font-mono text-[10px] text-emerald-700">
                     {projectSync.lastSyncedFile
@@ -1729,17 +1741,15 @@ if __name__ == "__main__":
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-emerald-900/80">
-                  <strong className="font-semibold">Single IDE Root:</strong>{" "}
+                  <strong className="font-semibold">Unified Local Workspace:</strong>{" "}
                   <code className="font-mono">robot.yaml</code>,{" "}
                   <code className="font-mono">environment.yaml</code>,{" "}
                   <code className="font-mono">poses.yaml</code> &amp;{" "}
-                  <code className="font-mono">hiyelx.yaml</code> stay 2-way synced inside{" "}
-                  <code className="font-mono font-semibold">
-                    {projectSync.projectDirName ?? "project"}/
-                  </code>{" "}
-                  — and <code className="font-mono">scenes/*.py</code> ({projectSync.scenes.length})
-                  + <code className="font-mono">routes/*.yaml</code> ({projectSync.routes.length})
-                  run live in <strong className="font-semibold">Operate</strong>.
+                  <code className="font-mono">hiyelx.yaml</code> stay 2-way synced with your
+                  connected local folder — and <code className="font-mono">scenes/*.py</code> (
+                  {projectSync.scenes.length}) + <code className="font-mono">routes/*.yaml</code> (
+                  {projectSync.routes.length}) run live in{" "}
+                  <strong className="font-semibold">Operate</strong>.
                 </p>
 
                 {projectSync.conflicts.map((conflict) => (
@@ -1751,8 +1761,7 @@ if __name__ == "__main__":
                   >
                     <span className="font-medium">
                       <code className="font-mono font-semibold">{conflict.filename}</code> differs
-                      between Studio and{" "}
-                      <code className="font-mono">{projectSync.projectDirName ?? "IDE"}</code>.
+                      between Studio and your local workspace.
                     </span>
                     {onResolveProjectConflict && (
                       <div className="flex items-center gap-1.5">
@@ -2139,16 +2148,16 @@ if __name__ == "__main__":
                       setWriteScriptFeedback({
                         filename: activeTemplate.filename,
                         status: "saved",
-                        message: `Saved ${activeTemplate.filename} directly to ${projectSync.projectDirName ?? "project"}/.`,
+                        message: `Saved ${activeTemplate.filename} to your connected local workspace.`,
                       });
                       onStatusMessage?.(
-                        `Saved ${activeTemplate.filename} to ${projectSync.projectDirName ?? "IDE folder"}/.`,
+                        `Saved ${activeTemplate.filename} to your local workspace.`,
                       );
                     } else if (res.conflict) {
                       setWriteScriptFeedback({
                         filename: activeTemplate.filename,
                         status: "exists",
-                        message: `${activeTemplate.filename} already exists in ${projectSync.projectDirName ?? "project"}/ — click again to overwrite.`,
+                        message: `${activeTemplate.filename} already exists in your local workspace — click again to overwrite.`,
                       });
                     } else {
                       setWriteScriptFeedback({
@@ -2165,7 +2174,7 @@ if __name__ == "__main__":
                 {writeScriptFeedback?.filename === activeTemplate.filename &&
                 writeScriptFeedback.status === "exists"
                   ? `Overwrite ${activeTemplate.filename}`
-                  : `Save to ${projectSync.projectDirName ?? "IDE"}/`}
+                  : "Save to Workspace"}
               </button>
             )}
             {projectSync?.enabled && onWriteProjectFile && (
@@ -2192,11 +2201,9 @@ if __name__ == "__main__":
                       setWriteScriptFeedback({
                         filename: scenePath,
                         status: "saved",
-                        message: `Saved ${scenePath} in ${projectSync.projectDirName ?? "project"}/ — runnable from Operate!`,
+                        message: `Saved ${scenePath} to your connected workspace — runnable from Operate!`,
                       });
-                      onStatusMessage?.(
-                        `Saved ${scenePath} to ${projectSync.projectDirName ?? "IDE folder"}/.`,
-                      );
+                      onStatusMessage?.(`Saved ${scenePath} to your local workspace.`);
                     } else if (res.conflict) {
                       setWriteScriptFeedback({
                         filename: scenePath,

@@ -520,6 +520,18 @@ def scaffold_connect_workspace(
         if not address and parsed_addr:
             resolved_address = parsed_addr
         has_live_credentials = True
+    elif overwrite:
+        existing_key_path = target_dir / "api-key.json"
+        if existing_key_path.is_file() and not existing_key_path.is_symlink():
+            try:
+                parsed_key, parsed_addr = parse_api_key_file_details(existing_key_path)
+            except MachineConnectionError:
+                parsed_key, parsed_addr = _PLACEHOLDER_KEY, None
+            if parsed_key != _PLACEHOLDER_KEY:
+                resolved_key = parsed_key
+                if not address and parsed_addr:
+                    resolved_address = parsed_addr
+                has_live_credentials = True
 
     if environment_file is not None:
         try:
@@ -528,7 +540,17 @@ def scaffold_connect_workspace(
         except (EnvironmentConfigError, OSError) as exc:
             raise ConnectKitError(f"Invalid environment file: {exc}") from exc
     else:
-        env_yaml_content = default_starter_environment_yaml()
+        existing_env_path = target_dir / "environment.yaml"
+        preserved_env: str | None = None
+        if overwrite and existing_env_path.is_file() and not existing_env_path.is_symlink():
+            try:
+                load_working_environment(existing_env_path)
+                preserved_env = existing_env_path.read_text(encoding="utf-8")
+            except (EnvironmentConfigError, OSError):
+                preserved_env = None
+        env_yaml_content = (
+            preserved_env if preserved_env is not None else default_starter_environment_yaml()
+        )
 
     robot_yaml_content: str | None = None
     if robot_config_file is not None:
