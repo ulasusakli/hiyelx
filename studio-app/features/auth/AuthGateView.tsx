@@ -77,6 +77,7 @@ export function AuthGateView({
   onContinueLocal,
   onOpenLegal,
   onOpenCommunity,
+  onOpenHome,
 }: {
   readonly runtimeEnv: StudioRuntimeEnv;
   readonly mode?: AuthScreenMode;
@@ -115,6 +116,7 @@ export function AuthGateView({
   readonly onContinueLocal: () => void;
   readonly onOpenLegal?: (doc: LegalDocKind) => void;
   readonly onOpenCommunity?: () => void;
+  readonly onOpenHome?: () => void;
 }) {
   const [screenMode, setScreenMode] = useState<AuthScreenMode>(mode);
   const [fullName, setFullName] = useState("");
@@ -324,15 +326,36 @@ export function AuthGateView({
       {/* Top Studio Chrome Bar — matches HIYELX Studio & LegalDocumentView rhythm */}
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#e2e5e9] bg-white/95 px-5 backdrop-blur-sm sm:px-8">
         <div className="flex items-center gap-2.5">
-          <HiyelxLogoMark size={26} />
-          <div className="flex items-baseline gap-2">
-            <span className="text-[13px] font-semibold tracking-[0.08em] text-[#111317]">
-              HIYELX
-            </span>
-            <span className="hidden font-mono text-[10.5px] font-medium text-slate-400 sm:inline">
-              STUDIO v2.0
-            </span>
-          </div>
+          {onOpenHome ? (
+            <button
+              type="button"
+              onClick={onOpenHome}
+              aria-label="Back to HIYELX Home"
+              className="flex items-center gap-2.5 rounded-lg transition hover:opacity-80"
+            >
+              <HiyelxLogoMark size={26} />
+              <div className="flex items-baseline gap-2">
+                <span className="text-[13px] font-semibold tracking-[0.08em] text-[#111317]">
+                  HIYELX
+                </span>
+                <span className="hidden font-mono text-[10.5px] font-medium text-slate-400 sm:inline">
+                  STUDIO v2.0
+                </span>
+              </div>
+            </button>
+          ) : (
+            <>
+              <HiyelxLogoMark size={26} />
+              <div className="flex items-baseline gap-2">
+                <span className="text-[13px] font-semibold tracking-[0.08em] text-[#111317]">
+                  HIYELX
+                </span>
+                <span className="hidden font-mono text-[10.5px] font-medium text-slate-400 sm:inline">
+                  STUDIO v2.0
+                </span>
+              </div>
+            </>
+          )}
           <span className="hidden h-4 w-px bg-[#e2e5e9] md:inline-block" aria-hidden="true" />
           <span className="hidden font-mono text-[10.5px] text-slate-500 md:inline">
             {displayOriginHost}/{screenMode}

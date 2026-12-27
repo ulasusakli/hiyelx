@@ -73,6 +73,19 @@ function looksLikeJwt(token: string): boolean {
   return parts.length === 3 && parts.every((p) => p.length > 0);
 }
 
+async function safeParseJsonRecord(resp: Response): Promise<Record<string, unknown>> {
+  const text = await resp.text();
+  if (!text.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return { message: text.slice(0, 220) };
+  }
+}
+
 function extractSupabaseError(data: Record<string, unknown>, fallback: string): string {
   const raw =
     data["msg"] ?? data["error_description"] ?? data["message"] ?? data["error"] ?? fallback;
@@ -80,7 +93,34 @@ function extractSupabaseError(data: Record<string, unknown>, fallback: string): 
   if (/profiles_username_key|duplicate key.*username/i.test(text)) {
     return "That @username is already taken. Please choose another handle.";
   }
+  if (/invalid path specified in request url/i.test(text)) {
+    return "Invalid Supabase URL configuration. Set VITE_SUPABASE_URL to your project root (https://<project-ref>.supabase.co) without /rest/v1 or /auth/v1.";
+  }
   return text || fallback;
+}
+
+export function normalizeSupabaseProjectUrl(raw: string): string {
+  let cleaned = raw.trim().replace(/^['"]+|['"]+$/g, "").trim();
+  if (!cleaned) return "";
+  if (!/^https?:\/\//i.test(cleaned) && /^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    if (parsed.hostname === "supabase.com" || parsed.hostname === "app.supabase.com") {
+      const match = /^\/(?:dashboard\/)?project\/([a-z0-9-]+)/i.exec(parsed.pathname);
+      if (match?.[1]) {
+        return `https://${match[1].toLowerCase()}.supabase.co`;
+      }
+      return "";
+    }
+    return parsed.origin;
+  } catch {
+    return "";
+  }
 }
 
 export function parseSupabaseOAuthHash(
@@ -94,10 +134,17 @@ export function parseSupabaseOAuthHash(
   return { accessToken };
 }
 
-export function resolveSupabaseEnvConfig(): SupabaseEnvConfig {
-  const env = (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
-  const url = (env?.["VITE_SUPABASE_URL"] ?? "").trim().replace(/\/+$/, "");
-  const anonKey = (env?.["VITE_SUPABASE_ANON_KEY"] ?? "").trim();
+export function resolveSupabaseEnvConfig(
+  envOverride?: Readonly<Record<string, string | undefined>>,
+): SupabaseEnvConfig {
+  const env =
+    envOverride ??
+    (import.meta as unknown as { readonly env?: Record<string, string | undefined> }).env;
+  const url = normalizeSupabaseProjectUrl(env?.["VITE_SUPABASE_URL"] ?? "");
+  const anonKey = (env?.["VITE_SUPABASE_ANON_KEY"] ?? "")
+    .trim()
+    .replace(/^['"]+|['"]+$/g, "")
+    .trim();
   return {
     url,
     anonKey,
@@ -158,8 +205,8 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
   private readonly anonKey: string;
 
   constructor(config: SupabaseEnvConfig) {
-    this.url = config.url;
-    this.anonKey = config.anonKey;
+    this.url = normalizeSupabaseProjectUrl(config.url) || config.url.trim().replace(/\/+$/, "");
+    this.anonKey = config.anonKey.trim().replace(/^['"]+|['"]+$/g, "").trim();
   }
 
   private headers(accessToken?: string | null): Record<string, string> {
@@ -255,7 +302,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
       method: "GET",
       headers: this.headers(accessToken),
     });
-    const data = (await resp.json()) as Record<string, unknown>;
+    const data = await safeParseJsonRecord(resp);
     if (!resp.ok) {
       return {
         ok: false,
@@ -309,7 +356,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         },
       }),
     });
-    const data = (await resp.json()) as Record<string, unknown>;
+    const data = await safeParseJsonRecord(resp);
     if (!resp.ok) {
       return {
         ok: false,
@@ -355,7 +402,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         password: input.password,
       }),
     });
-    const data = (await resp.json()) as Record<string, unknown>;
+    const data = await safeParseJsonRecord(resp);
     if (!resp.ok) {
       return {
         ok: false,

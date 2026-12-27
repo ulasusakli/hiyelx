@@ -9,6 +9,7 @@ import {
   evaluatePasswordRules,
   getVisibleMachinesForUser,
   getVisibleTeamsForUser,
+  normalizeSupabaseProjectUrl,
   removeWorkspaceMember,
   resolveStudioRuntimeEnv,
   sanitizeCommunityFiles,
@@ -17,7 +18,10 @@ import {
   type MachineFleetRecord,
 } from "@hiyelx/workspace-engine";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
-import { parseStudioLocation } from "../../features/routing/studioRouter.ts";
+import {
+  parseStudioLocation,
+  shouldShowLandingAtRoot,
+} from "../../features/routing/studioRouter.ts";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
 import { seedDemoWorkspaceInStorage } from "../helpers/seedDemoWorkspace.ts";
 
@@ -146,12 +150,27 @@ describe("ADR 0010 — Auth (/signin & /register + @username + Legal), Workspace
       appOrigin: "https://app.hiyelx.com",
     });
 
-    // 2. Supabase publishable key (`sb_publishable_...`) never sends invalid Bearer header &
+    // 2. Supabase URL normalization strips accidental /rest/v1, /auth/v1, quotes, or dashboard paths
+    //    so PostgREST PGRST125 ("Invalid path specified in request URL") can never occur.
+    expect(normalizeSupabaseProjectUrl("https://demo-project.supabase.co/rest/v1")).toBe(
+      "https://demo-project.supabase.co",
+    );
+    expect(normalizeSupabaseProjectUrl("https://demo-project.supabase.co/auth/v1/signup")).toBe(
+      "https://demo-project.supabase.co",
+    );
+    expect(normalizeSupabaseProjectUrl('"https://demo-project.supabase.co/"')).toBe(
+      "https://demo-project.supabase.co",
+    );
+    expect(
+      normalizeSupabaseProjectUrl("https://supabase.com/dashboard/project/xyzref123/settings/api"),
+    ).toBe("https://xyzref123.supabase.co");
+
+    // 3. Supabase publishable key (`sb_publishable_...`) never sends invalid Bearer header &
     //    HTTP errors on checkUsernameAvailable return `error` instead of falsely saying `taken`
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {
       const repo = new SupabaseControlPlane({
-        url: "https://demo-project.supabase.co",
+        url: "https://demo-project.supabase.co/rest/v1/",
         anonKey: "sb_publishable_demo_key_1234567890",
         enabled: true,
       });
@@ -164,7 +183,10 @@ describe("ADR 0010 — Auth (/signin & /register + @username + Legal), Workspace
       );
       const avail = await repo.checkUsernameAvailable("ulas_dev");
       expect(avail).toEqual({ status: "available" });
-      const [, reqInit] = fetchSpy.mock.calls[0]!;
+      const [reqUrl, reqInit] = fetchSpy.mock.calls[0]!;
+      expect(String(reqUrl)).toBe(
+        "https://demo-project.supabase.co/rest/v1/profiles?select=username&username=eq.ulas_dev&limit=1",
+      );
       const sentHeaders = (reqInit?.headers ?? {}) as Record<string, string>;
       expect(sentHeaders["apikey"]).toBe("sb_publishable_demo_key_1234567890");
       expect(sentHeaders["Authorization"]).toBeUndefined();
@@ -245,6 +267,58 @@ describe("ADR 0010 — Auth (/signin & /register + @username + Legal), Workspace
       );
     }
     expect(pwChecklist).toHaveTextContent("Strong");
+  });
+
+  it("renders the HIYELX product landing page for hiyelx.com / hiyelx.vercel.app and navigates cleanly to Sign In, Register, and Community", () => {
+    expect(shouldShowLandingAtRoot("cloud", "hiyelx.vercel.app")).toBe(true);
+    expect(shouldShowLandingAtRoot("cloud", "hiyelx.com")).toBe(true);
+    expect(shouldShowLandingAtRoot("cloud", "auth.hiyelx.com")).toBe(false);
+    expect(shouldShowLandingAtRoot("cloud", "app.hiyelx.com")).toBe(false);
+    expect(shouldShowLandingAtRoot("local", "localhost")).toBe(false);
+
+    const base = createDefaultWorkspacePlatformState(resolveStudioRuntimeEnv());
+    saveWorkspacePlatformState({
+      ...base,
+      session: { ...base.session, authenticated: false, profile: null },
+    });
+    window.history.replaceState(null, "", "/home");
+
+    render(<StudioApp />);
+
+    const home = screen.getByLabelText("HIYELX Product Home");
+    expect(home).toBeInTheDocument();
+    expect(home).toHaveTextContent("HIYELX Pulse");
+    expect(home).toHaveTextContent("HIYELX Forge");
+    expect(home).toHaveTextContent("HIYELX Shield");
+    expect(home).toHaveTextContent("HIYELX Bridge");
+    expect(home).toHaveTextContent("HIYELX Cortex");
+
+    // Interactive code & HAL/Shield tabs work on the hero card
+    fireEvent.click(screen.getByRole("tab", { name: "HAL & Shield" }));
+    expect(home).toHaveTextContent("Hardware E-Stop");
+
+    // Top-right Sign In button navigates cleanly to /signin
+    const header = home.querySelector("header")!;
+    fireEvent.click(within(header).getByRole("button", { name: "Sign In" }));
+    expect(screen.getByLabelText("HIYELX Authentication Gate")).toHaveAttribute(
+      "data-auth-screen",
+      "signin",
+    );
+    expect(window.location.pathname).toBe("/signin");
+
+    // Clicking the HIYELX logo in Sign In returns to Product Home
+    fireEvent.click(screen.getByRole("button", { name: "Back to HIYELX Home" }));
+    expect(screen.getByLabelText("HIYELX Product Home")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/");
+
+    // Top-right Get Started button navigates to /register
+    const homeHeader = screen.getByLabelText("HIYELX Product Home").querySelector("header")!;
+    fireEvent.click(within(homeHeader).getByRole("button", { name: /Get Started/ }));
+    expect(screen.getByLabelText("HIYELX Authentication Gate")).toHaveAttribute(
+      "data-auth-screen",
+      "register",
+    );
+    expect(window.location.pathname).toBe("/register");
   });
 
   it("removes redundant + Provision Machine & header Import YAML clutter and enforces Workspace -> Team -> User RBAC isolation", () => {

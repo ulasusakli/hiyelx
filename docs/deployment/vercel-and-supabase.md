@@ -13,13 +13,14 @@ HIYELX Runtime (`uv run hiyelx ...`) always remains **100% local-first** and nev
    - **Output Directory:** `apps/desktop/dist-cloud`
    - **SPA Rewrites:** `/signin`, `/register`, `/legal/*`, `/w/*`, `/community`, `/@*` all serve `index.html`.
 3. Configure Environment Variables in Vercel:
-   - `VITE_HIYELX_MODE=cloud` *(required for hosted auth gate)*
-   - `VITE_SUPABASE_URL` *(optional — leave blank for zero-DB preview mode)*
+   - `VITE_HIYELX_MODE=cloud` *(required for hosted landing page & auth gate)*
+   - `VITE_SUPABASE_URL` *(project root URL `https://<project-ref>.supabase.co`, without `/rest/v1` — leave blank for zero-DB preview mode)*
    - `VITE_SUPABASE_ANON_KEY` *(optional — supports both legacy JWT `anon` keys and modern `sb_publishable_...` keys)*
    - `VITE_AUTH_ORIGIN` *(optional — auto-detects your active Vercel `window.location.origin` when omitted)*
    - `VITE_APP_ORIGIN` *(optional — auto-detects your active Vercel `window.location.origin` when omitted)*
 
 Once deployed, the single Vercel project immediately serves:
+- `/` — HIYELX Product Landing Page (`hiyelx.com` / `hiyelx.vercel.app`) with top-right **Sign In** and **Get Started**
 - `/signin` — Sign In (Google OAuth + Email/Password)
 - `/register` — Register (Google + Email/Password + unique `@username` + HIYELX Legal consent)
 - `/legal/terms`, `/legal/privacy`, `/legal/agreement` — HIYELX Legal documents
@@ -27,7 +28,7 @@ Once deployed, the single Vercel project immediately serves:
 - `/community` — Open Robotics Community Hub
 - `/@<username>` and `/@<username>/<machine-slug>` — Developer Profiles & Machine Packages
 
-When DNS is ready, add **both** `app.hiyelx.com` and `auth.hiyelx.com` as custom domains on the same Vercel project; the router automatically opens `/signin` on `auth.hiyelx.com` and the Workspace console on `app.hiyelx.com`.
+When DNS is ready, add `hiyelx.com`, `auth.hiyelx.com`, and `app.hiyelx.com` as custom domains on the same Vercel project; the router automatically serves the product landing page on `hiyelx.com`, `/signin` on `auth.hiyelx.com`, and the Studio console on `app.hiyelx.com`.
 
 ---
 

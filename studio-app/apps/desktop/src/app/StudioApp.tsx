@@ -128,6 +128,7 @@ import {
   type AuthScreenMode,
 } from "../../../../features/auth/AuthGateView.tsx";
 import { LegalDocumentView } from "../../../../features/auth/LegalDocumentView.tsx";
+import { HomeLandingView } from "../../../../features/home/HomeLandingView.tsx";
 import {
   CommunityHubView,
   PublishMachineModal,
@@ -136,6 +137,7 @@ import {
 import {
   buildStudioPath,
   parseStudioLocation,
+  shouldShowLandingAtRoot,
   syncBrowserPath,
   type LegalDocKind,
 } from "../../../../features/routing/studioRouter.ts";
@@ -315,6 +317,17 @@ function StudioWorkbench() {
   const [activeLegalDoc, setActiveLegalDoc] = useState<LegalDocKind | null>(
     initialRoute.kind === "legal" ? initialRoute.doc : null,
   );
+  const [publicHomeOpen, setPublicHomeOpen] = useState<boolean>(() => {
+    if (initialRoute.kind === "home") return true;
+    if (
+      initialRoute.kind === "root" &&
+      typeof window !== "undefined" &&
+      shouldShowLandingAtRoot(runtimeEnv.mode, window.location.hostname)
+    ) {
+      return true;
+    }
+    return false;
+  });
   const [publicCommunityOpen, setPublicCommunityOpen] = useState<boolean>(
     initialRoute.kind === "community" ||
       initialRoute.kind === "developer_profile" ||
@@ -904,30 +917,44 @@ function StudioWorkbench() {
         return;
       }
       setActiveLegalDoc(null);
+      if (next.kind === "home") {
+        setPublicCommunityOpen(false);
+        setPublicHomeOpen(true);
+        return;
+      }
       if (next.kind === "signin" || next.kind === "register") {
         setPublicCommunityOpen(false);
+        setPublicHomeOpen(false);
         setAuthScreenMode(next.kind);
         return;
       }
       if (next.kind === "community") {
         setCommunitySubView({ kind: "explore" });
+        setPublicHomeOpen(false);
         setPublicCommunityOpen(true);
         setActiveView("community");
         return;
       }
       if (next.kind === "developer_profile") {
         setCommunitySubView({ kind: "profile", username: next.username });
+        setPublicHomeOpen(false);
         setPublicCommunityOpen(true);
         setActiveView("community");
         return;
       }
       if (next.kind === "community_machine") {
         setCommunitySubView({ kind: "package", username: next.username, slug: next.slug });
+        setPublicHomeOpen(false);
         setPublicCommunityOpen(true);
         setActiveView("community");
         return;
       }
       setPublicCommunityOpen(false);
+      if (next.kind === "root") {
+        setPublicHomeOpen(shouldShowLandingAtRoot(runtimeEnv.mode, window.location.hostname));
+      } else {
+        setPublicHomeOpen(false);
+      }
     }
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
@@ -1045,6 +1072,7 @@ function StudioWorkbench() {
   }
 
   function applyAuthenticatedOwner(nextSession: WorkspacePlatformState["session"]) {
+    setPublicHomeOpen(false);
     setPublicCommunityOpen(false);
     setActiveLegalDoc(null);
     setWorkspaceState((prev) => {
@@ -1178,6 +1206,7 @@ function StudioWorkbench() {
       authOrigin: runtimeEnv.authOrigin,
     });
     if (!result.ok) return result.error;
+    setPublicHomeOpen(false);
     setPublicCommunityOpen(false);
     setActiveLegalDoc(null);
     setWorkspaceState((prev) => {
@@ -1363,6 +1392,9 @@ function StudioWorkbench() {
 
   function handleSignOut() {
     setAccountMenuOpen(false);
+    setPublicHomeOpen(false);
+    setPublicCommunityOpen(false);
+    setAuthScreenMode("signin");
     setWorkspaceState((prev) => ({
       ...prev,
       session: {
@@ -1372,6 +1404,7 @@ function StudioWorkbench() {
         sessionOrigin: runtimeEnv.authOrigin,
       },
     }));
+    syncBrowserPath(buildStudioPath({ kind: "signin" }));
   }
 
   function handleCreateMachine(input: CreateMachineInput) {
@@ -3390,7 +3423,9 @@ function StudioWorkbench() {
           syncBrowserPath(
             workspaceState.session.authenticated
               ? buildStudioPath({ kind: "workspace", workspaceSlug: activeWorkspace.slug })
-              : buildStudioPath({ kind: authScreenMode }),
+              : publicHomeOpen
+                ? buildStudioPath({ kind: "root" })
+                : buildStudioPath({ kind: authScreenMode }),
           );
         }}
       />
@@ -3414,12 +3449,53 @@ function StudioWorkbench() {
         onForkToWorkspace={handleCreateMachineFromCommunity}
         onBackToWorkspace={() => {
           setPublicCommunityOpen(false);
-          syncBrowserPath(buildStudioPath({ kind: "signin" }));
+          if (
+            typeof window !== "undefined" &&
+            shouldShowLandingAtRoot(runtimeEnv.mode, window.location.hostname)
+          ) {
+            setPublicHomeOpen(true);
+            syncBrowserPath(buildStudioPath({ kind: "root" }));
+          } else {
+            syncBrowserPath(buildStudioPath({ kind: "signin" }));
+          }
         }}
         onRequireAuth={() => {
           setPublicCommunityOpen(false);
+          setPublicHomeOpen(false);
           setAuthScreenMode("signin");
           syncBrowserPath(buildStudioPath({ kind: "signin" }));
+        }}
+      />
+    );
+  }
+
+  if (publicHomeOpen && !workspaceState.session.authenticated) {
+    return (
+      <HomeLandingView
+        communityMachines={communityPackages}
+        authenticated={false}
+        onSignIn={() => {
+          setPublicHomeOpen(false);
+          setAuthScreenMode("signin");
+          syncBrowserPath(buildStudioPath({ kind: "signin" }));
+        }}
+        onRegister={() => {
+          setPublicHomeOpen(false);
+          setAuthScreenMode("register");
+          syncBrowserPath(buildStudioPath({ kind: "register" }));
+        }}
+        onOpenCommunity={() => {
+          setPublicHomeOpen(false);
+          handleOpenCommunity({ kind: "explore" });
+        }}
+        onInspectCommunityMachine={(username, slug) => {
+          setPublicHomeOpen(false);
+          handleOpenCommunity({ kind: "package", username, slug });
+        }}
+        onContinueLocal={handleContinueLocal}
+        onOpenLegal={(doc) => {
+          setActiveLegalDoc(doc);
+          syncBrowserPath(buildStudioPath({ kind: "legal", doc }));
         }}
       />
     );
@@ -3444,6 +3520,10 @@ function StudioWorkbench() {
           syncBrowserPath(buildStudioPath({ kind: "legal", doc }));
         }}
         onOpenCommunity={() => handleOpenCommunity({ kind: "explore" })}
+        onOpenHome={() => {
+          setPublicHomeOpen(true);
+          syncBrowserPath(buildStudioPath({ kind: "root" }));
+        }}
       />
     );
   }

@@ -11,6 +11,7 @@ export type LegalDocKind = "terms" | "privacy" | "agreement";
 
 export type StudioRouteMatch =
   | { readonly kind: "root" }
+  | { readonly kind: "home" }
   | { readonly kind: "signin" }
   | { readonly kind: "register" }
   | { readonly kind: "legal"; readonly doc: LegalDocKind }
@@ -19,6 +20,27 @@ export type StudioRouteMatch =
   | { readonly kind: "community_machine"; readonly username: string; readonly slug: string }
   | { readonly kind: "workspace"; readonly workspaceSlug: string }
   | { readonly kind: "machine"; readonly workspaceSlug: string; readonly machineSlug: string };
+
+/**
+ * Determines whether `/` should render the public HIYELX Product Landing Page (`hiyelx.com` /
+ * `hiyelx.vercel.app`) when unauthenticated rather than jumping directly to the Sign In gate.
+ * Dedicated `auth.*` and `app.*` subdomains go straight to the auth gate / workspace console.
+ */
+export function shouldShowLandingAtRoot(
+  mode: "local" | "cloud",
+  hostname = "",
+): boolean {
+  const cleanHost = hostname.trim().toLowerCase();
+  if (
+    cleanHost === "auth.hiyelx.com" ||
+    cleanHost.startsWith("auth.") ||
+    cleanHost === "app.hiyelx.com" ||
+    cleanHost.startsWith("app.")
+  ) {
+    return false;
+  }
+  return mode === "cloud";
+}
 
 export function parseStudioLocation(pathname: string, hostname = ""): StudioRouteMatch {
   const cleanHost = hostname.trim().toLowerCase();
@@ -29,6 +51,9 @@ export function parseStudioLocation(pathname: string, hostname = ""): StudioRout
       ? "/"
       : normalized;
 
+  if (stripped === "/home") {
+    return { kind: "home" };
+  }
   if (stripped === "/signin" || stripped === "/login") {
     return { kind: "signin" };
   }
@@ -93,6 +118,8 @@ export function parseStudioLocation(pathname: string, hostname = ""): StudioRout
 
 export function buildStudioPath(route: StudioRouteMatch): string {
   switch (route.kind) {
+    case "home":
+      return "/home";
     case "signin":
       return "/signin";
     case "register":
