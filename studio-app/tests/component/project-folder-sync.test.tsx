@@ -14,6 +14,11 @@ import {
 } from "@hiyelx/kinematics-engine";
 import { createMachineRecord } from "@hiyelx/workspace-engine";
 import { PythonConnectPanel } from "../../features/configuration/PythonConnectPanel.tsx";
+import {
+  CodeEditorStage,
+  CodeSidebar,
+  type CodeFileId,
+} from "../../features/configuration/CodeWorkspacePanel.tsx";
 import { OperateRightDrawer } from "../../features/kinematics/OperateRightDrawer.tsx";
 import {
   createBuiltinZeroPose,
@@ -24,6 +29,7 @@ import {
 import { createDefaultSharedScene } from "../../features/simulation/sceneTypes.ts";
 import {
   diffIncomingDiskSnapshot,
+  reconcileHiyelxV3IntoRobotYaml,
   reconcileInitialProjectSnapshot,
   type ProjectFolderSyncState,
 } from "../../features/shell/projectFolderSync.ts";
@@ -102,6 +108,16 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
           error: null,
           content: null,
         },
+        "hiyelx.yaml": {
+          name: "hiyelx.yaml",
+          exists: false,
+          sha256: null,
+          size_bytes: 0,
+          mtime_ns: null,
+          valid: false,
+          error: null,
+          content: null,
+        },
       },
       routes: [],
       scenes: [],
@@ -111,6 +127,7 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
       "robot.yaml": SAMPLE_ROBOT_YAML,
       "environment.yaml": 'schema_version: "2"\nkind: hiyelx.working_environment\nworkpieces: []\n',
       "poses.yaml": 'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n',
+      "hiyelx.yaml": 'schema_version: "3"\nparts: [{ id: main, role: main, components: [] }]\n',
     });
 
     expect(decisions).toEqual([
@@ -126,6 +143,7 @@ describe("ADR 0011 Phase A: Studio <-> IDE 2-Way Project Folder Sync", () => {
         },
       },
       { kind: "push_to_ide", filename: "poses.yaml" },
+      { kind: "push_to_ide", filename: "hiyelx.yaml" },
     ]);
   });
 
@@ -651,5 +669,185 @@ describe("ADR 0011 Phase B: poses.yaml, routes/*.yaml & Operate Project Scenes R
     expect(statusBanner).toHaveTextContent("HIYELX Scene 'Home & Wave' started...");
     fireEvent.click(within(statusBanner).getByRole("button", { name: "Stop active project run" }));
     expect(onStopRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps ONE single project root in Connect when synced, projects IDE hiyelx.yaml edits, and mirrors the IDE tree in Configure Code", async () => {
+    const parsed = validateRobotConfigYaml(SAMPLE_ROBOT_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    // 1. Editing hiyelx.yaml v3 in IDE projects physics_engine & robot name back to robot.yaml cleanly.
+    const editedV3 = `schema_version: "3"
+backend: sim
+physics_engine: mujoco
+machine:
+  id: uyas
+  name: Uyaş IDE V3
+parts:
+  - id: main
+    role: main
+    host: 127.0.0.1
+    components:
+      - id: arm-1
+        category: actuator
+        model: sim.arm
+        depends_on: []
+        settings:
+          arm-model: discobolus-a6
+`;
+    const projected = reconcileHiyelxV3IntoRobotYaml(editedV3, SAMPLE_ROBOT_YAML);
+    expect(projected.ok).toBe(true);
+    if (projected.ok) {
+      expect(projected.robotYaml).toContain("physics_engine: mujoco");
+      expect(projected.robotYaml).toContain("Uyaş IDE V3");
+    }
+    const invalidProjected = reconcileHiyelxV3IntoRobotYaml('schema_version: "1"\n', SAMPLE_ROBOT_YAML);
+    expect(invalidProjected.ok).toBe(false);
+
+    // 2. When synced to uyas-app/, Connect Step 2 stays IN-PLACE (no nested `uv init ... && cd ...`).
+    const onWrite = vi.fn(async () => ({ ok: true as const }));
+    const onRead = vi.fn(async (filename: string) => ({
+      ok: true as const,
+      content: `# live content of ${filename}\n`,
+      sha256: "sha-123",
+    }));
+
+    const syncState: ProjectFolderSyncState = {
+      enabled: true,
+      projectDirName: "uyas-app",
+      status: "synced",
+      lastDirection: "studio_to_ide",
+      lastSyncedFile: "hiyelx.yaml",
+      lastSyncedAt: "2026-12-27T22:30:00Z",
+      conflicts: [],
+      diskErrors: {},
+      scenes: [
+        {
+          id: "scenes/demo_scene.py::home_and_wave",
+          file: "scenes/demo_scene.py",
+          symbol: "home_and_wave",
+          name: "Home & Wave",
+          description: "Waves gently",
+          kind: "scene_fn",
+          line: 10,
+          is_async: true,
+          valid: true,
+          error: null,
+        },
+      ],
+      routes: [
+        {
+          path: "routes/pick-demo.yaml",
+          route_id: "pick-demo",
+          name: "Pick Demo",
+          step_count: 2,
+          profile: "s_curve",
+          valid: true,
+          error: null,
+          sha256: "abc",
+          mtime_ns: 100,
+        },
+      ],
+    };
+
+    render(
+      <PythonConnectPanel
+        machine={TEST_MACHINE}
+        robotConfig={parsed.config}
+        robotYaml={SAMPLE_ROBOT_YAML}
+        connectedOrigin="http://127.0.0.1:8765"
+        projectSync={syncState}
+        onWriteProjectFile={onWrite}
+      />,
+    );
+
+    const step2 = screen.getByLabelText("Step 2: Setup Python and IDE");
+    expect(step2.textContent).not.toContain("uv init ");
+    expect(step2.textContent).toContain("hiyelx connect init .");
+    expect(step2.textContent).toContain("uyas-app/");
+
+    // Save starter script directly into scenes/ so Operate discovers it!
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save pick_and_place.py to scenes folder" }),
+    );
+    await waitFor(() => {
+      expect(onWrite).toHaveBeenCalledWith("scenes/pick_and_place.py", expect.any(String), false);
+    });
+
+    cleanup();
+
+    // 3. Configure -> Code mirrors the real IDE root (`uyas-app/`), exposes poses.yaml + scenes/*.py + routes/*.yaml,
+    //    and reads & writes live IDE files directly!
+    let activeFile: CodeFileId = "robot_v2";
+    let activeIdePath: string | null = "scenes/demo_scene.py";
+    render(
+      <div>
+        <CodeSidebar
+          machineSlug="uyas"
+          activeFile={activeFile}
+          onSelectFile={(id) => {
+            activeFile = id;
+          }}
+          activeIdeFilePath={activeIdePath}
+          onSelectIdeFile={(p) => {
+            activeIdePath = p;
+          }}
+          projectSync={syncState}
+          savedRobotYaml={SAMPLE_ROBOT_YAML}
+          workingRobotYaml={SAMPLE_ROBOT_YAML}
+          schemaValid
+          dagValid
+          diagnostics={[]}
+        />
+        <CodeEditorStage
+          machineSlug="uyas"
+          activeFile={activeFile}
+          activeIdeFilePath={activeIdePath}
+          projectSync={syncState}
+          robotYaml={SAMPLE_ROBOT_YAML}
+          savedRobotYaml={SAMPLE_ROBOT_YAML}
+          graphYaml="nodes: []\n"
+          environmentYaml='schema_version: "2"\nkind: hiyelx.working_environment\n'
+          posesYaml='schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n'
+          compiledYamlV3={editedV3}
+          compiledJsonV3="{}"
+          pythonSdkCode="# sdk\n"
+          schemaValid
+          dagValid
+          diagnosticCount={0}
+          onYamlChange={vi.fn()}
+          onReadProjectFile={onRead}
+          onWriteProjectFile={onWrite}
+          onRevertYaml={vi.fn()}
+          onCopy={vi.fn()}
+          copiedKey={null}
+          onExport={vi.fn()}
+          onOpenEnvironmentInBuilder={vi.fn()}
+        />
+      </div>,
+    );
+
+    const tree = screen.getByRole("tree", { name: "Machine file organization tree" });
+    expect(tree).toHaveTextContent("uyas-app/");
+    expect(tree).toHaveTextContent("IDE synced");
+    expect(tree).toHaveTextContent("poses.yaml");
+    expect(tree).toHaveTextContent("scenes/demo_scene.py");
+    expect(tree).toHaveTextContent("routes/pick-demo.yaml");
+
+    await waitFor(() => {
+      const editor = screen.getByLabelText("IDE project file editor") as HTMLTextAreaElement;
+      expect(editor.value).toBe("# live content of scenes/demo_scene.py\n");
+    });
+
+    const editor = screen.getByLabelText("IDE project file editor") as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "# edited from Studio Code\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save to IDE" }));
+    await waitFor(() => {
+      expect(onWrite).toHaveBeenCalledWith(
+        "scenes/demo_scene.py",
+        "# edited from Studio Code\n",
+        true,
+      );
+    });
   });
 });

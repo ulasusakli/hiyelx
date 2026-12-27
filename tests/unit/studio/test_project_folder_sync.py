@@ -696,3 +696,100 @@ async def scene_long_wait(cell: RobotCell) -> None:
         )
         assert stopped_state["safe_stopped"] is True
 
+
+VALID_HIYELX_V3_YAML = """schema_version: "3"
+backend: sim
+physics_engine: mujoco
+machine:
+  id: iyke
+  name: Iyke Cell
+parts:
+  - id: main
+    role: main
+    host: 127.0.0.1
+    components:
+      - id: arm-1
+        category: actuator
+        model: sim.arm
+        depends_on: []
+        settings:
+          arm-model: discobolus-a6
+"""
+
+
+@pytest.mark.asyncio
+async def test_phase_b_hiyelx_yaml_sync_and_allowlisted_file_read(tmp_path: Path) -> None:
+    asset_root = _create_asset_root(tmp_path)
+    project_dir = tmp_path / "iyke-app"
+    project_dir.mkdir()
+    scenes_dir = project_dir / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "pick_task.py").write_text("# live scene\n", encoding="utf-8")
+
+    async with StudioHost(asset_root, project_dir=project_dir) as host:
+        token = _extract_token(host.launch_url)
+        files_url = f"{host.origin}/api/v1/project/files"
+
+        # Valid hiyelx.yaml v3 writes and appears in synced files snapshot.
+        ok_code, ok_doc, _ = await asyncio.to_thread(
+            _http_json,
+            files_url,
+            token=token,
+            method="POST",
+            payload={
+                "action": "write",
+                "filename": "hiyelx.yaml",
+                "content": VALID_HIYELX_V3_YAML,
+                "overwrite": True,
+            },
+        )
+        assert ok_code == 200
+        assert ok_doc["files"]["hiyelx.yaml"]["valid"] is True
+        assert (project_dir / "hiyelx.yaml").read_text(encoding="utf-8") == VALID_HIYELX_V3_YAML
+
+        # Invalid hiyelx.yaml fails closed (HTTP 400).
+        bad_code, _, _ = await asyncio.to_thread(
+            _http_json,
+            files_url,
+            token=token,
+            method="POST",
+            payload={
+                "action": "write",
+                "filename": "hiyelx.yaml",
+                "content": 'schema_version: "2"\nparts: []\n',
+                "overwrite": True,
+            },
+        )
+        assert bad_code == 400
+
+        # action="read" reads allowlisted scenes/*.py cleanly and rejects api-key.json / missing.
+        read_code, read_doc, _ = await asyncio.to_thread(
+            _http_json,
+            files_url,
+            token=token,
+            method="POST",
+            payload={"action": "read", "filename": "scenes/pick_task.py"},
+        )
+        assert read_code == 200
+        assert read_doc["read_file"]["name"] == "scenes/pick_task.py"
+        assert read_doc["read_file"]["content"] == "# live scene\n"
+
+        secret_code, _, _ = await asyncio.to_thread(
+            _http_json,
+            files_url,
+            token=token,
+            method="POST",
+            payload={"action": "read", "filename": "api-key.json"},
+        )
+        assert secret_code == 400
+
+        missing_code, _, _ = await asyncio.to_thread(
+            _http_json,
+            files_url,
+            token=token,
+            method="POST",
+            payload={"action": "read", "filename": "scenes/does_not_exist.py"},
+        )
+        assert missing_code == 404
+
+

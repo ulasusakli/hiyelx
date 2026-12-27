@@ -34,6 +34,7 @@ SYNCED_CONFIG_FILENAMES: Final[tuple[str, ...]] = (
     "robot.yaml",
     "environment.yaml",
     "poses.yaml",
+    "hiyelx.yaml",
 )
 _STARTER_PY_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.py$")
 _ROUTE_FILE_PATTERN: Final[re.Pattern[str]] = re.compile(
@@ -273,12 +274,38 @@ def serialize_saved_poses_yaml(poses: Sequence[Mapping[str, object]]) -> str:
     return yaml.safe_dump(doc, sort_keys=False)
 
 
+def _validate_hiyelx_manifest_v3(content: str) -> None:
+    """Validate structural integrity of a HIYELX `hiyelx.yaml` v3 machine manifest."""
+    try:
+        raw: object = yaml.safe_load(content)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML syntax: {exc}") from exc
+    if not isinstance(raw, Mapping):
+        raise ValueError("hiyelx.yaml root must be a YAML mapping.")
+    raw_map = cast(Mapping[object, object], raw)
+    if str(raw_map.get("schema_version")) != "3":
+        raise ValueError("hiyelx.yaml schema_version must be '3'.")
+    raw_parts = raw_map.get("parts")
+    if not isinstance(raw_parts, list) or len(cast(list[object], raw_parts)) == 0:
+        raise ValueError("hiyelx.yaml must declare at least one part in 'parts'.")
+    for idx, item in enumerate(cast(list[object], raw_parts)):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"hiyelx.yaml parts[{idx}] must be a mapping.")
+        part_map = cast(Mapping[object, object], item)
+        pid = part_map.get("id")
+        if not isinstance(pid, str) or not pid.strip():
+            raise ValueError(f"hiyelx.yaml parts[{idx}].id must be a non-empty string.")
+        comps = part_map.get("components")
+        if comps is not None and not isinstance(comps, list):
+            raise ValueError(f"hiyelx.yaml parts[{idx}].components must be a list.")
+
+
 def _validate_structured_content(
     filename: str,
     kind: _FileKind,
     content: str,
 ) -> tuple[bool, str | None]:
-    """Validate `robot.yaml`, `environment.yaml`, `poses.yaml`, or `routes/*.yaml`."""
+    """Validate synced config (`robot`/`environment`/`poses`/`hiyelx.yaml`) or `routes/*.yaml`."""
     if filename == "robot.yaml":
         try:
             load_robot_config_from_str(content)
@@ -294,6 +321,12 @@ def _validate_structured_content(
     if filename == "poses.yaml":
         try:
             parse_saved_poses_yaml(content)
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)[:200]
+        return True, None
+    if filename == "hiyelx.yaml":
+        try:
+            _validate_hiyelx_manifest_v3(content)
         except Exception as exc:  # noqa: BLE001
             return False, str(exc)[:200]
         return True, None
@@ -601,7 +634,12 @@ class LocalProjectSyncStore:
             return None
         return self._project_dir.name or "project"
 
-    def _inspect_file_locked(self, filename: str) -> dict[str, object]:
+    def _inspect_file_locked(
+        self,
+        filename: str,
+        *,
+        kind: _FileKind = "synced_config",
+    ) -> dict[str, object]:
         root = self._project_dir
         assert root is not None
         try:
@@ -641,7 +679,7 @@ class LocalProjectSyncStore:
                 "size_bytes": len(raw),
                 "valid": False,
             }
-        valid, err_msg = _validate_structured_content(filename, "synced_config", text)
+        valid, err_msg = _validate_structured_content(filename, kind, text)
         return {
             "content": text,
             "error": err_msg,
@@ -883,11 +921,21 @@ class LocalProjectSyncStore:
         *,
         schema_version: str = "1",
     ) -> dict[str, object]:
-        """Validate and atomically write one allowlisted file into the bound project directory."""
+        """Validate and execute one allowlisted read or atomic write inside the project folder."""
         if self._project_dir is None:
             raise ProjectSyncError("project_sync_disabled")
 
         raw_action = payload.get("action")
+        if raw_action == "read":
+            filename, kind = _validate_filename(payload.get("filename"))
+            with self._lock:
+                inspected = self._inspect_file_locked(filename, kind=kind)
+                if inspected.get("exists") is not True:
+                    raise ProjectSyncError("not_found")
+                snap = self.snapshot(schema_version=schema_version)
+                snap["read_file"] = inspected
+                return snap
+
         if raw_action != "write":
             raise ProjectSyncError("invalid_request")
 

@@ -1094,6 +1094,7 @@ export const projectFilesSnapshotSchema = z
     routes: z.array(projectRouteSummarySchema).default([]),
     scenes: z.array(projectSceneSummarySchema).default([]),
     written_file: writtenProjectFileSchema.optional(),
+    read_file: projectFileEntrySchema.optional(),
   })
   .strict();
 
@@ -1479,6 +1480,78 @@ export class StudioApiClient {
         response.status,
         "invalid_response",
         "Studio Host project files response failed strict schema validation.",
+      );
+    }
+    return parsed.data;
+  }
+
+  /**
+   * Reads one strictly allowlisted file (e.g. `scenes/*.py`, `routes/*.yaml`, `poses.yaml`)
+   * from the bound local IDE project folder (`POST /api/v1/project/files` `action: "read"`).
+   */
+  async readProjectFile(
+    filename: string,
+    signal?: AbortSignal,
+  ): Promise<ProjectFilesSnapshot> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.origin}/api/v1/project/files`, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          [CAPABILITY_HEADER]: this.capability,
+        },
+        body: JSON.stringify({
+          action: "read",
+          filename,
+        }),
+        signal,
+      });
+    } catch {
+      throw new StudioApiError(
+        0,
+        "host_disconnected",
+        "Could not reach local Studio Host project folder sync bridge.",
+      );
+    }
+
+    let document: unknown;
+    try {
+      document = await response.json();
+    } catch {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host project sync returned a non-JSON response.",
+      );
+    }
+
+    if (!response.ok) {
+      const parsedError = hostErrorEnvelopeSchema.safeParse(document);
+      if (parsedError.success) {
+        throw new StudioApiError(
+          response.status,
+          parsedError.data.error.code,
+          parsedError.data.error.message,
+        );
+      }
+      throw new StudioApiError(
+        response.status,
+        "application_error",
+        `Studio Host returned HTTP ${response.status}.`,
+      );
+    }
+
+    const parsed = projectFilesSnapshotSchema.safeParse(document);
+    if (!parsed.success) {
+      throw new StudioApiError(
+        response.status,
+        "invalid_response",
+        "Studio Host project file read response failed strict schema validation.",
       );
     }
     return parsed.data;

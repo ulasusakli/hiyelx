@@ -210,6 +210,7 @@ import {
 import {
   INITIAL_PROJECT_FOLDER_SYNC_STATE,
   diffIncomingDiskSnapshot,
+  reconcileHiyelxV3IntoRobotYaml,
   reconcileInitialProjectSnapshot,
   type ProjectFileConflict,
   type ProjectFolderSyncState,
@@ -683,6 +684,8 @@ function StudioWorkbench() {
   const sharedSceneRef = useRef(sharedScene);
   sharedSceneRef.current = sharedScene;
   const effectiveRobotConfigRef = useRef<RobotConfig | null>(null);
+  const compiledYamlV3Ref = useRef<string>("");
+  const suppressNextHiyelxPushRef = useRef(false);
   const customDesignsRef = useRef(customDesigns);
   customDesignsRef.current = customDesigns;
   const activeMachineRecordRef = useRef(activeMachineRecord);
@@ -990,10 +993,14 @@ function StudioWorkbench() {
       const currentRobotValid = validateRobotConfigYaml(currentRobotYaml).ok;
       const currentEnvYaml = serializeEnvironmentYaml(sharedSceneRef.current);
       const currentPosesYaml = readCurrentPosesYamlForActiveMachine();
+      const currentHiyelxYaml = compiledYamlV3Ref.current.trim()
+        ? compiledYamlV3Ref.current
+        : null;
       const studioContents: Record<SyncedProjectFilename, string | null> = {
         "robot.yaml": currentRobotValid ? currentRobotYaml : null,
         "environment.yaml": currentEnvYaml,
         "poses.yaml": currentPosesYaml,
+        "hiyelx.yaml": currentHiyelxYaml,
       };
 
       const decisions = reconcileInitialProjectSnapshot(snapshot, studioContents);
@@ -1132,6 +1139,22 @@ function StudioWorkbench() {
               })
               .catch(() => {});
             appliedFile = "poses.yaml";
+          } else if (change.filename === "hiyelx.yaml") {
+            const projected = reconcileHiyelxV3IntoRobotYaml(
+              change.content,
+              workingRobotYamlRef.current,
+            );
+            if (!projected.ok) {
+              nextDiskErrors["hiyelx.yaml"] = projected.error;
+              continue;
+            }
+            knownProjectShaRef.current["hiyelx.yaml"] = change.sha256;
+            lastSyncedProjectContentRef.current["hiyelx.yaml"] = change.content;
+            suppressNextHiyelxPushRef.current = true;
+            handleYamlChange(projected.robotYaml);
+            setSavedRobotYaml(projected.robotYaml);
+            setSavedConfigRevision((prev) => prev + 1);
+            appliedFile = "hiyelx.yaml";
           }
         }
 
@@ -1234,6 +1257,18 @@ function StudioWorkbench() {
             }
           }
         }
+        if (validation.ok && !conflicted.has("hiyelx.yaml")) {
+          if (suppressNextHiyelxPushRef.current) {
+            suppressNextHiyelxPushRef.current = false;
+            lastSyncedProjectContentRef.current["hiyelx.yaml"] = compiledYamlV3Ref.current;
+          } else {
+            const v3Text = compiledYamlV3Ref.current;
+            const prevV3 = lastSyncedProjectContentRef.current["hiyelx.yaml"] ?? "";
+            if (v3Text.trim() && v3Text.trim() !== prevV3.trim()) {
+              candidates.push({ filename: "hiyelx.yaml", content: v3Text });
+            }
+          }
+        }
 
         for (const item of candidates) {
           if (cancelled) return;
@@ -1309,6 +1344,7 @@ function StudioWorkbench() {
     validation.ok,
     sharedScene,
     posesLocalRevision,
+    activeMachineRecord,
   ]);
   // Feed live machine updates into Observe -> Monitor multi-joint ring buffer & Auto-Diagnostics
   useEffect(() => {
@@ -1553,6 +1589,7 @@ function StudioWorkbench() {
       workspaceState.locations,
     ],
   );
+  compiledYamlV3Ref.current = compiledYamlV3;
 
   const compiledJsonV3 = useMemo(
     () =>
@@ -3911,6 +3948,27 @@ function StudioWorkbench() {
             poses: serializePosesForHost(parsedPoses.poses),
           })
           .catch(() => {});
+      } else if (filename === "hiyelx.yaml") {
+        const projected = reconcileHiyelxV3IntoRobotYaml(
+          conflict.diskContent,
+          workingRobotYamlRef.current,
+        );
+        if (!projected.ok) {
+          setProjectSyncState((prev) => ({
+            ...prev,
+            diskErrors: {
+              ...prev.diskErrors,
+              "hiyelx.yaml": projected.error,
+            },
+          }));
+          return;
+        }
+        knownProjectShaRef.current["hiyelx.yaml"] = conflict.diskSha256;
+        lastSyncedProjectContentRef.current["hiyelx.yaml"] = conflict.diskContent;
+        suppressNextHiyelxPushRef.current = true;
+        handleYamlChange(projected.robotYaml);
+        setSavedRobotYaml(projected.robotYaml);
+        setSavedConfigRevision((prev) => prev + 1);
       }
       setProjectSyncState((prev) => {
         const remaining = prev.conflicts.filter((c) => c.filename !== filename);
@@ -3934,8 +3992,10 @@ function StudioWorkbench() {
         ? workingRobotYamlRef.current
         : filename === "environment.yaml"
           ? serializeEnvironmentYaml(sharedSceneRef.current)
-          : (readCurrentPosesYamlForActiveMachine() ??
-            'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n');
+          : filename === "hiyelx.yaml"
+            ? compiledYamlV3Ref.current
+            : (readCurrentPosesYamlForActiveMachine() ??
+              'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n');
     try {
       const res = await client.writeProjectFile({
         filename,
@@ -3968,6 +4028,53 @@ function StudioWorkbench() {
         },
       }));
     }
+  }
+
+  async function handleReadProjectFile(filename: string): Promise<{
+    readonly ok: boolean;
+    readonly content?: string;
+    readonly sha256?: string | null;
+    readonly error?: string;
+  }> {
+    const client = apiClientRef.current;
+    if (!client || !projectSyncStateRef.current.enabled) {
+      return { ok: false, error: "Local project folder sync is not active." };
+    }
+    try {
+      const res = await client.readProjectFile(filename);
+      const entry = res.read_file;
+      if (!entry || entry.content === null) {
+        return { ok: false, error: entry?.error ?? `Could not read ${filename}.` };
+      }
+      return { ok: true, content: entry.content, sha256: entry.sha256 };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : `Could not read ${filename}.`,
+      };
+    }
+  }
+
+  function handleApplyPosesYamlFromCode(
+    yamlText: string,
+  ): { readonly ok: boolean; readonly error?: string } {
+    const ctx = resolveActivePoseChainContext();
+    if (!ctx) return { ok: false, error: "No active robot kinematic chain available." };
+    const parsed = parsePosesYaml(yamlText, ctx.chain, ctx.archetype);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    persistSavedPoses(activeMachineIdRef.current, parsed.poses);
+    setPosesExternalRevision((prev) => prev + 1);
+    setPosesLocalRevision((prev) => prev + 1);
+    const client = apiClientRef.current;
+    if (client && connectedOrigin) {
+      void client
+        .sendMachineCommand({
+          action: "sync_named_poses",
+          poses: serializePosesForHost(parsed.poses),
+        })
+        .catch(() => {});
+    }
+    return { ok: true };
   }
 
   async function handleWriteProjectFile(
@@ -4925,6 +5032,14 @@ function StudioWorkbench() {
             graphYaml={currentGraphYaml}
             compiledYamlV3={compiledYamlV3}
             compiledJsonV3={compiledJsonV3}
+            posesYaml={
+              readCurrentPosesYamlForActiveMachine() ??
+              'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n'
+            }
+            onApplyPosesYaml={handleApplyPosesYamlFromCode}
+            projectSync={projectSyncState}
+            onReadProjectFile={handleReadProjectFile}
+            onWriteProjectFile={handleWriteProjectFile}
             environmentScene={sharedScene}
             onChangeEnvironmentScene={setSharedScene}
             favoriteTemplateIds={workspaceState.favoriteTemplateIds ?? []}

@@ -84,6 +84,7 @@ import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
+import type { ProjectFolderSyncState } from "../shell/projectFolderSync.ts";
 import { AutomationInspectorPanel } from "./AutomationInspectorPanel.tsx";
 import {
   CodeEditorStage,
@@ -239,6 +240,11 @@ export function MachineConfigurationStudio({
   graphYaml,
   compiledYamlV3,
   compiledJsonV3,
+  posesYaml = 'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n',
+  onApplyPosesYaml,
+  projectSync = null,
+  onReadProjectFile,
+  onWriteProjectFile,
   environmentScene,
   onChangeEnvironmentScene,
   favoriteTemplateIds = [],
@@ -317,6 +323,24 @@ export function MachineConfigurationStudio({
   readonly graphYaml: string;
   readonly compiledYamlV3: string;
   readonly compiledJsonV3: string;
+  readonly posesYaml?: string;
+  readonly onApplyPosesYaml?: (
+    yamlText: string,
+  ) => { readonly ok: boolean; readonly error?: string };
+  readonly projectSync?: ProjectFolderSyncState | null;
+  readonly onReadProjectFile?: (
+    filename: string,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly content?: string;
+    readonly sha256?: string | null;
+    readonly error?: string;
+  }>;
+  readonly onWriteProjectFile?: (
+    filename: string,
+    content: string,
+    overwrite?: boolean,
+  ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }>;
   readonly environmentScene: SharedSimulationScene;
   readonly onChangeEnvironmentScene: (next: SharedSimulationScene) => void;
   readonly favoriteTemplateIds?: readonly string[];
@@ -441,6 +465,7 @@ export function MachineConfigurationStudio({
   const [catalogDefaultFolderId, setCatalogDefaultFolderId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [activeIdeFilePath, setActiveIdeFilePath] = useState<string | null>(null);
 
   const prevInitialModeRef = useRef<MachineConfigMode>(initialMode);
   useEffect(() => {
@@ -1558,6 +1583,9 @@ export function MachineConfigurationStudio({
             machineSlug={machine.slug}
             activeFile={codeTab}
             onSelectFile={setCodeTab}
+            activeIdeFilePath={activeIdeFilePath}
+            onSelectIdeFile={setActiveIdeFilePath}
+            projectSync={projectSync}
             savedRobotYaml={savedRobotYaml}
             workingRobotYaml={robotYaml}
             schemaValid={robotConfig !== null}
@@ -2962,10 +2990,13 @@ export function MachineConfigurationStudio({
           <CodeEditorStage
             machineSlug={machine.slug}
             activeFile={codeTab}
+            activeIdeFilePath={activeIdeFilePath}
+            projectSync={projectSync}
             robotYaml={robotYaml}
             savedRobotYaml={savedRobotYaml}
             graphYaml={graphYaml}
             environmentYaml={environmentYaml}
+            posesYaml={posesYaml}
             environmentScene={environmentScene}
             compiledYamlV3={compiledYamlV3}
             compiledJsonV3={compiledJsonV3}
@@ -2980,6 +3011,19 @@ export function MachineConfigurationStudio({
               onChangeEnvironmentScene(nextScene);
               setStatusBanner("Updated Working Environment from environment.yaml.");
             }}
+            {...(onApplyPosesYaml
+              ? {
+                  onApplyPosesYaml: (yamlText: string) => {
+                    const res = onApplyPosesYaml(yamlText);
+                    if (res.ok) {
+                      setStatusBanner("Updated Quick Locations & poses.yaml.");
+                    }
+                    return res;
+                  },
+                }
+              : {})}
+            {...(onReadProjectFile ? { onReadProjectFile } : {})}
+            {...(onWriteProjectFile ? { onWriteProjectFile } : {})}
             onRevertYaml={() => {
               onYamlChange(savedRobotYaml);
               setStatusBanner("Reverted robot.yaml to last saved disk state.");

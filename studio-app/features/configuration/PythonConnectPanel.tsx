@@ -374,21 +374,28 @@ export function PythonConnectPanel({
   );
 
   const scriptFilename = `${machine.slug.replace(/[^a-z0-9_]+/gi, "_").replace(/^_+|_+$/g, "") || "machine_cli"}.py`;
+  const appDirName = `${machine.slug}-app`;
   const envSetupCommand = useMemo(() => {
-    const appDir = `${machine.slug}-app`;
     const safeMachineName = machine.name.replace(/"/g, '\\"');
     const initCmd =
       installSource === "local"
         ? `uv run hiyelx connect init . --machine-name "${safeMachineName}" --install-source local --local-path /path/to/hiyelx --overwrite`
         : `uv run hiyelx connect init . --machine-name "${safeMachineName}" --install-source ${installSource} --overwrite`;
+
+    // When StudioHost is already bound to a local project directory, NEVER tell the engineer to
+    // `uv init <slug>-app && cd <slug>-app` into a nested subfolder — keep ONE unified project root!
+    if (projectSync?.enabled) {
+      return initCmd;
+    }
+
     if (installSource === "local") {
-      return `uv init ${appDir} && cd ${appDir} && uv add --editable /path/to/hiyelx && ${initCmd}`;
+      return `uv init ${appDirName} && cd ${appDirName} && uv add --editable /path/to/hiyelx && ${initCmd}`;
     }
     if (installSource === "pypi") {
-      return `uv init ${appDir} && cd ${appDir} && uv add hiyelx && ${initCmd}`;
+      return `uv init ${appDirName} && cd ${appDirName} && uv add hiyelx && ${initCmd}`;
     }
-    return `uv init ${appDir} && cd ${appDir} && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git" && ${initCmd}`;
-  }, [installSource, machine.name, machine.slug]);
+    return `uv init ${appDirName} && cd ${appDirName} && uv add "hiyelx @ git+https://github.com/ulasusakli/hiyelx.git" && ${initCmd}`;
+  }, [appDirName, installSource, machine.name, projectSync?.enabled]);
 
   const pyprojectTomlContent = useMemo(
     () => buildConnectPyprojectToml(machine.slug, machine.name, installSource),
@@ -1563,8 +1570,8 @@ if __name__ == "__main__":
                   </pre>
                   <div className="border-t border-slate-800/90 bg-[#0b0e13] px-3.5 py-2 font-mono text-[10px] text-slate-400">
                     {hostLaunchMode === "zero_install"
-                      ? "Runs immediately in any empty folder via uvx — automatically writes api-key.json."
-                      : "Use \"No Install (uvx)\" if hiyelx isn't installed in this folder yet."}
+                      ? `Run inside your project folder (${appDirName}/) — StudioHost binds THIS directory and writes api-key.json here.`
+                      : `Run inside your project folder (${appDirName}/) — robot.yaml, environment.yaml, poses.yaml & hiyelx.yaml sync to THIS folder.`}
                   </div>
                 </div>
 
@@ -1673,7 +1680,9 @@ if __name__ == "__main__":
             <div className="overflow-hidden rounded-xl border border-[#1e293b] bg-[#0f1217]">
               <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-2">
                 <span className="font-mono text-[10.5px] text-slate-400">
-                  Scaffold project + install SDK ({installSource})
+                  {projectSync?.enabled
+                    ? `Optional in-place scaffold inside ${projectSync.projectDirName ?? "project"}/ (no nested subfolder)`
+                    : `Create ONE project folder (${appDirName}/) + install SDK (${installSource})`}
                 </span>
                 <button
                   type="button"
@@ -1692,6 +1701,11 @@ if __name__ == "__main__":
               <pre className="overflow-x-auto px-4 py-3 font-mono text-[11px] leading-relaxed text-slate-100">
                 {envSetupCommand}
               </pre>
+              <div className="border-t border-slate-800/90 bg-[#0b0e13] px-3.5 py-2 font-mono text-[10px] text-slate-400">
+                {projectSync?.enabled
+                  ? `Open ${projectSync.projectDirName ?? "this folder"}/ directly in ${activeIdeGuide.label} — all configs, api-key.json, routes/ & scenes/ stay in this ONE folder.`
+                  : `Then run Step 01 StudioHost from inside ${appDirName}/ so api-key.json and 2-way IDE sync share this exact folder.`}
+              </div>
             </div>
 
             {/* Live Bidirectional Studio <-> IDE Project Folder Sync Status (ADR 0011 Phase A) */}
@@ -1711,19 +1725,21 @@ if __name__ == "__main__":
                   <span className="font-mono text-[10px] text-emerald-700">
                     {projectSync.lastSyncedFile
                       ? `${projectSync.lastDirection === "ide_to_studio" ? "IDE → Studio" : "Studio → IDE"} · ${projectSync.lastSyncedFile}`
-                      : "robot.yaml, environment.yaml & poses.yaml auto-synced"}
+                      : "robot.yaml, environment.yaml, poses.yaml & hiyelx.yaml synced"}
                   </span>
                 </div>
                 <p className="text-[11px] leading-relaxed text-emerald-900/80">
-                  Changes in <strong className="font-semibold">Configure</strong>,{" "}
-                  <strong className="font-semibold">Working Environment</strong>, or{" "}
-                  <strong className="font-semibold">Quick Locations</strong> automatically update{" "}
+                  <strong className="font-semibold">Single IDE Root:</strong>{" "}
                   <code className="font-mono">robot.yaml</code>,{" "}
-                  <code className="font-mono">environment.yaml</code> &amp;{" "}
-                  <code className="font-mono">poses.yaml</code> — and{" "}
-                  <code className="font-mono">scenes/*.py</code> ({projectSync.scenes.length}) +{" "}
-                  <code className="font-mono">routes/*.yaml</code> ({projectSync.routes.length}) are
-                  runnable live from <strong className="font-semibold">Operate</strong>.
+                  <code className="font-mono">environment.yaml</code>,{" "}
+                  <code className="font-mono">poses.yaml</code> &amp;{" "}
+                  <code className="font-mono">hiyelx.yaml</code> stay 2-way synced inside{" "}
+                  <code className="font-mono font-semibold">
+                    {projectSync.projectDirName ?? "project"}/
+                  </code>{" "}
+                  — and <code className="font-mono">scenes/*.py</code> ({projectSync.scenes.length})
+                  + <code className="font-mono">routes/*.yaml</code> ({projectSync.routes.length})
+                  run live in <strong className="font-semibold">Operate</strong>.
                 </p>
 
                 {projectSync.conflicts.map((conflict) => (
@@ -2150,6 +2166,59 @@ if __name__ == "__main__":
                 writeScriptFeedback.status === "exists"
                   ? `Overwrite ${activeTemplate.filename}`
                   : `Save to ${projectSync.projectDirName ?? "IDE"}/`}
+              </button>
+            )}
+            {projectSync?.enabled && onWriteProjectFile && (
+              <button
+                type="button"
+                disabled={writingToIde}
+                aria-label={`Save ${activeTemplate.filename} to scenes folder`}
+                title={`Save as scenes/${activeTemplate.filename} so Operate discovers and runs it directly`}
+                onClick={() => {
+                  void (async () => {
+                    const scenePath = `scenes/${activeTemplate.filename}`;
+                    setWritingToIde(true);
+                    const forceOverwrite =
+                      writeScriptFeedback?.filename === scenePath &&
+                      writeScriptFeedback.status === "exists";
+                    const res = await onWriteProjectFile(
+                      scenePath,
+                      activeTemplate.code,
+                      forceOverwrite,
+                    );
+                    setWritingToIde(false);
+                    if (res.ok) {
+                      setProgress((p) => ({ ...p, script: true }));
+                      setWriteScriptFeedback({
+                        filename: scenePath,
+                        status: "saved",
+                        message: `Saved ${scenePath} in ${projectSync.projectDirName ?? "project"}/ — runnable from Operate!`,
+                      });
+                      onStatusMessage?.(
+                        `Saved ${scenePath} to ${projectSync.projectDirName ?? "IDE folder"}/.`,
+                      );
+                    } else if (res.conflict) {
+                      setWriteScriptFeedback({
+                        filename: scenePath,
+                        status: "exists",
+                        message: `${scenePath} already exists — click again to overwrite.`,
+                      });
+                    } else {
+                      setWriteScriptFeedback({
+                        filename: scenePath,
+                        status: "error",
+                        message: res.error ?? `Could not write ${scenePath}.`,
+                      });
+                    }
+                  })();
+                }}
+                className={studioButtonClass("secondary", "xs")}
+              >
+                <FolderCode className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                {writeScriptFeedback?.filename === `scenes/${activeTemplate.filename}` &&
+                writeScriptFeedback.status === "exists"
+                  ? `Overwrite scenes/${activeTemplate.filename}`
+                  : "Save to scenes/"}
               </button>
             )}
             <button

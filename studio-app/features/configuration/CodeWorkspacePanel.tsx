@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   BookOpen,
+  Bookmark,
   Box,
   Check,
   CheckCircle2,
@@ -12,14 +13,17 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
+  FolderCode,
   GitCompare,
   Moon,
   Network,
   PanelRightClose,
   RotateCcw,
+  Save,
   Search,
   Sun,
   Terminal,
+  Waypoints,
   Wrench,
   X,
 } from "lucide-react";
@@ -31,6 +35,7 @@ import {
 } from "@hiyelx/code-editor";
 import { computeLineDiff, type ConfigValidationDiagnostic } from "@hiyelx/config-engine";
 import { STUDIO_DOCS_URL, studioButtonClass, studioCardClass, StudioTabBar } from "@hiyelx/ui";
+import type { ProjectFolderSyncState } from "../shell/projectFolderSync.ts";
 import {
   getSceneZones,
   parseEnvironmentYaml,
@@ -44,10 +49,11 @@ import { buildRobotPreviewFromYaml } from "./urdfPreview.ts";
 
 export type CodeFileId =
   | "robot_v2"
+  | "environment_yaml"
+  | "poses_yaml"
   | "machine_v3_yaml"
   | "machine_v3_json"
   | "graph_yaml"
-  | "environment_yaml"
   | "python_sdk"
   | "diff";
 
@@ -69,13 +75,35 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
   robot_v2: {
     id: "robot_v2",
     filename: "robot.yaml",
-    relativePath: "robot/robot.yaml",
+    relativePath: "robot.yaml",
     tag: "source",
     language: "YAML",
     editorLanguage: "yaml",
     editable: true,
     description:
-      "Primary machine configuration synced bidirectionally with Builder, Topology, and Operate.",
+      "Primary machine configuration synced 2-way with your IDE folder, Builder, and Operate.",
+  },
+  environment_yaml: {
+    id: "environment_yaml",
+    filename: "environment.yaml",
+    relativePath: "environment.yaml",
+    tag: "scene",
+    language: "YAML",
+    editorLanguage: "yaml",
+    editable: true,
+    description:
+      "Working environment (zones, conveyors, workpieces, obstacles) synced 2-way with IDE & Operate.",
+  },
+  poses_yaml: {
+    id: "poses_yaml",
+    filename: "poses.yaml",
+    relativePath: "poses.yaml",
+    tag: "poses",
+    language: "YAML",
+    editorLanguage: "yaml",
+    editable: true,
+    description:
+      "Portable Saved Poses (Quick Locations) synced 2-way between Operate, IDE Git, and cell.poses.",
   },
   machine_v3_yaml: {
     id: "machine_v3_yaml",
@@ -86,7 +114,7 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
     editorLanguage: "yaml",
     editable: false,
     description:
-      "Compiled multi-part v3 fleet manifest bundling parts, services, triggers, and jobs.",
+      "Compiled multi-part v3 fleet manifest synced to your IDE folder (IDE edits reflect live in Studio & Operate).",
   },
   machine_v3_json: {
     id: "machine_v3_json",
@@ -101,28 +129,17 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
   graph_yaml: {
     id: "graph_yaml",
     filename: "graph.yaml",
-    relativePath: "robot/graph.yaml",
+    relativePath: "graph.yaml",
     tag: "dag",
     language: "YAML",
     editorLanguage: "yaml",
     editable: false,
     description: "Auto-generated Builder topology nodes, depends_on edges, and data channels.",
   },
-  environment_yaml: {
-    id: "environment_yaml",
-    filename: "environment.yaml",
-    relativePath: "environment/environment.yaml",
-    tag: "scene",
-    language: "YAML",
-    editorLanguage: "yaml",
-    editable: true,
-    description:
-      "Editable working environment (zones, conveyors, workpieces, obstacles) synced live to Operate.",
-  },
   python_sdk: {
     id: "python_sdk",
     filename: "machine_sdk.py",
-    relativePath: "sdk/machine_sdk.py",
+    relativePath: "machine_sdk.py",
     tag: "py",
     language: "Python",
     editorLanguage: "python",
@@ -254,6 +271,8 @@ function fileIcon(id: CodeFileId) {
     case "robot_v2":
     case "machine_v3_yaml":
       return FileCode2;
+    case "poses_yaml":
+      return Bookmark;
     case "machine_v3_json":
       return Code2;
     case "graph_yaml":
@@ -271,6 +290,9 @@ export interface CodeSidebarProps {
   readonly machineSlug: string;
   readonly activeFile: CodeFileId;
   readonly onSelectFile: (id: CodeFileId) => void;
+  readonly activeIdeFilePath?: string | null;
+  readonly onSelectIdeFile?: (relPath: string | null) => void;
+  readonly projectSync?: ProjectFolderSyncState | null;
   readonly savedRobotYaml: string;
   readonly workingRobotYaml: string;
   readonly schemaValid: boolean;
@@ -283,6 +305,9 @@ export function CodeSidebar({
   machineSlug,
   activeFile,
   onSelectFile,
+  activeIdeFilePath = null,
+  onSelectIdeFile,
+  projectSync = null,
   savedRobotYaml,
   workingRobotYaml,
   schemaValid,
@@ -304,19 +329,31 @@ export function CodeSidebar({
     return { added, removed, dirty: added > 0 || removed > 0 };
   }, [savedRobotYaml, workingRobotYaml]);
 
+  const isIdeSynced = Boolean(projectSync?.enabled);
+  const rootDisplayName =
+    isIdeSynced && projectSync?.projectDirName ? projectSync.projectDirName : machineSlug;
+
+  const uniqueSceneFiles = useMemo(() => {
+    if (!projectSync?.enabled) return [] as readonly string[];
+    return Array.from(new Set(projectSync.scenes.map((s) => s.file))).sort();
+  }, [projectSync]);
+
   const generatedIds: readonly CodeFileId[] = environmentEditable
-    ? ["machine_v3_yaml", "machine_v3_json", "graph_yaml", "python_sdk"]
-    : ["machine_v3_yaml", "machine_v3_json", "graph_yaml", "environment_yaml", "python_sdk"];
+    ? ["machine_v3_json", "graph_yaml", "python_sdk"]
+    : ["machine_v3_json", "graph_yaml", "environment_yaml", "python_sdk"];
 
   function renderFileButton(id: CodeFileId, trailing: ReactNode) {
     const meta = CODE_FILE_DESCRIPTORS[id];
     const Icon = fileIcon(id);
-    const active = activeFile === id;
+    const active = activeIdeFilePath === null && activeFile === id;
     return (
       <button
         key={id}
         type="button"
-        onClick={() => onSelectFile(id)}
+        onClick={() => {
+          onSelectIdeFile?.(null);
+          onSelectFile(id);
+        }}
         className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
           active
             ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
@@ -338,17 +375,29 @@ export function CodeSidebar({
   return (
     <div className="flex-1 space-y-4 overflow-y-auto p-3.5 text-xs">
       <div role="tree" aria-label="Machine file organization tree" className="space-y-4">
-        <div className="flex items-center justify-between rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-3 py-2 text-[#111317]">
-          <span className="truncate font-mono text-[11px] font-semibold">{machineSlug}/</span>
-          <span className="rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
-            local-first
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-3 py-2 text-[#111317]">
+          <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-[11px] font-semibold">
+            <FolderCode
+              className={`h-3.5 w-3.5 shrink-0 ${isIdeSynced ? "text-emerald-600" : "text-slate-400"}`}
+              aria-hidden="true"
+            />
+            <span className="truncate">{rootDisplayName}/</span>
           </span>
+          {isIdeSynced ? (
+            <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+              IDE synced
+            </span>
+          ) : (
+            <span className="shrink-0 rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
+              local-first
+            </span>
+          )}
         </div>
 
-        {/* Group 1: SOURCE (Editable) */}
+        {/* Group 1: PROJECT FILES (Exact IDE Root Mirror · 2-Way Synced) */}
         <div className="space-y-1">
           <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-            Source · Editable
+            {isIdeSynced ? "Synced IDE Project Files" : "Source · Editable"}
           </p>
           {renderFileButton(
             "robot_v2",
@@ -361,7 +410,7 @@ export function CodeSidebar({
                 />
               )}
               <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-                edit
+                {isIdeSynced ? "sync" : "edit"}
               </span>
             </span>,
           )}
@@ -369,12 +418,100 @@ export function CodeSidebar({
             renderFileButton(
               "environment_yaml",
               <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-                edit
+                {isIdeSynced ? "sync" : "edit"}
               </span>,
             )}
+          {renderFileButton(
+            "poses_yaml",
+            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+              {isIdeSynced ? "sync" : "poses"}
+            </span>,
+          )}
+          {renderFileButton(
+            "machine_v3_yaml",
+            <span
+              className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] ${
+                isIdeSynced
+                  ? "bg-emerald-50 font-semibold text-emerald-700"
+                  : "bg-[#f4f5f6] text-slate-500"
+              }`}
+            >
+              {isIdeSynced ? "sync" : "v3"}
+            </span>,
+          )}
         </div>
 
-        {/* Group 2: GENERATED ARTIFACTS (Read-Only) */}
+        {/* Group 2: LIVE IDE SCENES & ROUTES (Exact Disk Folders) */}
+        {isIdeSynced && projectSync && (
+          <div className="space-y-1">
+            <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              IDE Scenes &amp; Routes ({uniqueSceneFiles.length + projectSync.routes.length})
+            </p>
+            {uniqueSceneFiles.length === 0 && projectSync.routes.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-[#e2e5e9] bg-[#fafafa] px-2.5 py-2 text-[10px] text-slate-400">
+                Add <code className="font-mono">scenes/*.py</code> or{" "}
+                <code className="font-mono">routes/*.yaml</code> in your IDE or Operate.
+              </p>
+            ) : (
+              <div className="space-y-0.5">
+                {uniqueSceneFiles.map((scenePath) => {
+                  const active = activeIdeFilePath === scenePath;
+                  return (
+                    <button
+                      key={scenePath}
+                      type="button"
+                      onClick={() => onSelectIdeFile?.(scenePath)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
+                        active
+                          ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
+                          : "text-slate-700 hover:bg-[#f4f5f6]"
+                      }`}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2 font-mono text-[11px]">
+                        <Terminal
+                          className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#2563eb]" : "text-emerald-600"}`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{scenePath}</span>
+                      </span>
+                      <span className="shrink-0 rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] text-emerald-700">
+                        py
+                      </span>
+                    </button>
+                  );
+                })}
+                {projectSync.routes.map((rt) => {
+                  const active = activeIdeFilePath === rt.path;
+                  return (
+                    <button
+                      key={rt.path}
+                      type="button"
+                      onClick={() => onSelectIdeFile?.(rt.path)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
+                        active
+                          ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
+                          : "text-slate-700 hover:bg-[#f4f5f6]"
+                      }`}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-2 font-mono text-[11px]">
+                        <Waypoints
+                          className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#2563eb]" : "text-slate-400"}`}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{rt.path}</span>
+                      </span>
+                      <span className="shrink-0 rounded-md bg-[#f4f5f6] px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
+                        route
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Group 3: GENERATED INSPECTION ARTIFACTS (Read-Only) */}
         <div className="space-y-1">
           <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
             Generated · Read-Only
@@ -473,10 +610,13 @@ export function CodeSidebar({
 export interface CodeEditorStageProps {
   readonly machineSlug: string;
   readonly activeFile: CodeFileId;
+  readonly activeIdeFilePath?: string | null;
+  readonly projectSync?: ProjectFolderSyncState | null;
   readonly robotYaml: string;
   readonly savedRobotYaml: string;
   readonly graphYaml: string;
   readonly environmentYaml: string;
+  readonly posesYaml?: string;
   readonly environmentScene?: SharedSimulationScene | null;
   readonly compiledYamlV3: string;
   readonly compiledJsonV3: string;
@@ -488,6 +628,22 @@ export interface CodeEditorStageProps {
   readonly customDesigns?: readonly LibraryDesignDetail[];
   readonly onYamlChange: (nextYaml: string) => void;
   readonly onChangeEnvironmentScene?: (nextScene: SharedSimulationScene) => void;
+  readonly onApplyPosesYaml?: (
+    yamlText: string,
+  ) => { readonly ok: boolean; readonly error?: string };
+  readonly onReadProjectFile?: (
+    filename: string,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly content?: string;
+    readonly sha256?: string | null;
+    readonly error?: string;
+  }>;
+  readonly onWriteProjectFile?: (
+    filename: string,
+    content: string,
+    overwrite?: boolean,
+  ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }>;
   readonly onRevertYaml: () => void;
   readonly onCopy: (key: string, text: string) => void;
   readonly copiedKey: string | null;
@@ -500,10 +656,13 @@ export interface CodeEditorStageProps {
 export function CodeEditorStage({
   machineSlug,
   activeFile,
+  activeIdeFilePath = null,
+  projectSync = null,
   robotYaml,
   savedRobotYaml,
   graphYaml,
   environmentYaml,
+  posesYaml = 'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n',
   environmentScene = null,
   compiledYamlV3,
   compiledJsonV3,
@@ -515,6 +674,9 @@ export function CodeEditorStage({
   customDesigns = [],
   onYamlChange,
   onChangeEnvironmentScene,
+  onApplyPosesYaml,
+  onReadProjectFile,
+  onWriteProjectFile,
   onRevertYaml,
   onCopy,
   copiedKey,
@@ -529,24 +691,74 @@ export function CodeEditorStage({
   const [guideTopic, setGuideTopic] = useState<GuideTopic>("robot_yaml");
   const [envDraft, setEnvDraft] = useState(environmentYaml);
   const [envDirty, setEnvDirty] = useState(false);
+  const [posesDraft, setPosesDraft] = useState(posesYaml);
+  const [posesDirty, setPosesDirty] = useState(false);
+  const [posesError, setPosesError] = useState<string | null>(null);
+  const [ideFileDraft, setIdeFileDraft] = useState("");
+  const [ideFileDirty, setIdeFileDirty] = useState(false);
+  const [ideFileLoading, setIdeFileLoading] = useState(false);
+  const [ideFileMessage, setIdeFileMessage] = useState<string | null>(null);
 
   const meta = CODE_FILE_DESCRIPTORS[activeFile];
-  const isEnvEditable = activeFile === "environment_yaml" && Boolean(onChangeEnvironmentScene);
-  const isDirty = activeFile === "environment_yaml" ? envDirty : robotYaml !== savedRobotYaml;
+  const isIdeSynced = Boolean(projectSync?.enabled);
+  const rootDisplayName =
+    isIdeSynced && projectSync?.projectDirName ? projectSync.projectDirName : machineSlug;
+  const isIdeFileActive = Boolean(activeIdeFilePath);
+  const isEnvEditable =
+    !isIdeFileActive && activeFile === "environment_yaml" && Boolean(onChangeEnvironmentScene);
+  const isPosesEditable =
+    !isIdeFileActive && activeFile === "poses_yaml" && Boolean(onApplyPosesYaml);
+  const isDirty = isIdeFileActive
+    ? ideFileDirty
+    : activeFile === "environment_yaml"
+      ? envDirty
+      : activeFile === "poses_yaml"
+        ? posesDirty
+        : robotYaml !== savedRobotYaml;
 
   useEffect(() => {
     if (!envDirty) setEnvDraft(environmentYaml);
   }, [environmentYaml, envDirty]);
 
   useEffect(() => {
+    if (!posesDirty) {
+      setPosesDraft(posesYaml);
+      setPosesError(null);
+    }
+  }, [posesYaml, posesDirty]);
+
+  useEffect(() => {
+    if (!activeIdeFilePath || !onReadProjectFile) return;
+    let cancelled = false;
+    setIdeFileLoading(true);
+    setIdeFileMessage(null);
+    setIdeFileDirty(false);
+    void onReadProjectFile(activeIdeFilePath).then((res) => {
+      if (cancelled) return;
+      setIdeFileLoading(false);
+      if (res.ok && res.content !== undefined) {
+        setIdeFileDraft(res.content);
+      } else {
+        setIdeFileDraft("");
+        setIdeFileMessage(res.error ?? `Unable to read ${activeIdeFilePath}.`);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeIdeFilePath, onReadProjectFile]);
+
+  useEffect(() => {
     if (activeFile === "environment_yaml") setGuideTopic("environment");
-    else if (activeFile === "python_sdk") setGuideTopic("python");
+    else if (activeFile === "python_sdk" || activeIdeFilePath?.endsWith(".py"))
+      setGuideTopic("python");
     else if (activeFile === "robot_v2") setGuideTopic("robot_yaml");
-  }, [activeFile]);
+  }, [activeFile, activeIdeFilePath]);
 
   const envValidation = useMemo(() => parseEnvironmentYaml(envDraft), [envDraft]);
 
   const activeContent = useMemo(() => {
+    if (activeIdeFilePath) return ideFileDraft;
     switch (activeFile) {
       case "robot_v2":
         return robotYaml;
@@ -554,6 +766,8 @@ export function CodeEditorStage({
         return graphYaml;
       case "environment_yaml":
         return isEnvEditable ? envDraft : environmentYaml;
+      case "poses_yaml":
+        return isPosesEditable ? posesDraft : posesYaml;
       case "machine_v3_yaml":
         return compiledYamlV3;
       case "machine_v3_json":
@@ -565,12 +779,17 @@ export function CodeEditorStage({
     }
   }, [
     activeFile,
+    activeIdeFilePath,
     compiledJsonV3,
     compiledYamlV3,
     envDraft,
     environmentYaml,
     graphYaml,
+    ideFileDraft,
     isEnvEditable,
+    isPosesEditable,
+    posesDraft,
+    posesYaml,
     pythonSdkCode,
     robotYaml,
   ]);
@@ -612,21 +831,26 @@ export function CodeEditorStage({
     activeFile === "environment_yaml" && envValidation.ok ? envValidation.scene : environmentScene;
 
   const exportFilename = useMemo(() => {
+    if (activeIdeFilePath) {
+      return activeIdeFilePath.split("/").pop() ?? activeIdeFilePath;
+    }
     switch (activeFile) {
       case "machine_v3_json":
-        return `${machineSlug}.hiyelx.json`;
+        return "hiyelx.json";
       case "machine_v3_yaml":
-        return `${machineSlug}.hiyelx.yaml`;
+        return "hiyelx.yaml";
       case "python_sdk":
         return `${machineSlug}_sdk.py`;
       case "environment_yaml":
-        return `${machineSlug}.environment.yaml`;
+        return "environment.yaml";
+      case "poses_yaml":
+        return "poses.yaml";
       case "graph_yaml":
-        return `${machineSlug}.graph.yaml`;
+        return "graph.yaml";
       default:
-        return `${machineSlug}.robot.yaml`;
+        return "robot.yaml";
     }
-  }, [activeFile, machineSlug]);
+  }, [activeFile, activeIdeFilePath, machineSlug]);
 
   function handleApplyEnvDraft() {
     if (!onChangeEnvironmentScene || !envValidation.ok) return;
@@ -634,8 +858,34 @@ export function CodeEditorStage({
     setEnvDirty(false);
   }
 
-  const Icon = fileIcon(activeFile);
-  const showRightPane = rightPane !== "off" && activeFile !== "diff";
+  function handleApplyPosesDraft() {
+    if (!onApplyPosesYaml) return;
+    const res = onApplyPosesYaml(posesDraft);
+    if (res.ok) {
+      setPosesError(null);
+      setPosesDirty(false);
+    } else {
+      setPosesError(res.error ?? "Invalid poses.yaml");
+    }
+  }
+
+  async function handleSaveIdeFileDraft() {
+    if (!activeIdeFilePath || !onWriteProjectFile) return;
+    const res = await onWriteProjectFile(activeIdeFilePath, ideFileDraft, true);
+    if (res.ok) {
+      setIdeFileDirty(false);
+      setIdeFileMessage(`Saved ${activeIdeFilePath} to ${rootDisplayName}/`);
+    } else {
+      setIdeFileMessage(res.error ?? `Failed to save ${activeIdeFilePath}`);
+    }
+  }
+
+  const Icon = isIdeFileActive
+    ? activeIdeFilePath?.endsWith(".py")
+      ? Terminal
+      : Waypoints
+    : fileIcon(activeFile);
+  const showRightPane = rightPane !== "off" && !isIdeFileActive && activeFile !== "diff";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#111317]">
@@ -645,9 +895,19 @@ export function CodeEditorStage({
           <div className="flex flex-wrap items-center gap-2">
             <Icon className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
             <span className="truncate font-mono text-xs font-semibold text-[#111317]">
-              {machineSlug}/{meta.relativePath}
+              {rootDisplayName}/{activeIdeFilePath ?? meta.relativePath}
             </span>
-            {activeFile === "robot_v2" || isEnvEditable ? (
+            {isIdeSynced &&
+              (isIdeFileActive ||
+                activeFile === "robot_v2" ||
+                activeFile === "environment_yaml" ||
+                activeFile === "poses_yaml" ||
+                activeFile === "machine_v3_yaml") && (
+                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-700">
+                  2-Way IDE Sync
+                </span>
+              )}
+            {isIdeFileActive || activeFile === "robot_v2" || isEnvEditable || isPosesEditable ? (
               <span className="rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-emerald-700">
                 Editable Source
               </span>
@@ -666,7 +926,11 @@ export function CodeEditorStage({
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500">{meta.description}</p>
+          <p className="mt-0.5 truncate text-[11px] text-slate-500">
+            {isIdeFileActive
+              ? `Live file inside ${rootDisplayName}/${activeIdeFilePath} — edits save straight back to your IDE folder.`
+              : meta.description}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -752,7 +1016,33 @@ export function CodeEditorStage({
             </>
           )}
 
-          {activeFile === "robot_v2" && isDirty && (
+          {isPosesEditable && (
+            <button
+              type="button"
+              disabled={!posesDirty}
+              onClick={handleApplyPosesDraft}
+              className={studioButtonClass("primary", "xs")}
+            >
+              <Save className="h-3 w-3" aria-hidden="true" />
+              Apply poses.yaml
+            </button>
+          )}
+
+          {isIdeFileActive && onWriteProjectFile && (
+            <button
+              type="button"
+              disabled={!ideFileDirty || ideFileLoading}
+              onClick={() => {
+                void handleSaveIdeFileDraft();
+              }}
+              className={studioButtonClass("primary", "xs")}
+            >
+              <Save className="h-3 w-3" aria-hidden="true" />
+              Save to IDE
+            </button>
+          )}
+
+          {!isIdeFileActive && activeFile === "robot_v2" && isDirty && (
             <button
               type="button"
               onClick={onRevertYaml}
@@ -793,7 +1083,39 @@ export function CodeEditorStage({
       {/* Main Split Workspace: Editor Left + Optional Live Preview / Code Guide Right */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {activeFile === "robot_v2" && (
+          {isIdeFileActive && (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {ideFileLoading ? (
+                <div className="flex flex-1 items-center justify-center font-mono text-xs text-slate-400">
+                  Reading {activeIdeFilePath} from {rootDisplayName}/…
+                </div>
+              ) : (
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <YamlCodeEditor
+                    ariaLabel="IDE project file editor"
+                    theme={editorTheme}
+                    language={activeIdeFilePath?.endsWith(".py") ? "python" : "yaml"}
+                    value={ideFileDraft}
+                    onChange={(next) => {
+                      setIdeFileDraft(next);
+                      setIdeFileDirty(true);
+                    }}
+                    onSave={() => {
+                      void handleSaveIdeFileDraft();
+                    }}
+                    highlightedLines={matchedLines}
+                  />
+                </div>
+              )}
+              {ideFileMessage && (
+                <div className="shrink-0 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-2 font-mono text-[10.5px] text-slate-600">
+                  {ideFileMessage}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isIdeFileActive && activeFile === "robot_v2" && (
             <YamlCodeEditor
               theme={editorTheme}
               language="yaml"
@@ -804,7 +1126,7 @@ export function CodeEditorStage({
             />
           )}
 
-          {activeFile === "environment_yaml" && isEnvEditable && (
+          {!isIdeFileActive && activeFile === "environment_yaml" && isEnvEditable && (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <div className="min-h-0 flex-1 overflow-hidden">
                 <YamlCodeEditor
@@ -831,7 +1153,34 @@ export function CodeEditorStage({
             </div>
           )}
 
-          {activeFile === "diff" && (
+          {!isIdeFileActive && activeFile === "poses_yaml" && isPosesEditable && (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <YamlCodeEditor
+                  ariaLabel="poses.yaml editor"
+                  theme={editorTheme}
+                  language="yaml"
+                  value={posesDraft}
+                  onChange={(next) => {
+                    setPosesDraft(next);
+                    setPosesDirty(true);
+                  }}
+                  onSave={handleApplyPosesDraft}
+                  highlightedLines={matchedLines}
+                />
+              </div>
+              {posesError && (
+                <div
+                  role="alert"
+                  className="shrink-0 border-t border-rose-200 bg-rose-50 px-4 py-2 font-mono text-[10.5px] text-rose-700"
+                >
+                  {posesError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isIdeFileActive && activeFile === "diff" && (
             <DiffPanel
               savedYaml={savedRobotYaml}
               workingYaml={robotYaml}
@@ -839,9 +1188,11 @@ export function CodeEditorStage({
             />
           )}
 
-          {activeFile !== "robot_v2" &&
+          {!isIdeFileActive &&
+            activeFile !== "robot_v2" &&
             activeFile !== "diff" &&
-            !(activeFile === "environment_yaml" && isEnvEditable) && (
+            !(activeFile === "environment_yaml" && isEnvEditable) &&
+            !(activeFile === "poses_yaml" && isPosesEditable) && (
               <div
                 aria-label="Machine configuration code preview"
                 className="min-h-0 flex-1 overflow-hidden"
