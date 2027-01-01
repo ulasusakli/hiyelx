@@ -15,6 +15,7 @@ import struct
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from math import cos, isfinite, radians, sin, sqrt, tan
 from random import Random
@@ -618,6 +619,17 @@ class ForgeCamera(Camera):
         self._rng = Random(config.domain_randomization.seed)
         self._frame_counter = 0
         self._operation_lock = asyncio.Lock()
+        self._executor: ThreadPoolExecutor | None = None
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        if self._executor is None:
+            # Pin all GL/OSMesa/EGL render & close calls to one dedicated worker thread
+            # so offscreen OpenGL contexts stay thread-affine with zero rebuild churn.
+            self._executor = ThreadPoolExecutor(
+                max_workers=1,
+                thread_name_prefix=f"hiyelx-forge-cam-{self.identity.value}",
+            )
+        return self._executor
 
     @property
     def config(self) -> ForgeCameraConfig:
@@ -636,12 +648,15 @@ class ForgeCamera(Camera):
         self._rng = Random(effective_seed)
 
     async def _on_start(self) -> None:
+        self._get_executor()
         return None
 
     async def _capture_frame(self) -> CameraFrame:
         async with self._operation_lock:
             active_cfg = self._config
-            result = await asyncio.to_thread(
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                self._get_executor(),
                 self._render_backend.render,
                 active_cfg,
                 self._rng,
@@ -662,4 +677,13 @@ class ForgeCamera(Camera):
 
     async def _on_shutdown(self) -> None:
         async with self._operation_lock:
-            await asyncio.to_thread(self._render_backend.close)
+            executor = self._executor
+            self._executor = None
+            if executor is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                    await loop.run_in_executor(executor, self._render_backend.close)
+                finally:
+                    executor.shutdown(wait=True)
+            else:
+                await asyncio.to_thread(self._render_backend.close)

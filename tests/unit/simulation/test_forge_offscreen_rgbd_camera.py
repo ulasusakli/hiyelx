@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import struct
+import threading
 from math import isclose
 from pathlib import Path
+from random import Random
 
 import pytest
 
@@ -87,6 +89,38 @@ def test_headless_linux_gl_guard_fails_closed_without_osmesa_or_egl(
     monkeypatch.delenv("MUJOCO_GL", raising=False)
     monkeypatch.setenv("DISPLAY", ":99")
     _ensure_safe_gl_environment()
+
+
+async def test_forge_camera_pins_renders_and_close_to_one_worker_thread() -> None:
+    seen_threads: list[int] = []
+    delegate = SyntheticForgeCameraRenderBackend()
+
+    class _ThreadRecordingBackend:
+        def render(
+            self,
+            config: ForgeCameraConfig,
+            rng: Random,
+        ) -> object:
+            seen_threads.append(threading.get_ident())
+            return delegate.render(config, rng)
+
+        def close(self) -> None:
+            seen_threads.append(threading.get_ident())
+            delegate.close()
+
+    cam = ForgeCamera(
+        ResourceIdentity("thread_cam"),
+        ForgeCameraConfig(camera_name="world_overview", width=16, height=12),
+        _ThreadRecordingBackend(),  # type: ignore[arg-type]
+    )
+    await cam.start()
+    _ = await cam.capture_frame()
+    _ = await cam.capture_frame()
+    _ = await cam.capture_frame()
+    await cam.shutdown()
+
+    assert len(seen_threads) == 4
+    assert len(set(seen_threads)) == 1
 
 
 def test_mjcf_compiler_emits_design_vision_mounts_explicit_cameras_and_lights(
