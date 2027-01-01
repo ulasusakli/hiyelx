@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HIYELX Mission Control — Project Plan & Cross-Module Governance</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elev: #0f172a;
+      --bg-card: #111c33;
+      --bg-hover: #172542;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #10b981;
+      --accent-soft: rgba(16, 185, 129, 0.14);
+      --blue: #3b82f6;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #8b5cf6;
+      --cyan: #06b6d4;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-hover: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-dim: #64748b;
+      --accent: #059669;
+      --accent-soft: rgba(5, 150, 105, 0.10);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .app { max-width: 1440px; margin: 0 auto; padding: 24px 28px 56px; }
+
+    /* Header */
+    .topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .logo {
+      width: 42px; height: 42px; border-radius: 10px;
+      background: linear-gradient(135deg, #10b981 0%, #2563eb 100%);
+      display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff;
+      letter-spacing: 0.5px; box-shadow: 0 6px 18px rgba(16, 185, 129, 0.28);
+    }
+    .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand .sub { font-size: 12.5px; color: var(--text-muted); display: flex; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; font-size: 11.5px; font-weight: 600;
+      border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text);
+    }
+    .pill.green { border-color: rgba(16, 185, 129, 0.45); background: var(--accent-soft); color: var(--accent); }
+    .pill.amber { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.14); color: var(--amber); }
+    .pill.red { border-color: rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.14); color: var(--red); }
+    .pill.blue { border-color: rgba(59, 130, 246, 0.45); background: rgba(59, 130, 246, 0.14); color: var(--blue); }
+    .pill.muted { color: var(--text-muted); }
+
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text);
+      padding: 8px 13px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { background: var(--bg-hover); border-color: var(--accent); }
+    .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .btn.primary:hover { filter: brightness(1.08); }
+
+    /* KPI Strip */
+    .kpis {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 24px;
+    }
+    .kpi {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px 18px; box-shadow: var(--shadow);
+    }
+    .kpi-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); font-weight: 600; }
+    .kpi-val { font-size: 28px; font-weight: 800; letter-spacing: -0.03em; margin: 4px 0 6px; display: flex; align-items: baseline; gap: 8px; }
+    .kpi-sub { font-size: 12px; color: var(--text-muted); }
+    .bar { height: 7px; background: var(--border); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+    .bar > span { display: block; height: 100%; border-radius: 999px; transition: width 0.4s ease; }
+
+    /* Tabs */
+    .tabs {
+      display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--border);
+      margin-bottom: 22px; padding-bottom: 10px;
+    }
+    .tab {
+      background: transparent; border: 1px solid transparent; color: var(--text-muted);
+      padding: 8px 16px; border-radius: 8px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+    }
+    .tab:hover { color: var(--text); background: var(--bg-elev); }
+    .tab.active {
+      background: var(--accent-soft); color: var(--accent);
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* Grids & Cards */
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 18px 20px; box-shadow: var(--shadow);
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+    .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+    .section-title { font-size: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin: 22px 0 12px; }
+
+    /* Department Cards */
+    .dept-card { cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease; }
+    .dept-card:hover { transform: translateY(-2px); border-color: var(--border-strong); }
+    .dept-mission { font-size: 12.5px; color: var(--text-muted); margin-bottom: 12px; }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .tag {
+      font-size: 11px; font-family: var(--mono); padding: 2px 7px; border-radius: 6px;
+      background: var(--bg-elev); border: 1px solid var(--border); color: var(--text-muted);
+    }
+
+    /* Milestones */
+    .milestones { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+    .ms-card { border-left: 3px solid var(--border-strong); }
+    .ms-card.done { border-left-color: var(--accent); }
+    .ms-card.in_progress { border-left-color: var(--blue); }
+    .ms-card.planned { border-left-color: var(--purple); }
+
+    /* Filter Bar & Kanban */
+    .filters {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px;
+      background: var(--bg-card); padding: 14px 16px; border-radius: var(--radius); border: 1px solid var(--border);
+    }
+    .filters select, .filters input {
+      background: var(--bg-elev); color: var(--text); border: 1px solid var(--border-strong);
+      border-radius: 8px; padding: 7px 11px; font-size: 12.5px; outline: none;
+    }
+    .filters input { min-width: 220px; flex: 1; }
+    .kanban { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; align-items: start; }
+    .col {
+      background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 12px; min-height: 220px;
+    }
+    .col-head {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--text-muted); padding: 2px 4px 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
+    }
+    .task-card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; margin-bottom: 10px; cursor: pointer; transition: border-color 0.14s ease;
+    }
+    .task-card:hover { border-color: var(--accent); }
+    .task-id { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--text-muted); }
+    .task-title { font-size: 13px; font-weight: 600; margin: 5px 0 8px; }
+    .blocker-note {
+      font-size: 11.5px; color: var(--red); background: rgba(239, 68, 68, 0.1);
+      border: 1px solid rgba(239, 68, 68, 0.28); border-radius: 6px; padding: 6px 8px; margin-top: 8px;
+    }
+
+    /* Modules & Matrix */
+    .mod-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .mod-node {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+      padding: 13px 14px; cursor: pointer; transition: all 0.15s ease;
+    }
+    .mod-node:hover { border-color: var(--blue); }
+    .mod-node.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25); }
+    .mod-node.upstream { border-color: var(--amber); background: rgba(245, 158, 11, 0.08); }
+    .mod-node.downstream { border-color: var(--blue); background: rgba(59, 130, 246, 0.08); }
+    .mod-node.dim { opacity: 0.42; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); font-weight: 700; }
+    tr:hover td { background: var(--bg-hover); }
+    code {
+      font-family: var(--mono); font-size: 11.5px; background: var(--bg-elev);
+      padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border);
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); display: none;
+      align-items: center; justify-content: center; padding: 20px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: 14px;
+      max-width: 660px; width: 100%; padding: 22px 24px; box-shadow: var(--shadow); max-height: 90vh; overflow-y: auto;
+    }
+    .cmd-box {
+      font-family: var(--mono); font-size: 12px; background: var(--bg); color: var(--accent);
+      border: 1px solid var(--border-strong); border-radius: 8px; padding: 10px 12px; margin-top: 8px;
+      overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    }
+    .small { font-size: 12px; color: var(--text-muted); }
+    @media print {
+      .controls, .tabs, .filters { display: none !important; }
+      .panel { display: block !important; page-break-after: always; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">HX</div>
+        <div>
+          <h1>HIYELX Mission Control</h1>
+          <div class="sub">
+            <span id="north-star"></span>
+            <span>&bull;</span>
+            <span id="release-track"></span>
+            <span>&bull;</span>
+            <span id="generated-at"></span>
+          </div>
+        </div>
+      </div>
+      <div class="controls">
+        <span class="pill green" id="alignment-pill">Alignment OK</span>
+        <button class="btn" id="theme-btn" type="button">Light / Dark</button>
+        <button class="btn primary" onclick="window.print()" type="button">Export / Print PDF</button>
+      </div>
+    </header>
+
+    <section class="kpis" id="kpi-strip"></section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="overview" type="button">Overview &amp; Pre-Seed Readiness</button>
+      <button class="tab" data-tab="board" type="button">Department Board</button>
+      <button class="tab" data-tab="modules" type="button">Module Alignment Matrix</button>
+      <button class="tab" data-tab="governance" type="button">Risks &amp; Governance</button>
+    </nav>
+
+    <!-- TAB 1: OVERVIEW -->
+    <section class="panel active" id="tab-overview">
+      <div class="section-title" style="margin-top:0">Milestones &amp; Release Progression</div>
+      <div class="milestones" id="milestone-grid"></div>
+
+      <div class="section-title">6 Functional Departments (Click to Filter Board)</div>
+      <div class="grid-3" id="dept-grid"></div>
+
+      <div class="section-title">Active P0 Focus &amp; Pre-Seed Investor Governance Snapshot</div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">Critical Path &amp; Blockers (P0)</div>
+            <span class="pill amber" id="blocker-count-pill"></span>
+          </div>
+          <div id="critical-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">Pre-Seed Pitch — Project Management Narrative</div>
+            <span class="pill blue">Investor Ready</span>
+          </div>
+          <ul style="padding-left:18px; font-size:13px; color:var(--text-muted); display:grid; gap:9px;">
+            <li><strong style="color:var(--text)">Single Source of Truth in Git:</strong> 6 departments, 11 modules, and 10 cross-module contracts validated via CI (<code>pm_tool.py check</code>).</li>
+            <li><strong style="color:var(--text)">Zero Cross-Module Drift:</strong> Every PR links to its department, module, ADR, and contract verification test; circular dependencies fail closed.</li>
+            <li><strong style="color:var(--text)">Hardware-Honest Gating:</strong> <code>v2.0.0 GA</code> tag is explicitly gated on energized <code>SO-101</code>/<code>XL430</code> bench parity &amp; <code>hil-compare</code> RMSE evidence.</li>
+            <li><strong style="color:var(--text)">GitHub Projects + Vercel Integration:</strong> Live Vercel Studio (<code>studio-app</code>) + automated GitHub labels (<code>dept:*</code>, <code>mod:*</code>) keep execution transparent.</li>
+          </ul>
+          <div class="cmd-box" style="margin-top:14px">uv run python scripts/pm_tool.py check &amp;&amp; uv run python scripts/pm_tool.py build</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: DEPARTMENT BOARD -->
+    <section class="panel" id="tab-board">
+      <div class="filters">
+        <select id="f-dept"><option value="">All Departments (6)</option></select>
+        <select id="f-mod"><option value="">All Modules (11)</option></select>
+        <select id="f-ms"><option value="">All Milestones</option></select>
+        <select id="f-pri">
+          <option value="">All Priorities</option>
+          <option value="P0">P0 — Critical</option>
+          <option value="P1">P1 — High</option>
+          <option value="P2">P2 — Planned</option>
+        </select>
+        <input id="f-q" type="search" placeholder="Search task ID, title, or exit criteria..." />
+        <button class="btn" id="f-reset" type="button">Reset</button>
+      </div>
+      <div class="kanban" id="kanban-board"></div>
+    </section>
+
+    <!-- TAB 3: MODULE ALIGNMENT MATRIX -->
+    <section class="panel" id="tab-modules">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-head">
+          <div class="card-title">Interactive Blast-Radius &amp; Dependency Explorer</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <span class="pill green">Selected</span>
+            <span class="pill amber">Upstream Dependency</span>
+            <span class="pill blue">Downstream Consumer</span>
+            <button class="btn" id="clear-mod-btn" type="button">Clear Selection</button>
+          </div>
+        </div>
+        <p class="small" style="margin-bottom:14px;">Click any module below to inspect what depends on it, which cross-module contracts it participates in, and which verification tests must stay green.</p>
+        <div class="mod-grid" id="mod-grid"></div>
+        <div id="mod-detail"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">Cross-Module Compatibility &amp; Contract Matrix</div>
+          <span class="pill green" id="contract-summary-pill"></span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Contract</th>
+                <th>Provider &rarr; Consumer</th>
+                <th>Interface &amp; Invariant</th>
+                <th>Verification Test</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="contract-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: RISKS & GOVERNANCE -->
+    <section class="panel" id="tab-governance">
+      <div class="card" style="margin-bottom:18px;">
+        <div class="card-head">
+          <div class="card-title">Active Risk Register</div>
+          <span class="pill muted" id="risk-count-pill"></span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Risk</th>
+                <th>Department</th>
+                <th>Impacted Modules</th>
+                <th>Severity</th>
+                <th>Status</th>
+                <th>Mitigation &amp; Gate</th>
+              </tr>
+            </thead>
+            <tbody id="risk-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><div class="card-title">Daily Operating Commands (Ultra-Simple CLI)</div></div>
+          <div class="small">1. Validate cross-module integrity &amp; rebuild dashboard + Pre-Seed summary:</div>
+          <div class="cmd-box">uv run python scripts/pm_tool.py check &amp;&amp; uv run python scripts/pm_tool.py build</div>
+          <div class="small" style="margin-top:12px;">2. Check blast radius before editing a module:</div>
+          <div class="cmd-box">uv run python scripts/pm_tool.py impact mod-bridge</div>
+          <div class="small" style="margin-top:12px;">3. Update any task status in 1 line:</div>
+          <div class="cmd-box">uv run python scripts/pm_tool.py update-task HX-302 --status in_progress</div>
+          <div class="small" style="margin-top:12px;">4. Sync Department &amp; Module labels to GitHub Projects:</div>
+          <div class="cmd-box">uv run python scripts/pm_tool.py github-sync --dry-run</div>
+        </div>
+        <div class="card">
+          <div class="card-head"><div class="card-title">Mandatory Quality Gates (Pre-Merge)</div></div>
+          <div class="cmd-box">uv run ruff check .
+uv run pyright
+TMPDIR=/tmp uv run pytest
+uv run python scripts/pm_tool.py check
+pnpm --dir studio-app typecheck &amp;&amp; pnpm --dir studio-app test &amp;&amp; pnpm --dir studio-app build:cloud</div>
+          <p class="small" style="margin-top:12px;">All runtime modules remain 100% local-first on <code>127.0.0.1</code>; governance files in <code>pm/</code> stay completely excluded from the <code>hiyelx</code> Python wheel.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Task Modal -->
+  <div class="modal-backdrop" id="task-modal">
+    <div class="modal">
+      <div class="card-head">
+        <div>
+          <span class="task-id" id="m-id"></span>
+          <h2 id="m-title" style="font-size:18px; margin-top:4px;"></h2>
+        </div>
+        <button class="btn" id="m-close" type="button">Close</button>
+      </div>
+      <div class="tag-row" id="m-tags" style="margin-bottom:14px;"></div>
+      <div id="m-blocker"></div>
+      <div style="margin-top:12px;">
+        <div class="kpi-label">Exit Criteria</div>
+        <p id="m-exit" style="font-size:13.5px; margin-top:4px;"></p>
+      </div>
+      <div style="margin-top:14px;">
+        <div class="kpi-label">Impacted Cross-Module Contracts</div>
+        <div class="tag-row" id="m-contracts"></div>
+      </div>
+      <div style="margin-top:16px;">
+        <div class="kpi-label">Quick Status Update CLI</div>
+        <div class="cmd-box" id="m-cmd"></div>
+      </div>
+    </div>
+  </div>
+
+  <script id="pm-data" type="application/json">__PM_DATA_JSON__</script>
+  <script>
+    const DATA = JSON.parse(document.getElementById("pm-data").textContent);
+    const DEPT_MAP = Object.fromEntries(DATA.departments.map(d => [d.id, d]));
+    const MOD_MAP = Object.fromEntries(DATA.modules.map(m => [m.id, m]));
+    const MS_MAP = Object.fromEntries(DATA.milestones.map(m => [m.id, m]));
+
+    let selectedModule = null;
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function statusBadge(st) {
+      const map = {
+        done: ["green", "Done"],
+        verified: ["green", "Verified"],
+        in_progress: ["blue", "In Progress"],
+        todo: ["muted", "To Do"],
+        blocked: ["red", "Blocked"],
+        pending_bench: ["amber", "Pending Bench"],
+        at_risk: ["red", "At Risk"],
+        deferred: ["muted", "Deferred (v3.0)"],
+        planned: ["blue", "Planned"],
+        ga_candidate: ["green", "GA Candidate"],
+        hardware_gate: ["amber", "Hardware Gate"],
+        deferred_seed: ["muted", "v3.0 Seed"],
+        shipped: ["green", "Shipped"],
+        active: ["red", "Active"],
+        mitigated: ["green", "Mitigated"],
+        controlled: ["blue", "Controlled"],
+        high: ["red", "High"],
+        medium: ["amber", "Medium"],
+        low: ["muted", "Low"],
+      };
+      const [cls, label] = map[st] || ["muted", st];
+      return `<span class="pill ${cls}">${esc(label)}</span>`;
+    }
+
+    // Header
+    document.getElementById("north-star").textContent = DATA.meta.north_star;
+    document.getElementById("release-track").textContent = DATA.meta.active_release_track;
+    document.getElementById("generated-at").textContent = "Verified: " + DATA.meta.generated_at;
+    const alignPill = document.getElementById("alignment-pill");
+    alignPill.textContent = `Contract Alignment: ${DATA.metrics.verified_contracts}/${DATA.metrics.total_contracts} (${DATA.metrics.contract_alignment_pct}%)`;
+    alignPill.className = "pill " + (DATA.metrics.contract_alignment_pct >= 90 ? "green" : "amber");
+
+    // Theme toggle
+    document.getElementById("theme-btn").addEventListener("click", () => {
+      const html = document.documentElement;
+      html.setAttribute("data-theme", html.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    });
+
+    // Tabs
+    document.querySelectorAll(".tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    // KPI Strip
+    const m = DATA.metrics;
+    document.getElementById("kpi-strip").innerHTML = `
+      <div class="kpi">
+        <div class="kpi-label">Pre-Seed GA Readiness</div>
+        <div class="kpi-val">${m.ga_readiness_pct}% <span class="pill green" style="font-size:11px;">${m.ga_done}/${m.ga_total} tasks</span></div>
+        <div class="kpi-sub">Active M0–M2 deliverables (excl. v3.0 Seed)</div>
+        <div class="bar"><span style="width:${m.ga_readiness_pct}%; background:var(--accent);"></span></div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Cross-Module Alignment</div>
+        <div class="kpi-val">${m.contract_alignment_pct}% <span class="pill ${m.contract_alignment_pct >= 90 ? 'green' : 'amber'}" style="font-size:11px;">${m.verified_contracts}/${m.total_contracts}</span></div>
+        <div class="kpi-sub">DAG cycle-free &bull; ${DATA.modules.length} modules tracked</div>
+        <div class="bar"><span style="width:${m.contract_alignment_pct}%; background:var(--blue);"></span></div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Execution</div>
+        <div class="kpi-val">${m.status_counts.in_progress || 0} <span class="kpi-sub">in progress &bull; ${m.status_counts.todo || 0} to do</span></div>
+        <div class="kpi-sub">${DATA.departments.length} departments synced to GitHub labels</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Active Blockers</div>
+        <div class="kpi-val" style="color:${(m.status_counts.blocked || 0) ? 'var(--amber)' : 'var(--accent)'}">${m.status_counts.blocked || 0} <span class="kpi-sub">tasks gated</span></div>
+        <div class="kpi-sub">Primary gate: energized SO-101 bench run</div>
+      </div>
+    `;
+
+    // Milestones
+    document.getElementById("milestone-grid").innerHTML = DATA.milestones.map(ms => {
+      const tasks = DATA.tasks.filter(t => t.milestone === ms.id);
+      const done = tasks.filter(t => t.status === "done").length;
+      const pct = tasks.length ? Math.round((done / tasks.length) * 100) : (ms.status === "done" ? 100 : 0);
+      return `
+        <div class="card ms-card ${esc(ms.status)}">
+          <div class="card-head">
+            <span class="task-id">${esc(ms.id)} &bull; ${esc(ms.phase)}</span>
+            ${statusBadge(ms.status)}
+          </div>
+          <div style="font-weight:700; font-size:14px; margin-bottom:6px;">${esc(ms.name)}</div>
+          <p class="small" style="margin-bottom:10px;">${esc(ms.summary)}</p>
+          <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--text-muted);">
+            <span>${tasks.length ? `${done}/${tasks.length} tracked tasks` : "Baseline complete"}</span>
+            <span>${pct}%</span>
+          </div>
+          <div class="bar"><span style="width:${pct}%; background:${ms.status === 'done' ? 'var(--accent)' : ms.status === 'in_progress' ? 'var(--blue)' : 'var(--purple)'};"></span></div>
+        </div>
+      `;
+    }).join("");
+
+    // Departments
+    document.getElementById("dept-grid").innerHTML = DATA.departments.map(d => {
+      const s = DATA.department_stats[d.id];
+      const mods = d.owned_modules.map(mid => `<span class="tag">${esc(MOD_MAP[mid]?.name || mid)}</span>`).join("");
+      return `
+        <div class="card dept-card" data-jump-dept="${esc(d.id)}">
+          <div class="card-head">
+            <div class="card-title"><span class="dot" style="background:${esc(d.color)}"></span>${esc(d.name)}</div>
+            <span class="pill muted">${s.progress_pct}%</span>
+          </div>
+          <p class="dept-mission">${esc(d.mission)}</p>
+          <div style="display:flex; justify-content:space-between; font-size:11.5px; color:var(--text-muted);">
+            <span>${s.done}/${s.active_total} active done &bull; ${s.in_progress} active &bull; ${s.blocked} blocked</span>
+            <code>${esc(d.github_label)}</code>
+          </div>
+          <div class="bar"><span style="width:${s.progress_pct}%; background:${esc(d.color)};"></span></div>
+          ${mods ? `<div class="tag-row" style="margin-top:12px;">${mods}</div>` : `<div class="tag-row" style="margin-top:12px;"><span class="tag">Cross-Cutting Governance</span></div>`}
+        </div>
+      `;
+    }).join("");
+
+    document.querySelectorAll("[data-jump-dept]").forEach(el => {
+      el.addEventListener("click", () => {
+        document.getElementById("f-dept").value = el.dataset.jumpDept;
+        renderBoard();
+        document.querySelector('.tab[data-tab="board"]').click();
+      });
+    });
+
+    // Critical P0 List
+    const critical = DATA.tasks.filter(t => t.priority === "P0" && t.status !== "done" && t.status !== "deferred");
+    document.getElementById("blocker-count-pill").textContent = `${critical.length} open P0 items`;
+    document.getElementById("critical-list").innerHTML = critical.map(t => `
+      <div class="task-card" data-open-task="${esc(t.id)}">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <span class="task-id">${esc(t.id)} &bull; ${esc(DEPT_MAP[t.department]?.short_name || t.department)}</span>
+          ${statusBadge(t.status)}
+        </div>
+        <div class="task-title">${esc(t.title)}</div>
+        ${t.blocker ? `<div class="blocker-note">Blocker: ${esc(t.blocker)}</div>` : ""}
+      </div>
+    `).join("") || `<p class="small">All P0 tasks are complete.</p>`;
+
+    // Populate filters
+    const fDept = document.getElementById("f-dept");
+    const fMod = document.getElementById("f-mod");
+    const fMs = document.getElementById("f-ms");
+    const fPri = document.getElementById("f-pri");
+    const fQ = document.getElementById("f-q");
+
+    DATA.departments.forEach(d => fDept.insertAdjacentHTML("beforeend", `<option value="${esc(d.id)}">${esc(d.name)}</option>`));
+    DATA.modules.forEach(mod => fMod.insertAdjacentHTML("beforeend", `<option value="${esc(mod.id)}">${esc(mod.name)}</option>`));
+    DATA.milestones.forEach(ms => fMs.insertAdjacentHTML("beforeend", `<option value="${esc(ms.id)}">${esc(ms.id)} — ${esc(ms.phase)}</option>`));
+
+    function renderBoard() {
+      const dept = fDept.value, mod = fMod.value, ms = fMs.value, pri = fPri.value, q = fQ.value.trim().toLowerCase();
+      const filtered = DATA.tasks.filter(t =>
+        (!dept || t.department === dept) &&
+        (!mod || t.modules.includes(mod)) &&
+        (!ms || t.milestone === ms) &&
+        (!pri || t.priority === pri) &&
+        (!q || (t.id + " " + t.title + " " + t.exit_criteria).toLowerCase().includes(q))
+      );
+
+      const cols = [
+        { key: "todo", label: "To Do" },
+        { key: "in_progress", label: "In Progress" },
+        { key: "blocked", label: "Blocked" },
+        { key: "done", label: "Done" },
+        { key: "deferred", label: "Deferred (v3.0)" },
+      ];
+
+      document.getElementById("kanban-board").innerHTML = cols.map(c => {
+        const items = filtered.filter(t => t.status === c.key);
+        return `
+          <div class="col">
+            <div class="col-head"><span>${c.label}</span><span>${items.length}</span></div>
+            ${items.map(t => {
+              const d = DEPT_MAP[t.department];
+              return `
+                <div class="task-card" data-open-task="${esc(t.id)}">
+                  <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="task-id">${esc(t.id)} &bull; ${esc(t.sprint || t.milestone)}</span>
+                    <span class="pill ${t.priority === 'P0' ? 'red' : t.priority === 'P1' ? 'amber' : 'muted'}" style="padding:1px 7px; font-size:10.5px;">${esc(t.priority)}</span>
+                  </div>
+                  <div class="task-title">${esc(t.title)}</div>
+                  <div style="display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-muted);">
+                    <span class="dot" style="background:${esc(d?.color || '#64748b')}"></span>
+                    <span>${esc(d?.short_name || t.department)}</span>
+                  </div>
+                  <div class="tag-row">${t.modules.slice(0, 3).map(mid => `<span class="tag">${esc(mid.replace("mod-",""))}</span>`).join("")}${t.modules.length > 3 ? `<span class="tag">+${t.modules.length - 3}</span>` : ""}</div>
+                  ${t.blocker ? `<div class="blocker-note">${esc(t.blocker)}</div>` : ""}
+                </div>
+              `;
+            }).join("") || `<p class="small" style="padding:8px 4px;">No items</p>`}
+          </div>
+        `;
+      }).join("");
+      bindTaskClicks();
+    }
+
+    [fDept, fMod, fMs, fPri, fQ].forEach(el => el.addEventListener("input", renderBoard));
+    document.getElementById("f-reset").addEventListener("click", () => {
+      fDept.value = fMod.value = fMs.value = fPri.value = fQ.value = "";
+      renderBoard();
+    });
+    renderBoard();
+
+    // Modules & Blast Radius
+    function renderModules() {
+      const imp = selectedModule ? DATA.impact_map[selectedModule] : null;
+      document.getElementById("mod-grid").innerHTML = DATA.modules.map(mod => {
+        const d = DEPT_MAP[mod.department];
+        let cls = "";
+        if (selectedModule) {
+          if (mod.id === selectedModule) cls = "selected";
+          else if (imp.upstream.includes(mod.id)) cls = "upstream";
+          else if (imp.downstream.includes(mod.id)) cls = "downstream";
+          else cls = "dim";
+        }
+        return `
+          <div class="mod-node ${cls}" data-mod="${esc(mod.id)}">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <span class="task-id">${esc(mod.layer.toUpperCase())}</span>
+              ${statusBadge(mod.maturity)}
+            </div>
+            <div style="font-weight:700; font-size:13.5px; margin:6px 0 4px;">${esc(mod.name)}</div>
+            <div style="display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-muted);">
+              <span class="dot" style="background:${esc(d?.color || '#64748b')}"></span>
+              <span>${esc(d?.short_name || mod.department)}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      document.querySelectorAll("[data-mod]").forEach(el => {
+        el.addEventListener("click", () => {
+          selectedModule = selectedModule === el.dataset.mod ? null : el.dataset.mod;
+          renderModules();
+          renderContracts();
+        });
+      });
+
+      const detail = document.getElementById("mod-detail");
+      if (!selectedModule) {
+        detail.innerHTML = "";
+        return;
+      }
+      const mod = MOD_MAP[selectedModule];
+      detail.innerHTML = `
+        <div style="border-top:1px solid var(--border); padding-top:14px; margin-top:6px;">
+          <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+            <strong>${esc(mod.name)} (${esc(mod.id)})</strong>
+            <span class="small">Owner: <strong>${esc(DEPT_MAP[mod.department]?.name)}</strong> &bull; Label: <code>${esc(mod.github_label)}</code></span>
+          </div>
+          <p class="small" style="margin-bottom:10px;">${esc(mod.summary)}</p>
+          <div class="grid-3">
+            <div><div class="kpi-label">Upstream Dependencies (${imp.upstream.length})</div><div class="tag-row">${imp.upstream.map(x => `<span class="tag">${esc(MOD_MAP[x]?.name || x)}</span>`).join("") || '<span class="small">None (Leaf HAL)</span>'}</div></div>
+            <div><div class="kpi-label">Downstream Consumers (${imp.downstream.length})</div><div class="tag-row">${imp.downstream.map(x => `<span class="tag">${esc(MOD_MAP[x]?.name || x)}</span>`).join("") || '<span class="small">None (Top Surface)</span>'}</div></div>
+            <div><div class="kpi-label">Governing ADRs (${mod.adrs.length})</div><div class="tag-row">${mod.adrs.map(a => `<span class="tag">${esc(a.split("/").pop())}</span>`).join("")}</div></div>
+          </div>
+          <div style="margin-top:10px;"><div class="kpi-label">Owned Paths</div><div class="tag-row">${mod.repo_paths.map(p => `<span class="tag">${esc(p)}</span>`).join("")}</div></div>
+        </div>
+      `;
+    }
+
+    document.getElementById("clear-mod-btn").addEventListener("click", () => {
+      selectedModule = null;
+      renderModules();
+      renderContracts();
+    });
+
+    function renderContracts() {
+      const list = selectedModule
+        ? DATA.contracts.filter(c => c.provider === selectedModule || c.consumer === selectedModule)
+        : DATA.contracts;
+      document.getElementById("contract-summary-pill").textContent = `${list.length} contracts shown`;
+      document.getElementById("contract-tbody").innerHTML = list.map(c => `
+        <tr>
+          <td><code>${esc(c.id)}</code></td>
+          <td><strong>${esc(c.name)}</strong></td>
+          <td><span class="tag">${esc(MOD_MAP[c.provider]?.name || c.provider)}</span> &rarr; <span class="tag">${esc(MOD_MAP[c.consumer]?.name || c.consumer)}</span></td>
+          <td><div>${esc(c.interface)}</div><div class="small" style="margin-top:4px;">${esc(c.invariant)}</div></td>
+          <td><code>${esc(c.verification_test)}</code></td>
+          <td>${statusBadge(c.status)}</td>
+        </tr>
+      `).join("");
+    }
+    renderModules();
+    renderContracts();
+
+    // Risks
+    document.getElementById("risk-count-pill").textContent = `${DATA.risks.length} tracked risks`;
+    document.getElementById("risk-tbody").innerHTML = DATA.risks.map(r => `
+      <tr>
+        <td><code>${esc(r.id)}</code></td>
+        <td><strong>${esc(r.title)}</strong></td>
+        <td>${esc(DEPT_MAP[r.department]?.short_name || r.department)}</td>
+        <td>${r.modules.map(mid => `<span class="tag">${esc(mid.replace("mod-",""))}</span>`).join(" ")}</td>
+        <td>${statusBadge(r.severity)}</td>
+        <td>${statusBadge(r.status)}</td>
+        <td class="small">${esc(r.mitigation)}</td>
+      </tr>
+    `).join("");
+
+    // Task Modal
+    const modal = document.getElementById("task-modal");
+    document.getElementById("m-close").addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", e => { if (e.target === modal) modal.classList.remove("open"); });
+
+    function bindTaskClicks() {
+      document.querySelectorAll("[data-open-task]").forEach(el => {
+        el.onclick = () => {
+          const t = DATA.tasks.find(x => x.id === el.dataset.openTask);
+          if (!t) return;
+          document.getElementById("m-id").textContent = `${t.id} • ${MS_MAP[t.milestone]?.name || t.milestone}`;
+          document.getElementById("m-title").textContent = t.title;
+          document.getElementById("m-tags").innerHTML = `
+            ${statusBadge(t.status)}
+            <span class="pill muted">${esc(t.priority)}</span>
+            <span class="pill muted">${esc(DEPT_MAP[t.department]?.name || t.department)}</span>
+            <span class="pill muted">Owner: ${esc(t.owner)}</span>
+          `;
+          document.getElementById("m-blocker").innerHTML = t.blocker
+            ? `<div class="blocker-note"><strong>Blocker:</strong> ${esc(t.blocker)}</div>` : "";
+          document.getElementById("m-exit").textContent = t.exit_criteria;
+          document.getElementById("m-contracts").innerHTML = t.contracts_impacted.length
+            ? t.contracts_impacted.map(cid => `<span class="tag">${esc(cid)}</span>`).join("")
+            : `<span class="small">None</span>`;
+          document.getElementById("m-cmd").textContent =
+            `uv run python scripts/pm_tool.py update-task ${t.id} --status done`;
+          modal.classList.add("open");
+        };
+      });
+    }
+    bindTaskClicks();
+  </script>
+</body>
+</html>

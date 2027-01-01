@@ -1,0 +1,364 @@
+schema_version: 1
+
+modules:
+  - id: mod-kernel
+    name: "HIYELX Kernel"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-core
+    github_label: "mod:kernel"
+    maturity: ga_candidate
+    summary: "Kahn DAG startup/rollback, 50/100 Hz monotonic loop, watchdog safe_stop(), Config v2/v3, probe/run, and systemd deploy."
+    depends_on:
+      - mod-bridge
+    repo_paths:
+      - src/hiyelx/runtime
+      - src/hiyelx/resources
+      - src/hiyelx/config
+      - src/hiyelx/probe.py
+      - src/hiyelx/runner.py
+      - src/hiyelx/deploy
+    adrs:
+      - docs/decisions/0001-runtime-and-hal-architecture.md
+      - docs/decisions/0004-workspace-hierarchy-and-config-v3.md
+      - docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md
+    test_paths:
+      - tests/unit/runtime/test_control_loop_and_watchdog.py
+      - tests/unit/runtime/test_operations.py
+      - tests/unit/test_probe_cli.py
+      - tests/unit/test_run_target_cli.py
+      - tests/unit/test_linux_systemd_deploy.py
+
+  - id: mod-bridge
+    name: "HIYELX Bridge (HAL v2)"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-hardware
+    github_label: "mod:bridge"
+    maturity: hardware_gate
+    summary: "Vendor-isolated HAL v2 contracts (Motor/Arm/Gripper/Camera/IMU), SyncBusTransport, opt-in Feetech/Dynamixel/Camera/IMU drivers, and bench acceptance harness."
+    depends_on: []
+    repo_paths:
+      - src/hiyelx/core
+      - src/hiyelx/components
+      - src/hiyelx/drivers
+      - src/hiyelx/presets
+      - src/hiyelx/models
+      - src/hiyelx/acceptance
+    adrs:
+      - docs/decisions/0001-runtime-and-hal-architecture.md
+      - docs/decisions/0008-frame-system-and-composable-resources.md
+      - docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md
+    test_paths:
+      - tests/unit/components/test_hal_v2_contracts.py
+      - tests/unit/drivers/test_feetech_sts3215.py
+      - tests/unit/drivers/test_dynamixel_hal_v2_sync.py
+      - tests/unit/drivers/test_camera_and_imu_drivers.py
+      - tests/hardware/test_so101_bench_acceptance.py
+
+  - id: mod-shield
+    name: "HIYELX Shield"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-core
+    github_label: "mod:shield"
+    maturity: ga_candidate
+    summary: "Fail-closed 11-rule PolicyShield, MultiLimbPolicyShield, reverse-DAG safe_stop(), and lease-based CommandArbitrator."
+    depends_on:
+      - mod-kernel
+      - mod-bridge
+    repo_paths:
+      - src/hiyelx/policy/shield.py
+      - src/hiyelx/runtime/arbitrator.py
+    adrs:
+      - docs/decisions/0006-policy-shield-and-lerobot-pipeline.md
+      - docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md
+    test_paths:
+      - tests/unit/policy/test_policy_shield_and_lerobot.py
+      - tests/unit/runtime/test_command_arbitrator.py
+      - tests/unit/runtime/test_safe_stop.py
+
+  - id: mod-motion
+    name: "HIYELX Motion"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-ai-sim
+    github_label: "mod:motion"
+    maturity: ga_candidate
+    summary: "Branded SE(3) FrameTree, HIYELXSolver, MultiLimbKinematics, 6-stage BiRRT -> CHOMP -> 50 Hz TOPP-RA pipeline, and SHA-256 MotionPlanSnapshot."
+    depends_on:
+      - mod-kernel
+      - mod-shield
+    repo_paths:
+      - src/hiyelx/motion
+      - src/hiyelx/kinematics
+      - studio-app/packages/kinematics-engine
+    adrs:
+      - docs/decisions/0003-kinematics-motion-and-3d-simulation.md
+      - docs/decisions/0008-frame-system-and-composable-resources.md
+    test_paths:
+      - tests/unit/motion/test_frame_aware_motion.py
+      - tests/unit/motion/test_motion_service_pipeline.py
+      - tests/unit/kinematics/test_multilimb_and_bimanual.py
+
+  - id: mod-sim
+    name: "HIYELX Pulse & Forge"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-ai-sim
+    github_label: "mod:pulse-forge"
+    maturity: ga_candidate
+    summary: "Pulse 50 Hz zero-dep kinematics and Forge 500 Hz MuJoCo physics, GPU offscreen RGB-D camera, Domain Randomization CI, and HIL/SysID RMSE engine."
+    depends_on:
+      - mod-bridge
+      - mod-hub
+    repo_paths:
+      - src/hiyelx/simulation
+    adrs:
+      - docs/decisions/0003-kinematics-motion-and-3d-simulation.md
+      - docs/decisions/0005-hiyelx-forge-mujoco-physics.md
+      - docs/decisions/0007-design-bound-machines-and-workspace-simulation.md
+    test_paths:
+      - tests/unit/simulation/test_forge_mujoco_physics.py
+      - tests/unit/simulation/test_forge_offscreen_rgbd_camera.py
+      - tests/unit/simulation/test_hil_compare_sysid_and_bench.py
+      - tests/unit/simulation/test_physics_profile_and_dynamics.py
+
+  - id: mod-cortex
+    name: "HIYELX Cortex"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-ai-sim
+    github_label: "mod:cortex"
+    maturity: ga_candidate
+    summary: "Model-agnostic PolicyProtocol, ONNX & Remote policy adapters, ACT TemporalEnsembler, and 50 Hz closed-loop CortexRunner."
+    depends_on:
+      - mod-shield
+      - mod-sim
+    repo_paths:
+      - src/hiyelx/policy
+    adrs:
+      - docs/decisions/0006-policy-shield-and-lerobot-pipeline.md
+      - docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md
+    test_paths:
+      - tests/unit/policy/test_cortex_adapters_and_closed_loop.py
+
+  - id: mod-ledger
+    name: "HIYELX Ledger"
+    product: "HIYELX Runtime"
+    layer: runtime
+    department: dept-core
+    github_label: "mod:ledger"
+    maturity: ga_candidate
+    summary: "SQLite WAL history.sqlite3, LeRobot v2.1 dataset recorder, gRPC v1 services, loopback capability HTTP/SSE StudioHost, and local MCP server."
+    depends_on:
+      - mod-kernel
+      - mod-shield
+      - mod-motion
+      - mod-cortex
+    repo_paths:
+      - src/hiyelx/runtime/history.py
+      - src/hiyelx/policy/lerobot.py
+      - src/hiyelx/rpc
+      - src/hiyelx/studio
+      - src/hiyelx/mcp
+      - proto/hiyelx/v1
+    adrs:
+      - docs/decisions/0002-studio-local-first-and-security-boundary.md
+      - docs/decisions/0006-policy-shield-and-lerobot-pipeline.md
+      - docs/decisions/0011-studio-ide-workspace-project-sync.md
+    test_paths:
+      - tests/unit/rpc/test_runtime_v1_grpc.py
+      - tests/unit/test_mcp_server.py
+      - tests/unit/studio/test_host.py
+      - tests/unit/studio/test_observe_proof.py
+      - tests/unit/studio/test_project_folder_sync.py
+
+  - id: mod-sdk
+    name: "HIYELX SDK & CLI"
+    product: "HIYELX SDK & CLI"
+    layer: surface
+    department: dept-core
+    github_label: "mod:sdk-cli"
+    maturity: ga_candidate
+    summary: "Developer-facing HiyelxProgram, RobotCell, hiyelx.Machine async Python SDK, external driver SDK, connect-kit, and CLI entrypoints."
+    depends_on:
+      - mod-ledger
+      - mod-hub
+    repo_paths:
+      - src/hiyelx/cli.py
+      - src/hiyelx/client.py
+      - src/hiyelx/program.py
+      - src/hiyelx/connect_kit.py
+      - src/hiyelx/sdk
+      - src/hiyelx/project
+    adrs:
+      - docs/decisions/0008-frame-system-and-composable-resources.md
+      - docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md
+      - docs/decisions/0011-studio-ide-workspace-project-sync.md
+    test_paths:
+      - tests/unit/test_hiyelx_program_sdk.py
+      - tests/unit/test_connect_kit_cli.py
+      - tests/unit/test_cli.py
+      - tests/unit/test_verify_clean_install.py
+
+  - id: mod-hub
+    name: "HIYELX Hub"
+    product: "HIYELX Hub"
+    layer: surface
+    department: dept-hardware
+    github_label: "mod:hub"
+    maturity: ga_candidate
+    summary: "Scoped RobotDesign registry, physics_profile.yaml schema, 5 @hiyelx reference archetypes, verified SO-101 & UR5e twins, and signed offline hiyelx pull."
+    depends_on:
+      - mod-bridge
+    repo_paths:
+      - src/hiyelx/design
+      - src/hiyelx/library
+      - src/hiyelx/manifests
+    adrs:
+      - docs/decisions/0007-design-bound-machines-and-workspace-simulation.md
+      - docs/decisions/0009-v2-product-family-runtime-modules-and-hal-v2.md
+      - docs/decisions/0010-cloud-auth-rbac-and-community-hub.md
+    test_paths:
+      - tests/unit/design/test_robot_design_and_library.py
+      - tests/unit/design/test_verified_hub_twins.py
+      - tests/unit/design/test_hub_registry_pull.py
+
+  - id: mod-studio
+    name: "HIYELX Studio"
+    product: "HIYELX Studio"
+    layer: surface
+    department: dept-studio
+    github_label: "mod:studio"
+    maturity: ga_candidate
+    summary: "TypeScript/React 3D RDE (Configure, Connect, Operate, Observe), HIYELX Praxis planner, IDE project sync, wheel bundle, and Vercel web launch."
+    depends_on:
+      - mod-ledger
+      - mod-motion
+      - mod-sdk
+    repo_paths:
+      - studio-app/apps/desktop
+      - studio-app/features
+      - studio-app/packages
+      - studio-app/vercel.json
+    adrs:
+      - docs/decisions/0002-studio-local-first-and-security-boundary.md
+      - docs/decisions/0003-kinematics-motion-and-3d-simulation.md
+      - docs/decisions/0011-studio-ide-workspace-project-sync.md
+    test_paths:
+      - tests/studio/test_host_client.py
+      - tests/studio/test_live_composition.py
+      - studio-app/tests/component/project-folder-sync.test.tsx
+
+  - id: mod-cloud
+    name: "HIYELX Cloud (v3.0 Target)"
+    product: "HIYELX Cloud"
+    layer: cloud
+    department: dept-studio
+    github_label: "mod:cloud"
+    maturity: deferred_seed
+    summary: "Opt-in Vercel/Supabase control plane UI scaffolding (auth, RBAC workspaces, community hub) with full multi-tenant fleet/GPU CI deferred to v3.0.0 Seed."
+    depends_on:
+      - mod-studio
+      - mod-hub
+    repo_paths:
+      - studio-app/features/auth
+      - studio-app/features/community
+      - supabase/migrations
+      - docs/deployment/vercel-and-supabase.md
+    adrs:
+      - docs/decisions/0010-cloud-auth-rbac-and-community-hub.md
+    test_paths:
+      - tests/studio/test_static_shell.py
+
+contracts:
+  - id: CTR-001
+    name: "HAL v2 Zero-Leak Hardware Boundary"
+    provider: mod-bridge
+    consumer: mod-kernel
+    interface: "MotorCommand / CalibratedMotor / SyncBusTransport / Camera / Imu SI contracts"
+    invariant: "Zero vendor SDK types leak above Bridge HAL; core wheel installs cleanly with optional extras isolated."
+    verification_test: tests/unit/components/test_hal_v2_contracts.py
+    status: verified
+
+  - id: CTR-002
+    name: "Hub Physics Profile -> Forge 500 Hz Dynamics"
+    provider: mod-hub
+    consumer: mod-sim
+    interface: "Strict Pydantic v2 physics_profile.yaml & MJCF compiler binding"
+    invariant: "Design geometry and calibrated dynamics stay immutable in Hub; per-machine port/calibration stay in hiyelx.yaml."
+    verification_test: tests/unit/simulation/test_physics_profile_and_dynamics.py
+    status: verified
+
+  - id: CTR-003
+    name: "Forge GPU RGB-D Camera <-> HAL v2 Camera Parity"
+    provider: mod-bridge
+    consumer: mod-sim
+    interface: "HAL v2 Camera frame & pinhole CameraIntrinsics parity (ForgeCamera == OpenCvCamera)"
+    invariant: "Policies and clients consume identical SI camera frames whether running in 500 Hz Forge or on real USB cameras."
+    verification_test: tests/unit/simulation/test_forge_offscreen_rgbd_camera.py
+    status: verified
+
+  - id: CTR-004
+    name: "Shield Arbitration Gate for Cortex & Motion"
+    provider: mod-shield
+    consumer: mod-cortex
+    interface: "CommandArbitrator lease + 11-rule PolicyShield fail-closed dispatch"
+    invariant: "Hardware E-Stop > Watchdog > PolicyShield > Active Lease; NaN, collision, singularity, or torque faults block before dispatch."
+    verification_test: tests/unit/policy/test_cortex_adapters_and_closed_loop.py
+    status: verified
+
+  - id: CTR-005
+    name: "Frame-Aware Motion -> Shield & Snapshot Integrity"
+    provider: mod-shield
+    consumer: mod-motion
+    interface: "6-stage BiRRT/CHOMP/TOPP-RA MotionPlanSnapshot (SHA-256) gated by Shield"
+    invariant: "Tampered snapshots or cyclic FrameTrees fail closed immediately; 50 Hz pacing matches runtime loop."
+    verification_test: tests/unit/motion/test_frame_aware_motion.py
+    status: verified
+
+  - id: CTR-006
+    name: "Ledger Loopback Capability API <-> Studio Web (Local & Vercel)"
+    provider: mod-ledger
+    consumer: mod-studio
+    interface: "127.0.0.1 HTTP/SSE + 256-bit X-HIYELX-Studio-Capability + exact-origin --allow-origin CORS"
+    invariant: "Runtime remains single execution authority; StudioHost never binds 0.0.0.0 or emits wildcard CORS."
+    verification_test: tests/unit/studio/test_host_cors_and_workspace_snapshot.py
+    status: verified
+
+  - id: CTR-007
+    name: "Bidirectional Studio <-> IDE Project & SDK Sync"
+    provider: mod-sdk
+    consumer: mod-studio
+    interface: "ADR 0011 single IDE project root, hiyelx.yaml 2-way sync, api-key.json, HiyelxProgram / hiyelx.Machine"
+    invariant: "Studio Operate, Connect kit, and IDE scripts share one live project state with zero loopback/in-process API drift."
+    verification_test: tests/unit/studio/test_project_folder_sync.py
+    status: verified
+
+  - id: CTR-008
+    name: "Ledger gRPC v1 & Capability-Guarded MCP Surface"
+    provider: mod-ledger
+    consumer: mod-sdk
+    interface: "proto/hiyelx/v1/runtime.proto (Machine/Arm/Camera/Policy) + read-only-by-default hiyelx mcp"
+    invariant: "External SDK/AI agents observe and actuate strictly through capability-checked Ledger contracts."
+    verification_test: tests/unit/rpc/test_runtime_v1_grpc.py
+    status: verified
+
+  - id: CTR-009
+    name: "Energized Real-to-Sim Hardware Parity Gate"
+    provider: mod-bridge
+    consumer: mod-sim
+    interface: "Pulse -> Forge -> Physical SO-101/XL430 SyncBus + hiyelx hil-compare RMSE & sysid calibration"
+    invariant: "Sim-to-Real fidelity claims require measured energized hardware RMSE evidence before tagging v2.0.0 GA."
+    verification_test: tests/unit/simulation/test_hil_compare_sysid_and_bench.py
+    status: pending_bench
+
+  - id: CTR-010
+    name: "Vercel Cloud Control Plane Isolation Boundary"
+    provider: mod-studio
+    consumer: mod-cloud
+    interface: "VITE_HIYELX_MODE=cloud SPA routing (hiyelx.com / app.hiyelx.com) + Supabase RBAC"
+    invariant: "Hosted Vercel Studio remains strictly opt-in; local wheel Studio and offline Runtime never require cloud auth."
+    verification_test: tests/studio/test_static_shell.py
+    status: verified

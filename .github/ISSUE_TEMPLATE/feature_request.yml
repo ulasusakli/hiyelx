@@ -4,6 +4,20 @@ title: "[Task]: "
 labels: ["enhancement"]
 body:
   - type: dropdown
+    id: department
+    attributes:
+      label: Owning Department
+      options:
+        - "Core Runtime & Safety (dept:core-runtime)"
+        - "Motion, Sim & Physical AI (dept:sim-ai)"
+        - "Hardware, HAL & Hub (dept:hardware-hub)"
+        - "Studio, IDE & Cloud UX (dept:studio-ux)"
+        - "QA, Release & Cross-Module Integration (dept:qa-release)"
+        - "Pre-Seed, Community & GTM (dept:preseed-gtm)"
+    validations:
+      required: true
+
+  - type: dropdown
     id: milestone
     attributes:
       label: Target Milestone

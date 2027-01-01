@@ -1,0 +1,425 @@
+schema_version: 1
+milestones:
+- id: M0
+  name: v1.4.0 — Local-First RDE Baseline
+  phase: Foundation
+  status: done
+  target_window: Shipped
+  summary: Deterministic RuntimeManager, Config v2/v3, Pulse & 500 Hz Forge, PolicyShield, HiyelxProgram
+    SDK, and 4-section Studio.
+- id: M1
+  name: v2.0.0 Software Core (Faz 0–4 SW) — Modules, Hub, HAL v2, Cortex, Vercel Studio & IDE Sync
+  phase: Faz 0–4 SW
+  status: done
+  target_window: Software Complete
+  summary: ADR 0009 7-module architecture, bundled Studio wheel, verified SO-101 & UR5e twins, HAL v2
+    drivers, Forge GPU RGB-D camera, Cortex 50 Hz policies, ADR 0010 Vercel Studio/Community Hub, ADR
+    0011 Studio-IDE sync, and Mission Control governance.
+- id: M2
+  name: v2.0.0 Pre-Seed GA (Sprints S1–S4) — Sim-to-Real Proof, Physical Bench & Public Launch
+  phase: Active Execution (S1–S4)
+  status: in_progress
+  target_window: Pre-Seed GA Gate
+  summary: 4-sprint path focused strictly on Physical AI (Cortex/Shield), high-fidelity Sim-to-Real (Forge/HIL),
+    industrial accuracy (Kernel/Motion/systemd), and IDE/Studio launch — culminating in energized SO-101/XL430
+    bench sign-off and v2.0.0 PyPI GA.
+- id: M3
+  name: v3.0.0 Seed Target — Sovereign Cloud, Parallel GPU & Hard-RT Fieldbus
+  phase: Seed Roadmap
+  status: planned
+  target_window: Post Pre-Seed
+  summary: Self-hostable HIYELX Cloud (OIDC/RBAC/mTLS fleet), Forge GPU 1,024-env MJWarp/Newton, ROS 2
+    HAL bridge, and Rust EtherCAT/CANopen.
+tasks:
+- id: HX-101
+  title: Kernel 50/100 Hz monotonic loop, watchdog safe_stop & Shield CommandArbitrator
+  department: dept-core
+  modules:
+  - mod-kernel
+  - mod-shield
+  contracts_impacted:
+  - CTR-001
+  - CTR-004
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Control loop jitter telemetry, <20 ms watchdog safe_stop, and lease race-condition tests
+    green.
+  sprint: Done (Faz 2)
+- id: HX-102
+  title: Ledger gRPC v1 expansion, local read-only hiyelx mcp & Linux systemd deploy/rollback
+  department: dept-core
+  modules:
+  - mod-ledger
+  - mod-kernel
+  - mod-sdk
+  contracts_impacted:
+  - CTR-008
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Machine/Arm/Camera/Policy gRPC services, local capability-guarded MCP, and SSH/systemd
+    rollback verified.
+  sprint: Done (Faz 3)
+- id: HX-201
+  title: Forge 500 Hz GPU RGB-D camera, Cortex ONNX/Remote policies & LeRobot v2.1 closed-loop
+  department: dept-ai-sim
+  modules:
+  - mod-sim
+  - mod-cortex
+  - mod-shield
+  contracts_impacted:
+  - CTR-003
+  - CTR-004
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: 50 Hz closed-loop policy blocks injected NaN/collision/torque faults and exports valid
+    LeRobot v2.1 dataset.
+  sprint: Done (Faz 3)
+- id: HX-202
+  title: hiyelx hil-compare & hiyelx sysid Real-to-Sim RMSE calibration engine
+  department: dept-ai-sim
+  modules:
+  - mod-sim
+  - mod-hub
+  contracts_impacted:
+  - CTR-002
+  - CTR-009
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Causal alignment replay in 500 Hz Forge emits JSON/Markdown per-joint RMSE and strict
+    sysid_measured physics_profile.yaml.
+  sprint: Done (Faz 4.2)
+- id: HX-301
+  title: HAL v2 drivers (Feetech STS3215, Dynamixel XL430 Sync, Camera, IMU) & verified SO-101/UR5e twins
+  department: dept-hardware
+  modules:
+  - mod-bridge
+  - mod-hub
+  contracts_impacted:
+  - CTR-001
+  - CTR-002
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: All opt-in drivers pass compliance & failure-path suites; SO-101 and UR5e pass 20/20-seed
+    500 Hz Forge DR CI.
+  sprint: Done (Faz 1–2)
+- id: HX-401
+  title: Vercel Cloud Studio (ADR 0010), Bidirectional Studio <-> IDE Sync (ADR 0011) & Observe proof
+    cards
+  department: dept-studio
+  modules:
+  - mod-studio
+  - mod-cloud
+  - mod-ledger
+  contracts_impacted:
+  - CTR-006
+  - CTR-007
+  - CTR-010
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: hiyelx.com/app.hiyelx.com Vercel launch, poses.yaml/routes/scenes AST sync, and Observe
+    Shield/RMSE proof cards green.
+  sprint: Done (Faz 4.4–4.5)
+- id: HX-501
+  title: Establish HIYELX Mission Control (6 departments, 11 modules, 10 contracts, dashboard & CI gate)
+  department: dept-qa-ops
+  modules:
+  - mod-kernel
+  - mod-bridge
+  - mod-shield
+  - mod-motion
+  - mod-sim
+  - mod-cortex
+  - mod-ledger
+  - mod-sdk
+  - mod-hub
+  - mod-studio
+  - mod-cloud
+  contracts_impacted:
+  - CTR-001
+  - CTR-002
+  - CTR-003
+  - CTR-004
+  - CTR-005
+  - CTR-006
+  - CTR-007
+  - CTR-008
+  - CTR-009
+  - CTR-010
+  milestone: M1
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: pm_tool.py check passes 0 errors in CI, interactive dashboard & Pre-Seed PM summary generated,
+    unit tests green.
+  sprint: Done (Faz 4.6)
+- id: HX-103
+  title: Finalize Studio-to-IDE Connect SDK self-healing & live api-key.json contract
+  department: dept-core
+  modules:
+  - mod-sdk
+  - mod-ledger
+  contracts_impacted:
+  - CTR-007
+  milestone: M2
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Pending edits in src/hiyelx/client.py finalized and verified with ruff, pyright, pytest,
+    and clean-install gate.
+  sprint: 'S1: Freeze & Parity'
+- id: HX-402
+  title: Finalize Studio PythonConnectPanel, project-folder-sync tests & Vercel production parity
+  department: dept-studio
+  modules:
+  - mod-studio
+  - mod-cloud
+  contracts_impacted:
+  - CTR-006
+  - CTR-007
+  - CTR-010
+  milestone: M2
+  status: done
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: PythonConnectPanel.tsx & project-folder-sync.test.tsx pass typecheck, Vitest, build,
+    and build:cloud cleanly.
+  sprint: 'S1: Freeze & Parity'
+- id: HX-403
+  title: Run production smoke verification on Vercel (hiyelx.com, Auth/RBAC, Community Hub & local 127.0.0.1
+    bridge)
+  department: dept-studio
+  modules:
+  - mod-cloud
+  - mod-studio
+  - mod-hub
+  contracts_impacted:
+  - CTR-006
+  - CTR-010
+  milestone: M2
+  status: todo
+  priority: P1
+  owner: '@ulasusakli'
+  exit_criteria: Sign-in/Register, /w/<workspace>, /community, and app.hiyelx.com <-> local StudioHost
+    live Connect verified end-to-end.
+  sprint: 'S1: Freeze & Parity'
+- id: HX-502
+  title: Activate GitHub Projects board & sync 20 dept/module/priority labels on ulasusakli/hiyelx
+  department: dept-qa-ops
+  modules:
+  - mod-sdk
+  - mod-studio
+  contracts_impacted:
+  - CTR-007
+  milestone: M2
+  status: in_progress
+  priority: P1
+  owner: '@ulasusakli'
+  exit_criteria: pm_tool.py github-sync --apply executed and GitHub Projects department/module views live.
+  sprint: 'S1: Freeze & Parity'
+- id: HX-205
+  title: Publish reproducible 1-command Physical-AI & Sim-to-Real Proof Pack (Forge 500 Hz + Cortex +
+    Shield + LeRobot v2.1)
+  department: dept-ai-sim
+  modules:
+  - mod-sim
+  - mod-cortex
+  - mod-shield
+  - mod-motion
+  - mod-hub
+  contracts_impacted:
+  - CTR-002
+  - CTR-003
+  - CTR-004
+  - CTR-005
+  milestone: M2
+  status: todo
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Single reproducible script/CLI proves SO-101 & UR5e 500 Hz Forge DR CI (20 seeds), 50
+    Hz Cortex policy with Shield fault blocks, and valid LeRobot v2.1 export.
+  sprint: 'S2: Sim & AI Proof'
+- id: HX-104
+  title: Verify Industrial Commissioning & Edge Reliability Proof (50/100 Hz jitter, <20 ms safe_stop,
+    systemd rollback)
+  department: dept-core
+  modules:
+  - mod-kernel
+  - mod-shield
+  - mod-ledger
+  contracts_impacted:
+  - CTR-001
+  - CTR-004
+  - CTR-008
+  milestone: M2
+  status: todo
+  priority: P1
+  owner: '@ulasusakli'
+  exit_criteria: Repeatable commissioning run archives loop jitter p50/p99, reverse-DAG safe_stop latency,
+    SQLite WAL audit log, and systemd dry-run/rollback report.
+  sprint: 'S2: Sim & AI Proof'
+- id: HX-302
+  title: Execute energized physical SO-101 & XL430 bench parity sign-off (pytest -m hardware)
+  department: dept-hardware
+  modules:
+  - mod-bridge
+  - mod-shield
+  - mod-sim
+  contracts_impacted:
+  - CTR-001
+  - CTR-009
+  milestone: M2
+  status: todo
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Consent-gated Pulse -> Forge -> physical SO-101/XL430 SyncBus run passes pytest -m hardware
+    and archives raw bench trace.
+  sprint: 'S3: Hardware Gate'
+- id: HX-203
+  title: Run calibrated SO-101 HIL RMSE benchmark & publish measured Sim-to-Real report
+  department: dept-ai-sim
+  modules:
+  - mod-sim
+  - mod-hub
+  - mod-studio
+  contracts_impacted:
+  - CTR-002
+  - CTR-009
+  milestone: M2
+  status: blocked
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Measured SO-101 trace replayed via hiyelx hil-compare + hiyelx sysid, updating CTR-009
+    to verified and rendering proof card in Studio Observe.
+  sprint: 'S3: Hardware Gate'
+  blocker: Waiting on energized physical SO-101 bench trace capture (HX-302).
+- id: HX-503
+  title: Tag v2.0.0 GA & verify OIDC PyPI wheel + bundled Studio clean-install release
+  department: dept-qa-ops
+  modules:
+  - mod-kernel
+  - mod-sdk
+  - mod-studio
+  contracts_impacted:
+  - CTR-001
+  - CTR-006
+  milestone: M2
+  status: blocked
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Bundled Studio wheel passes verify_clean_install.py on fresh venv; Git tag v2.0.0 triggers
+    OIDC PyPI GA release cleanly.
+  sprint: 'S4: GA & Pre-Seed'
+  blocker: Requires energized bench sign-off (HX-302) and HIL RMSE proof (HX-203) before tagging v2.0.0.
+- id: HX-601
+  title: Finalize Pre-Seed Pitch Deck — Engineering Governance, Sim-to-Real Proof & 6-Department Execution
+  department: dept-growth
+  modules:
+  - mod-studio
+  - mod-sim
+  - mod-bridge
+  - mod-cortex
+  contracts_impacted:
+  - CTR-004
+  - CTR-009
+  - CTR-010
+  milestone: M2
+  status: in_progress
+  priority: P0
+  owner: '@ulasusakli'
+  exit_criteria: Investor deck integrates PRESEED-PM-SUMMARY.md, Mission Control dashboard snapshot, and
+    measured SO-101 Sim-to-Real RMSE proof.
+  sprint: 'S4: GA & Pre-Seed'
+- id: HX-602
+  title: Record 2-minute unedited Sim-to-Real demo (IDE + Studio -> 500 Hz Forge -> Physical SO-101)
+  department: dept-growth
+  modules:
+  - mod-studio
+  - mod-sim
+  - mod-bridge
+  - mod-shield
+  contracts_impacted:
+  - CTR-004
+  - CTR-007
+  - CTR-009
+  milestone: M2
+  status: todo
+  priority: P1
+  owner: '@ulasusakli'
+  exit_criteria: Single unedited video demonstrating identical HiyelxProgram running in Pulse, 500 Hz
+    Forge, and physical SO-101 behind Shield.
+  sprint: 'S4: GA & Pre-Seed'
+- id: HX-603
+  title: Publish v2.0.0 GA public launch & Show HN developer onboarding kit
+  department: dept-growth
+  modules:
+  - mod-sdk
+  - mod-hub
+  - mod-studio
+  contracts_impacted:
+  - CTR-007
+  - CTR-010
+  milestone: M2
+  status: todo
+  priority: P1
+  owner: '@ulasusakli'
+  exit_criteria: Show HN post, quickstart GIFs, and 5-minute onboarding flow from hiyelx.com (Vercel)
+    to uvx hiyelx run so-101.
+  sprint: 'S4: GA & Pre-Seed'
+- id: HX-204
+  title: Design Forge GPU 1,024-env MJWarp/Newton parallel physics architecture (v3.0 Seed)
+  department: dept-ai-sim
+  modules:
+  - mod-sim
+  - mod-cortex
+  contracts_impacted:
+  - CTR-002
+  - CTR-003
+  milestone: M3
+  status: deferred
+  priority: P2
+  owner: '@ulasusakli'
+  exit_criteria: Seed ADR defining GPU parallel simulation API parity behind HIYELX Bridge/Forge.
+  sprint: v3.0 Seed
+- id: HX-303
+  title: Expand HIYELX Hub catalog (10+ industrial/open twins), live UR RTDE, ROS 2 HAL & Rust EtherCAT
+    (v3.0 Seed)
+  department: dept-hardware
+  modules:
+  - mod-hub
+  - mod-bridge
+  contracts_impacted:
+  - CTR-001
+  - CTR-002
+  milestone: M3
+  status: deferred
+  priority: P2
+  owner: '@ulasusakli'
+  exit_criteria: 10+ verified Hub twins plus optional ROS 2 / Rust EtherCAT 1 kHz hard-RT bridge.
+  sprint: v3.0 Seed
+- id: HX-404
+  title: Build sovereign HIYELX Cloud multi-team RBAC, GPU CI & mTLS Fleet Relay (v3.0 Seed)
+  department: dept-studio
+  modules:
+  - mod-cloud
+  - mod-ledger
+  contracts_impacted:
+  - CTR-010
+  milestone: M3
+  status: deferred
+  priority: P2
+  owner: '@ulasusakli'
+  exit_criteria: 24-hour offline continuity, multi-team canary rollback, and self-hostable EU 2023/1230
+    compliance audit archive.
+  sprint: v3.0 Seed

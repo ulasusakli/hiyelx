@@ -1,0 +1,42 @@
+schema_version: 1
+
+risks:
+  - id: RSK-001
+    title: "Sim-to-Real Credibility Gap Without Energized Bench Evidence"
+    department: dept-hardware
+    modules: [mod-bridge, mod-sim, mod-hub]
+    severity: high
+    status: active
+    mitigation: "Block v2.0.0 Git tag until energized SO-101/XL430 pytest -m hardware run and hiyelx hil-compare RMSE report are archived."
+
+  - id: RSK-002
+    title: "Cross-Module Contract Drift Between Studio (Vercel) and Local Runtime"
+    department: dept-studio
+    modules: [mod-studio, mod-ledger, mod-sdk]
+    severity: high
+    status: mitigated
+    mitigation: "Enforce CTR-006 & CTR-007 via automated Studio Vitest + Python StudioHost sync tests and pm_tool.py check before merge."
+
+  - id: RSK-003
+    title: "Core Python Wheel Bloat or Vendor SDK Leakage Above HAL"
+    department: dept-qa-ops
+    modules: [mod-bridge, mod-kernel, mod-sdk]
+    severity: medium
+    status: mitigated
+    mitigation: "Keep mujoco, dynamixel-sdk, scservo_sdk, onnxruntime, opencv, and pm/ governance files outside core runtime dependencies; verify via scripts/verify_clean_install.py."
+
+  - id: RSK-004
+    title: "Cloud Lock-In Creep Eroding Local-First Invariant"
+    department: dept-core
+    modules: [mod-cloud, mod-studio, mod-kernel]
+    severity: medium
+    status: mitigated
+    mitigation: "Enforce ADR 0002 & ADR 0009: every Runtime module and bundled Studio feature must run 100% offline on 127.0.0.1."
+
+  - id: RSK-005
+    title: "Overstated Functional Safety Claims During Investor Demos"
+    department: dept-growth
+    modules: [mod-shield]
+    severity: medium
+    status: controlled
+    mitigation: "Explicitly position HIYELX Shield and safe_stop() as deterministic best-effort software engineering baselines (not ISO 13849 / IEC 61508 certified)."

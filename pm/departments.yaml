@@ -1,0 +1,101 @@
+schema_version: 1
+organization: HIYELX
+north_star: "Change the hardware, not the application."
+active_release_track: "v2.0.0 Pre-Seed GA"
+seed_release_track: "v3.0.0 Seed Platform"
+
+departments:
+  - id: dept-core
+    name: "Core Runtime & Safety"
+    short_name: "Core Runtime"
+    color: "#10b981"
+    github_label: "dept:core-runtime"
+    owner: "@ulasusakli"
+    mission: "Deterministic local-first execution authority, fail-closed safety arbitration, local audit/transport, and Python SDK/CLI ergonomics."
+    owned_modules:
+      - mod-kernel
+      - mod-shield
+      - mod-ledger
+      - mod-sdk
+    kpis:
+      - "50/100 Hz monotonic loop jitter within budget & watchdog safe_stop() < 20 ms"
+      - "Zero cloud/network dependency for all runtime & SDK flows (100% offline 127.0.0.1)"
+      - "100% fail-closed PolicyShield & CommandArbitrator coverage across manual, SDK, motion, and policy writers"
+    preseed_pitch_focus: "Single local-first execution authority with deterministic safety gating and zero ROS 2 boilerplate."
+
+  - id: dept-ai-sim
+    name: "Motion, Sim & Physical AI"
+    short_name: "Sim & AI"
+    color: "#3b82f6"
+    github_label: "dept:sim-ai"
+    owner: "@ulasusakli"
+    mission: "Collision-free SE(3) kinematics/motion planning, dual-fidelity Pulse (50 Hz) & Forge (500 Hz MuJoCo) simulation, HIL SysID calibration, and model-agnostic Cortex policy execution."
+    owned_modules:
+      - mod-motion
+      - mod-sim
+      - mod-cortex
+    kpis:
+      - "20/20-seed Domain Randomization pass rate on verified twins in 500 Hz Forge"
+      - "Real-to-Sim RMSE calibration via hiyelx hil-compare & hiyelx sysid"
+      - "50 Hz closed-loop Cortex ONNX/Remote policy execution behind HIYELX Shield with LeRobot v2.1 export"
+    preseed_pitch_focus: "Built-in 500 Hz MuJoCo Sim-to-Real CI and vendor-neutral Physical-AI execution loop."
+
+  - id: dept-hardware
+    name: "Hardware, HAL & Hub"
+    short_name: "Hardware & Hub"
+    color: "#f59e0b"
+    github_label: "dept:hardware-hub"
+    owner: "@ulasusakli"
+    mission: "Vendor-isolated HAL v2 contracts, opt-in hardware drivers (STS3215, XL430, Camera, IMU), calibrated Hub digital twins (SO-101, UR5e), and energized physical bench sign-off."
+    owned_modules:
+      - mod-bridge
+      - mod-hub
+    kpis:
+      - "Zero vendor SDK leakage above HAL boundary (enforced by verify_clean_install.py)"
+      - "100% HAL v2 compliance test pass rate across Feetech, Dynamixel, Camera, and IMU drivers"
+      - "Energized physical SO-101 & XL430 bench parity sign-off (pytest -m hardware)"
+    preseed_pitch_focus: "True hardware portability proven on real desktop arms (SO-101 & XL430) with signed Hub twins."
+
+  - id: dept-studio
+    name: "Studio, IDE & Cloud UX"
+    short_name: "Studio & Cloud"
+    color: "#8b5cf6"
+    github_label: "dept:studio-ux"
+    owner: "@ulasusakli"
+    mission: "Zero-setup 3D RDE workbench (Configure, Connect, Operate, Observe), HIYELX Praxis spatial planner, bidirectional Studio-IDE project sync, Vercel cloud launch, and v3.0 Cloud UX."
+    owned_modules:
+      - mod-studio
+      - mod-cloud
+    kpis:
+      - "Time to first 3D + Python run under 5 minutes (local wheel or Vercel app.hiyelx.com)"
+      - "100% Studio TypeScript strict, Vitest, local bundle, and Vercel build:cloud parity"
+      - "Live Studio <-> IDE bidirectional project sync with zero silent config drift"
+    preseed_pitch_focus: "Live Vercel-hosted & wheel-bundled 3D developer workbench bridging IDE code and real hardware."
+
+  - id: dept-qa-ops
+    name: "QA, Release & Cross-Module Integration"
+    short_name: "QA & Release"
+    color: "#06b6d4"
+    github_label: "dept:qa-release"
+    owner: "@ulasusakli"
+    mission: "Cross-module contract governance, Ruff/Pyright/Pytest/Vitest quality gates, wheel bundling, OIDC PyPI release pipeline, Linux systemd deployment, and security boundaries."
+    owned_modules: []
+    kpis:
+      - "100% verified cross-module contracts in pm/modules.yaml with zero dependency cycles"
+      - "Zero weakened lint, strict type, clean-wheel, or Studio build checks on main"
+      - "Reproducible OIDC PyPI wheel & Vercel production deployment pipeline"
+    preseed_pitch_focus: "Disciplined engineering governance, automated contract gates, and audit-ready release hygiene."
+
+  - id: dept-growth
+    name: "Pre-Seed, Community & GTM"
+    short_name: "Pre-Seed & GTM"
+    color: "#ec4899"
+    github_label: "dept:preseed-gtm"
+    owner: "@ulasusakli"
+    mission: "Pre-Seed investor narrative, live demo & video proof assets, Show HN / open-source community launch, documentation polish, and early design-partner onboarding."
+    owned_modules: []
+    kpis:
+      - "Pre-Seed pitch deck backed by live energized SO-101 Sim-to-Real RMSE evidence"
+      - "Public v2.0.0 GA launch package (PyPI, GitHub Release, Show HN, 2-minute demo video)"
+      - "Clear developer onboarding funnel from hiyelx.com (Vercel) to uvx hiyelx run so-101"
+    preseed_pitch_focus: "Execution discipline, transparent technical milestones, and bottom-up open-source GTM motion."
