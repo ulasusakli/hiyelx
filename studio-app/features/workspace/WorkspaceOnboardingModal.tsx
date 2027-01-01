@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Building2, Layers, X } from "lucide-react";
+import { Building2, X } from "lucide-react";
 import {
   slugifyName,
   type DataRegion,
@@ -24,9 +24,6 @@ export function WorkspaceOnboardingModal({
   readonly onCreateWorkspace: (input: CreateWorkspaceInput) => void;
 }) {
   const [name, setName] = useState("");
-  const [locationTemplate, setLocationTemplate] = useState<"factory-floor" | "rd-lab">(
-    "rd-lab",
-  );
 
   if (!open) return null;
 
@@ -41,7 +38,7 @@ export function WorkspaceOnboardingModal({
       slug: slugifyName(cleanName),
       dataRegion: "local-only",
       planTier: "local",
-      locationTemplate,
+      locationTemplate: "rd-lab",
     });
     setName("");
     onClose();
@@ -63,7 +60,7 @@ export function WorkspaceOnboardingModal({
             <div>
               <h2 className="text-sm font-semibold text-slate-950">Create Workspace</h2>
               <p className="text-[11px] text-slate-500">
-                Organize teams and machines locally
+                Organize workspace members and machines
               </p>
             </div>
           </div>
@@ -94,44 +91,6 @@ export function WorkspaceOnboardingModal({
             <p className="mt-1.5 font-mono text-[10.5px] text-slate-400">
               Slug: <span className="text-slate-600">/{slug}</span>
             </p>
-          </div>
-
-          <div>
-            <p className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
-              <Layers className="h-3 w-3 text-slate-400" aria-hidden="true" />
-              Initial Team Layout
-            </p>
-            <div className="mt-2 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setLocationTemplate("rd-lab")}
-                className={`rounded-2xl border p-3 text-left transition ${
-                  locationTemplate === "rd-lab"
-                    ? "border-blue-500 bg-blue-50/50"
-                    : "border-slate-200 bg-white hover:border-slate-300"
-                }`}
-              >
-                <p className="text-xs font-semibold text-slate-900">R&amp;D Lab</p>
-                <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                  Single clean lab team for fast prototyping and simulation.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setLocationTemplate("factory-floor")}
-                className={`rounded-2xl border p-3 text-left transition ${
-                  locationTemplate === "factory-floor"
-                    ? "border-blue-500 bg-blue-50/50"
-                    : "border-slate-200 bg-white hover:border-slate-300"
-                }`}
-              >
-                <p className="text-xs font-semibold text-slate-900">Multi-Team Cell</p>
-                <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                  Separate teams for assembly cells, pilot line, and testing.
-                </p>
-              </button>
-            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">

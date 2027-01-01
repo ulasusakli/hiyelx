@@ -24,7 +24,7 @@ Once deployed, the single Vercel project immediately serves:
 - `/signin` — Sign In (Google OAuth + Email/Password)
 - `/register` — Register (Google + Email/Password + unique `@username` + HIYELX Legal consent)
 - `/legal/terms`, `/legal/privacy`, `/legal/agreement` — HIYELX Legal documents
-- `/w/<workspace-slug>` — Workspace Fleet Console (Teams & RBAC-scoped Machines)
+- `/w/<workspace-slug>` — Workspace Fleet Console (Workspace Members & Machines)
 - `/community` — Open Robotics Community Hub
 - `/@<username>` and `/@<username>/<machine-slug>` — Developer Profiles & Machine Packages
 
@@ -34,7 +34,7 @@ When DNS is ready, add `hiyelx.com`, `auth.hiyelx.com`, and `app.hiyelx.com` as 
 
 ## 2. Enable Persistent Auth, Workspace RBAC & Community DB on Supabase
 
-1. Create a Supabase project and run [`supabase/migrations/0001_hiyelx_control_plane.sql`](../../supabase/migrations/0001_hiyelx_control_plane.sql) in the SQL Editor (or via `supabase db push`). If you already ran an earlier revision of `0001`, run [`supabase/migrations/0002_fix_signup_trigger_and_grants.sql`](../../supabase/migrations/0002_fix_signup_trigger_and_grants.sql) to update the signup trigger and PostgREST role grants.
+1. Create a Supabase project and run [`supabase/migrations/0001_hiyelx_control_plane.sql`](../../supabase/migrations/0001_hiyelx_control_plane.sql), [`supabase/migrations/0002_fix_signup_trigger_and_grants.sql`](../../supabase/migrations/0002_fix_signup_trigger_and_grants.sql), and [`supabase/migrations/0003_workspace_scoped_machines.sql`](../../supabase/migrations/0003_workspace_scoped_machines.sql) in the SQL Editor (or via `supabase db push`). Migration `0003` removes the required `team_id` constraint on `public.machines`, replaces the recursive `workspace_members` RLS policy with non-recursive `SECURITY DEFINER` helpers, and scopes all machines cleanly to **Workspace + Workspace Members**.
 2. In **Authentication → Providers**:
    - Enable **Email** (password auth).
    - Enable **Google** OAuth and paste your Google Cloud OAuth Client ID & Secret.

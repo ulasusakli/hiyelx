@@ -4,21 +4,16 @@ import {
   Building2,
   Check,
   Copy,
-  FolderTree,
-  Pencil,
   Plus,
   Settings,
   ShieldCheck,
   Trash2,
   UserPlus,
   Users,
-  X,
 } from "lucide-react";
 import type { PhysicsEngine } from "@hiyelx/config-engine";
 import {
   addOrUpdateWorkspaceMember,
-  getMemberEffectiveTeamIds,
-  isWorkspaceAdminRole,
   normalizeUsername,
   removeWorkspaceMember,
   slugifyName,
@@ -31,7 +26,16 @@ import {
   type WorkspaceMember,
 } from "@hiyelx/workspace-engine";
 
-export type WorkspaceSettingsTab = "general" | "locations" | "members" | "workspaces";
+export type WorkspaceSettingsTab = "general" | "members" | "workspaces";
+
+const ROLE_LABELS: Readonly<Record<RbacRole, string>> = {
+  workspace_owner: "Owner",
+  workspace_admin: "Admin",
+  robotics_engineer: "Robotics Engineer",
+  fleet_operator: "Fleet Operator",
+  viewer: "Read-Only Viewer",
+  machine_token: "Machine Token",
+};
 
 function isMachineOnlineOrSim(machine: MachineFleetRecord): boolean {
   const main = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
@@ -48,30 +52,31 @@ export function WorkspaceSettingsView({
   currentUser,
   onUpdateWorkspace,
   onDeleteWorkspace,
+  onUpsertWorkspaceMember,
+  onRemoveWorkspaceMember,
   onSelectWorkspace,
   onOpenCreateWorkspace,
-  onAddLocation,
-  onUpdateLocation,
-  onDeleteLocation,
   onBackToFleet,
 }: {
   readonly initialTab?: WorkspaceSettingsTab;
   readonly activeWorkspace: Workspace;
   readonly workspaces: readonly Workspace[];
-  readonly locations: readonly LocationNode[];
+  readonly locations?: readonly LocationNode[];
   readonly machines: Readonly<Record<string, MachineFleetRecord>>;
   readonly fragments: readonly FragmentDefinition[];
   readonly currentUser: UserProfile | null;
   readonly onUpdateWorkspace: (workspaceId: string, next: Workspace) => void;
   readonly onDeleteWorkspace: (workspaceId: string) => void;
+  readonly onUpsertWorkspaceMember?: (
+    workspaceId: string,
+    member: WorkspaceMember,
+  ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+  readonly onRemoveWorkspaceMember?: (
+    workspaceId: string,
+    userId: string,
+  ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
   readonly onSelectWorkspace: (workspaceId: string) => void;
   readonly onOpenCreateWorkspace: () => void;
-  readonly onAddLocation: (input: { readonly name: string; readonly description?: string }) => void;
-  readonly onUpdateLocation: (
-    locationId: string,
-    patch: { readonly name: string; readonly description?: string },
-  ) => void;
-  readonly onDeleteLocation: (locationId: string) => void;
   readonly onBackToFleet: () => void;
 }) {
   const [activeTab, setActiveTab] = useState<WorkspaceSettingsTab>(initialTab);
@@ -87,21 +92,12 @@ export function WorkspaceSettingsView({
   const [generalSaved, setGeneralSaved] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
 
-  // Teams management state
-  const [newLocName, setNewLocName] = useState("");
-  const [newLocDesc, setNewLocDesc] = useState("");
-  const [editingLocId, setEditingLocId] = useState<string | null>(null);
-  const [editLocName, setEditLocName] = useState("");
-  const [editLocDesc, setEditLocDesc] = useState("");
-  const [locStatusMsg, setLocStatusMsg] = useState<string | null>(null);
-
-  // Members & Team RBAC state
+  // Workspace Members state
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteUsername, setInviteUsername] = useState("");
   const [inviteName, setInviteName] = useState("");
   const [inviteRole, setInviteRole] = useState<RbacRole>("robotics_engineer");
-  const [inviteAllTeams, setInviteAllTeams] = useState(false);
-  const [inviteTeamIds, setInviteTeamIds] = useState<readonly string[]>([]);
+  const [memberBusy, setMemberBusy] = useState(false);
   const [memberStatusMsg, setMemberStatusMsg] = useState<string | null>(null);
   const [memberErrorMsg, setMemberErrorMsg] = useState<string | null>(null);
 
@@ -116,42 +112,13 @@ export function WorkspaceSettingsView({
     setDefaultPhysics(activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic");
     setDefaultMotion(activeWorkspace.defaultMotionProfile);
     setGeneralSaved(false);
-    setEditingLocId(null);
-    setLocStatusMsg(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspace.id]);
 
-  const wsLocations = locations.filter(
-    (l) => l.workspaceId === activeWorkspace.id && l.parentId === null,
-  );
   const wsMachines = Object.values(machines).filter((m) => m.workspaceId === activeWorkspace.id);
   const wsActiveMachineCount = wsMachines.filter(isMachineOnlineOrSim).length;
+  void locations;
   void fragments;
-
-  function handleCreateLocationSubmit(event: React.FormEvent) {
-    event.preventDefault();
-    const trimmed = newLocName.trim();
-    if (!trimmed) return;
-    onAddLocation({
-      name: trimmed,
-      ...(newLocDesc.trim() ? { description: newLocDesc.trim() } : {}),
-    });
-    setNewLocName("");
-    setNewLocDesc("");
-    setLocStatusMsg(`Created team "${trimmed}"`);
-  }
-
-  function handleSaveLocationEdit(event: React.FormEvent, locationId: string) {
-    event.preventDefault();
-    const trimmed = editLocName.trim();
-    if (!trimmed) return;
-    onUpdateLocation(locationId, {
-      name: trimmed,
-      ...(editLocDesc.trim() ? { description: editLocDesc.trim() } : {}),
-    });
-    setEditingLocId(null);
-    setLocStatusMsg(`Updated team "${trimmed}"`);
-  }
 
   function handleSaveGeneral(event: React.FormEvent) {
     event.preventDefault();
@@ -168,6 +135,96 @@ export function WorkspaceSettingsView({
     setGeneralSaved(true);
   }
 
+  async function handleAddMemberSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setMemberErrorMsg(null);
+    setMemberStatusMsg(null);
+    const cleanEmail = inviteEmail.trim().toLowerCase();
+    if (!cleanEmail.includes("@")) {
+      setMemberErrorMsg("Please enter a valid member email address.");
+      return;
+    }
+    const cleanHandle = normalizeUsername(
+      inviteUsername.trim() || cleanEmail.split("@")[0] || "member",
+    );
+    const resolvedName =
+      inviteName.trim() ||
+      cleanHandle.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+    const newMember: WorkspaceMember = {
+      userId: `usr-member-${slugifyName(cleanHandle)}-${Date.now().toString(36).slice(-3)}`,
+      username: cleanHandle,
+      fullName: resolvedName,
+      email: cleanEmail,
+      role: inviteRole,
+      locationScopeId: null,
+      teamIds: [],
+      allTeamsAccess: true,
+    };
+
+    if (onUpsertWorkspaceMember) {
+      setMemberBusy(true);
+      try {
+        const res = await onUpsertWorkspaceMember(activeWorkspace.id, newMember);
+        if (!res.ok) {
+          setMemberErrorMsg(res.error ?? "Failed to add workspace member.");
+          return;
+        }
+      } finally {
+        setMemberBusy(false);
+      }
+    } else {
+      onUpdateWorkspace(activeWorkspace.id, addOrUpdateWorkspaceMember(activeWorkspace, newMember));
+    }
+
+    setInviteEmail("");
+    setInviteUsername("");
+    setInviteName("");
+    setMemberStatusMsg(`Added @${cleanHandle} (${ROLE_LABELS[inviteRole]})`);
+  }
+
+  async function handleMemberRoleChange(member: WorkspaceMember, nextRole: RbacRole) {
+    setMemberErrorMsg(null);
+    setMemberStatusMsg(null);
+    const updated: WorkspaceMember = {
+      ...member,
+      role: nextRole,
+      locationScopeId: null,
+      teamIds: [],
+      allTeamsAccess: true,
+    };
+    if (onUpsertWorkspaceMember) {
+      const res = await onUpsertWorkspaceMember(activeWorkspace.id, updated);
+      if (!res.ok) {
+        setMemberErrorMsg(res.error ?? "Failed to update member role.");
+        return;
+      }
+    } else {
+      onUpdateWorkspace(activeWorkspace.id, addOrUpdateWorkspaceMember(activeWorkspace, updated));
+    }
+    setMemberStatusMsg(`Updated role for ${member.email}`);
+  }
+
+  async function handleMemberRemove(member: WorkspaceMember) {
+    setMemberErrorMsg(null);
+    setMemberStatusMsg(null);
+    if (onRemoveWorkspaceMember) {
+      const res = await onRemoveWorkspaceMember(activeWorkspace.id, member.userId);
+      if (!res.ok) {
+        setMemberErrorMsg(res.error ?? "Could not remove workspace member.");
+        return;
+      }
+    } else {
+      const res = removeWorkspaceMember(activeWorkspace, member.userId);
+      if (!res.ok) {
+        setMemberErrorMsg(res.error);
+        return;
+      }
+      onUpdateWorkspace(activeWorkspace.id, res.workspace);
+    }
+    setMemberStatusMsg(`Removed ${member.email}`);
+  }
+
   const tabs: readonly {
     readonly id: WorkspaceSettingsTab;
     readonly label: string;
@@ -181,15 +238,9 @@ export function WorkspaceSettingsView({
       icon: Settings,
     },
     {
-      id: "locations",
-      label: "Teams",
-      hint: `${wsLocations.length} team${wsLocations.length === 1 ? "" : "s"} · machine boundaries`,
-      icon: FolderTree,
-    },
-    {
       id: "members",
       label: "Members & Access",
-      hint: `${activeWorkspace.members.length} member${activeWorkspace.members.length === 1 ? "" : "s"} · team RBAC`,
+      hint: `${activeWorkspace.members.length} workspace member${activeWorkspace.members.length === 1 ? "" : "s"}`,
       icon: Users,
     },
     {
@@ -288,14 +339,14 @@ export function WorkspaceSettingsView({
             <>
               <div className="border-b border-[#e2e5e9] pb-4">
                 <p className="font-mono text-[10px] font-semibold tracking-[0.12em] text-slate-400 uppercase">
-                  Workspace · Organization Configuration
+                  Workspace · Configuration
                 </p>
                 <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#111317]">
                   General Settings
                 </h1>
                 <p className="mt-1 text-xs text-slate-500">
-                  Workspace identity and default runtime policies for all Teams and Machines inside
-                  this organization. Personal identity lives under Account Settings.
+                  Workspace identity and default runtime policies for all Workspace Members and
+                  Machines. Personal identity lives under Account Settings.
                 </p>
               </div>
 
@@ -518,7 +569,8 @@ export function WorkspaceSettingsView({
                 </div>
                 <div className="flex items-center gap-2 font-mono text-[10.5px] text-slate-600">
                   <span className="rounded bg-[#f4f5f6] px-2 py-1">
-                    {wsLocations.length} team{wsLocations.length === 1 ? "" : "s"}
+                    {activeWorkspace.members.length} member
+                    {activeWorkspace.members.length === 1 ? "" : "s"}
                   </span>
                   <span className="rounded bg-emerald-50 px-2 py-1 text-emerald-700">
                     {wsActiveMachineCount}/{wsMachines.length} active
@@ -549,244 +601,20 @@ export function WorkspaceSettingsView({
             </>
           )}
 
-          {/* TAB 2: TEAMS */}
-          {activeTab === "locations" && (
-            <>
-              <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e2e5e9] pb-4">
-                <div>
-                  <p className="font-mono text-[10px] font-semibold tracking-[0.12em] text-slate-400 uppercase">
-                    Workspace · Team Boundaries
-                  </p>
-                  <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#111317]">
-                    Teams ({wsLocations.length})
-                  </h1>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Organize machines in <strong>{activeWorkspace.name}</strong> by engineering
-                    team or robotics cell. Deleting a team reassigns its machines safely.
-                  </p>
-                </div>
-                {locStatusMsg && (
-                  <span
-                    role="status"
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700"
-                  >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    {locStatusMsg}
-                  </span>
-                )}
-              </div>
-
-              {/* Add Team Form */}
-              <form
-                onSubmit={handleCreateLocationSubmit}
-                className="rounded-xl border border-[#e2e5e9] bg-white p-5"
-              >
-                <h2 className="text-xs font-semibold text-[#111317]">Create Team</h2>
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-12">
-                  <div className="sm:col-span-5">
-                    <label
-                      htmlFor="settings-loc-name"
-                      className="block text-[11px] font-medium text-slate-600"
-                    >
-                      Location name
-                    </label>
-                    <input
-                      id="settings-loc-name"
-                      aria-label="Location name"
-                      type="text"
-                      required
-                      value={newLocName}
-                      onChange={(event) => setNewLocName(event.target.value)}
-                      placeholder="e.g. Manipulation Cell A"
-                      className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
-                    />
-                  </div>
-                  <div className="sm:col-span-5">
-                    <label
-                      htmlFor="settings-loc-desc"
-                      className="block text-[11px] font-medium text-slate-600"
-                    >
-                      Description
-                    </label>
-                    <input
-                      id="settings-loc-desc"
-                      aria-label="Location description"
-                      type="text"
-                      value={newLocDesc}
-                      onChange={(event) => setNewLocDesc(event.target.value)}
-                      placeholder="Optional team scope"
-                      className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-slate-700 outline-none focus:border-[#111317] focus:bg-white"
-                    />
-                  </div>
-                  <div className="flex items-end sm:col-span-2">
-                    <button
-                      type="submit"
-                      className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#111317] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      Create
-                    </button>
-                  </div>
-                </div>
-              </form>
-
-              {/* Team Cards */}
-              <div className="space-y-3">
-                {wsLocations.map((loc) => {
-                  const locMachines = wsMachines.filter((m) => m.locationId === loc.id);
-                  const activeCount = locMachines.filter(isMachineOnlineOrSim).length;
-                  const isEditing = editingLocId === loc.id;
-
-                  return (
-                    <div
-                      key={loc.id}
-                      className="rounded-xl border border-[#e2e5e9] bg-white p-5"
-                    >
-                      {isEditing ? (
-                        <form
-                          onSubmit={(event) => handleSaveLocationEdit(event, loc.id)}
-                          className="space-y-3"
-                        >
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600">
-                                Team Name
-                              </label>
-                              <input
-                                type="text"
-                                aria-label={`Edit name for ${loc.name}`}
-                                required
-                                value={editLocName}
-                                onChange={(event) => setEditLocName(event.target.value)}
-                                className="mt-1 w-full rounded-lg border border-[#111317] bg-white px-3 py-1.5 text-xs font-medium text-[#111317] outline-none"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-medium text-slate-600">
-                                Description
-                              </label>
-                              <input
-                                type="text"
-                                aria-label={`Edit description for ${loc.name}`}
-                                value={editLocDesc}
-                                onChange={(event) => setEditLocDesc(event.target.value)}
-                                placeholder="Team scope..."
-                                className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-1.5 text-xs text-slate-700 outline-none focus:border-[#111317] focus:bg-white"
-                              />
-                            </div>
-                          </div>
-                          <div className="flex justify-end gap-2">
-                            <button
-                              type="button"
-                              aria-label="Cancel location edit"
-                              onClick={() => setEditingLocId(null)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-[#f4f5f6]"
-                            >
-                              <X className="h-3.5 w-3.5" aria-hidden="true" />
-                              Cancel
-                            </button>
-                            <button
-                              type="submit"
-                              aria-label="Save location changes"
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#111317] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                            >
-                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                              Save Changes
-                            </button>
-                          </div>
-                        </form>
-                      ) : (
-                        <div className="flex flex-wrap items-start justify-between gap-4">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`h-2 w-2 rounded-full ${
-                                  activeCount > 0 ? "bg-emerald-500" : "bg-slate-300"
-                                }`}
-                              />
-                              <h3 className="text-sm font-semibold text-[#111317]">{loc.name}</h3>
-                              <span className="font-mono text-[10.5px] text-slate-400">
-                                /{loc.slug}
-                              </span>
-                              <span className="rounded bg-[#f4f5f6] px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                                {activeCount} active / {locMachines.length} machine
-                                {locMachines.length === 1 ? "" : "s"}
-                              </span>
-                            </div>
-                            {loc.description && (
-                              <p className="mt-1 text-xs text-slate-500">{loc.description}</p>
-                            )}
-                            {locMachines.length > 0 && (
-                              <div className="mt-2.5 flex flex-wrap gap-1.5">
-                                {locMachines.map((m) => (
-                                  <span
-                                    key={m.id}
-                                    className="inline-flex items-center gap-1.5 rounded border border-[#e2e5e9] bg-[#fafafa] px-2 py-0.5 font-mono text-[10.5px] text-slate-700"
-                                  >
-                                    <span
-                                      className={`h-1.5 w-1.5 rounded-full ${
-                                        isMachineOnlineOrSim(m) ? "bg-emerald-500" : "bg-slate-400"
-                                      }`}
-                                    />
-                                    {m.name}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              aria-label={`Edit location ${loc.name}`}
-                              onClick={() => {
-                                setEditingLocId(loc.id);
-                                setEditLocName(loc.name);
-                                setEditLocDesc(loc.description ?? "");
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-[#111317] hover:text-[#111317]"
-                            >
-                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              disabled={wsLocations.length <= 1}
-                              aria-label={`Delete location ${loc.name}`}
-                              onClick={() => {
-                                onDeleteLocation(loc.id);
-                                setLocStatusMsg(`Deleted team "${loc.name}"`);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-600 hover:text-white disabled:border-[#e2e5e9] disabled:text-slate-400 disabled:hover:bg-white"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          )}
-
-          {/* TAB 3: MEMBERS & TEAM RBAC */}
+          {/* TAB 2: WORKSPACE MEMBERS & ACCESS */}
           {activeTab === "members" && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e2e5e9] pb-4">
                 <div>
                   <p className="font-mono text-[10px] font-semibold tracking-[0.12em] text-slate-400 uppercase">
-                    Workspace · Team-Scoped RBAC
+                    Workspace · Members &amp; Roles
                   </p>
                   <h1 className="mt-1 text-xl font-semibold tracking-tight text-[#111317]">
                     Members &amp; Access ({activeWorkspace.members.length})
                   </h1>
                   <p className="mt-1 text-xs text-slate-500">
-                    Machines belong strictly to <strong>{activeWorkspace.name}</strong>. Owners and
-                    Admins see all Teams; Engineers, Operators, and Viewers see only the Teams
-                    assigned to them.
+                    Manage who has access to <strong>{activeWorkspace.name}</strong> and all
+                    machines provisioned inside this workspace.
                   </p>
                 </div>
                 {memberStatusMsg && (
@@ -812,50 +640,7 @@ export function WorkspaceSettingsView({
               <form
                 aria-label="Add workspace member form"
                 onSubmit={(event) => {
-                  event.preventDefault();
-                  setMemberErrorMsg(null);
-                  const cleanEmail = inviteEmail.trim().toLowerCase();
-                  if (!cleanEmail.includes("@")) {
-                    setMemberErrorMsg("Please enter a valid member email address.");
-                    return;
-                  }
-                  const cleanHandle = normalizeUsername(
-                    inviteUsername.trim() || cleanEmail.split("@")[0] || "member",
-                  );
-                  const resolvedName =
-                    inviteName.trim() ||
-                    cleanHandle
-                      .replace(/[-_]+/g, " ")
-                      .replace(/\b\w/g, (c) => c.toUpperCase());
-                  const adminRole = isWorkspaceAdminRole(inviteRole);
-                  const effectiveTeams =
-                    adminRole || inviteAllTeams
-                      ? wsLocations.map((t) => t.id)
-                      : inviteTeamIds.length > 0
-                        ? inviteTeamIds
-                        : wsLocations[0]
-                          ? [wsLocations[0].id]
-                          : [];
-
-                  const newMember: WorkspaceMember = {
-                    userId: `usr-member-${slugifyName(cleanHandle)}-${Date.now().toString(36).slice(-3)}`,
-                    username: cleanHandle,
-                    fullName: resolvedName,
-                    email: cleanEmail,
-                    role: inviteRole,
-                    locationScopeId: adminRole || inviteAllTeams ? null : (effectiveTeams[0] ?? null),
-                    teamIds: adminRole || inviteAllTeams ? [] : effectiveTeams,
-                    allTeamsAccess: adminRole || inviteAllTeams,
-                  };
-                  onUpdateWorkspace(
-                    activeWorkspace.id,
-                    addOrUpdateWorkspaceMember(activeWorkspace, newMember),
-                  );
-                  setInviteEmail("");
-                  setInviteUsername("");
-                  setInviteName("");
-                  setInviteTeamIds([]);
-                  setMemberStatusMsg(`Added @${cleanHandle} (${inviteRole})`);
+                  void handleAddMemberSubmit(event);
                 }}
                 className="space-y-3 rounded-xl border border-[#e2e5e9] bg-white p-5"
               >
@@ -910,8 +695,8 @@ export function WorkspaceSettingsView({
                       onChange={(e) => setInviteRole(e.target.value as RbacRole)}
                       className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1.5 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
                     >
-                      <option value="workspace_owner">Owner (All Teams)</option>
-                      <option value="workspace_admin">Admin (All Teams)</option>
+                      <option value="workspace_owner">Owner</option>
+                      <option value="workspace_admin">Admin</option>
                       <option value="robotics_engineer">Robotics Engineer</option>
                       <option value="fleet_operator">Fleet Operator</option>
                       <option value="viewer">Read-Only Viewer</option>
@@ -920,190 +705,78 @@ export function WorkspaceSettingsView({
                   <div className="flex items-end sm:col-span-2">
                     <button
                       type="submit"
-                      className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#111317] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                      disabled={memberBusy}
+                      className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#111317] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      Add
+                      {memberBusy ? "Adding…" : "Add"}
                     </button>
                   </div>
                 </div>
-
-                {!isWorkspaceAdminRole(inviteRole) && (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-[#eceef1] pt-2.5 text-[11px]">
-                    <span className="font-mono text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-                      Allowed Teams:
-                    </span>
-                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#d6dae0] bg-[#fafafa] px-2 py-0.5 text-[11px]">
-                      <input
-                        type="checkbox"
-                        checked={inviteAllTeams}
-                        onChange={(e) => setInviteAllTeams(e.target.checked)}
-                      />
-                      All Teams
-                    </label>
-                    {!inviteAllTeams &&
-                      wsLocations.map((team) => {
-                        const checked = inviteTeamIds.includes(team.id);
-                        return (
-                          <label
-                            key={team.id}
-                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] ${
-                              checked
-                                ? "border-[#111317] bg-[#111317] text-white"
-                                : "border-[#d6dae0] bg-white text-slate-700"
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setInviteTeamIds((prev) =>
-                                  prev.includes(team.id)
-                                    ? prev.filter((id) => id !== team.id)
-                                    : [...prev, team.id],
-                                )
-                              }
-                              className="sr-only"
-                            />
-                            {team.name}
-                          </label>
-                        );
-                      })}
-                  </div>
-                )}
               </form>
 
               <div className="space-y-2.5">
-                {activeWorkspace.members.map((member) => {
-                  const isAdmin = isWorkspaceAdminRole(member.role);
-                  const effectiveTeamIds = new Set(getMemberEffectiveTeamIds(member, wsLocations));
-                  return (
-                    <div
-                      key={member.userId}
-                      aria-label={`Workspace member ${member.email}`}
-                      className="rounded-xl border border-[#e2e5e9] bg-white p-4"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-semibold text-[#111317]">
-                              {member.fullName}
+                {activeWorkspace.members.map((member) => (
+                  <div
+                    key={member.userId}
+                    aria-label={`Workspace member ${member.email}`}
+                    className="rounded-xl border border-[#e2e5e9] bg-white p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-[#111317]">
+                            {member.fullName}
+                          </span>
+                          {member.username && (
+                            <span className="font-mono text-[10.5px] text-[#2563eb]">
+                              @{member.username}
                             </span>
-                            {member.username && (
-                              <span className="font-mono text-[10.5px] text-[#2563eb]">
-                                @{member.username}
-                              </span>
-                            )}
-                            <span className="font-mono text-[10.5px] text-slate-400">
-                              {member.email}
-                            </span>
-                          </div>
-                          <p className="mt-1 font-mono text-[10px] text-slate-500">
-                            {isAdmin || member.allTeamsAccess
-                              ? `Full workspace access (${wsLocations.length} team${wsLocations.length === 1 ? "" : "s"})`
-                              : `Scoped to ${effectiveTeamIds.size} of ${wsLocations.length} team(s)`}
-                          </p>
+                          )}
+                          <span className="font-mono text-[10.5px] text-slate-400">
+                            {member.email}
+                          </span>
                         </div>
-
-                        <div className="flex items-center gap-2">
-                          <select
-                            aria-label={`Role for ${member.email}`}
-                            value={member.role}
-                            onChange={(e) => {
-                              const nextRole = e.target.value as RbacRole;
-                              const nextAdmin = isWorkspaceAdminRole(nextRole);
-                              onUpdateWorkspace(
-                                activeWorkspace.id,
-                                addOrUpdateWorkspaceMember(activeWorkspace, {
-                                  ...member,
-                                  role: nextRole,
-                                  allTeamsAccess: nextAdmin ? true : (member.allTeamsAccess ?? false),
-                                }),
-                              );
-                              setMemberStatusMsg(`Updated role for ${member.email}`);
-                            }}
-                            className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-[#111317]"
-                          >
-                            <option value="workspace_owner">Owner</option>
-                            <option value="workspace_admin">Admin</option>
-                            <option value="robotics_engineer">Engineer</option>
-                            <option value="fleet_operator">Operator</option>
-                            <option value="viewer">Viewer</option>
-                          </select>
-
-                          <button
-                            type="button"
-                            aria-label={`Remove member ${member.email}`}
-                            onClick={() => {
-                              setMemberErrorMsg(null);
-                              const res = removeWorkspaceMember(activeWorkspace, member.userId);
-                              if (!res.ok) {
-                                setMemberErrorMsg(res.error);
-                                return;
-                              }
-                              onUpdateWorkspace(activeWorkspace.id, res.workspace);
-                              setMemberStatusMsg(`Removed ${member.email}`);
-                            }}
-                            className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 transition hover:bg-rose-600 hover:text-white"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
+                        <p className="mt-1 font-mono text-[10px] text-slate-500">
+                          Workspace access · {ROLE_LABELS[member.role] ?? member.role}
+                        </p>
                       </div>
 
-                      {!isAdmin && wsLocations.length > 0 && (
-                        <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#eceef1] pt-2.5">
-                          <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-                            Teams:
-                          </span>
-                          {wsLocations.map((team) => {
-                            const granted = effectiveTeamIds.has(team.id);
-                            return (
-                              <button
-                                key={team.id}
-                                type="button"
-                                aria-pressed={granted}
-                                aria-label={`Toggle team ${team.name} for ${member.email}`}
-                                onClick={() => {
-                                  const nextSet = new Set(effectiveTeamIds);
-                                  if (granted) {
-                                    nextSet.delete(team.id);
-                                  } else {
-                                    nextSet.add(team.id);
-                                  }
-                                  const nextIds = Array.from(nextSet);
-                                  onUpdateWorkspace(
-                                    activeWorkspace.id,
-                                    addOrUpdateWorkspaceMember(activeWorkspace, {
-                                      ...member,
-                                      allTeamsAccess: false,
-                                      teamIds: nextIds,
-                                      locationScopeId: nextIds[0] ?? null,
-                                    }),
-                                  );
-                                  setMemberStatusMsg(`Updated team scope for ${member.email}`);
-                                }}
-                                className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
-                                  granted
-                                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                                    : "border-[#e2e5e9] bg-[#fafafa] text-slate-500 hover:border-slate-400"
-                                }`}
-                              >
-                                {granted ? "✓ " : "+ "}
-                                {team.name}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
+                      <div className="flex items-center gap-2">
+                        <select
+                          aria-label={`Role for ${member.email}`}
+                          value={member.role}
+                          onChange={(e) => {
+                            void handleMemberRoleChange(member, e.target.value as RbacRole);
+                          }}
+                          className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-[#111317]"
+                        >
+                          <option value="workspace_owner">Owner</option>
+                          <option value="workspace_admin">Admin</option>
+                          <option value="robotics_engineer">Engineer</option>
+                          <option value="fleet_operator">Operator</option>
+                          <option value="viewer">Viewer</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          aria-label={`Remove member ${member.email}`}
+                          onClick={() => {
+                            void handleMemberRemove(member);
+                          }}
+                          className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 transition hover:bg-rose-600 hover:text-white"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
             </>
           )}
 
-          {/* TAB 4: WORKSPACES */}
+          {/* TAB 3: WORKSPACES */}
           {activeTab === "workspaces" && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e2e5e9] pb-4">
@@ -1115,7 +788,7 @@ export function WorkspaceSettingsView({
                     Workspaces ({workspaces.length})
                   </h1>
                   <p className="mt-1 text-xs text-slate-500">
-                    Switch between engineering workspaces or create a new isolated organization.
+                    Switch between engineering workspaces or create a new isolated workspace.
                   </p>
                 </div>
                 <button
@@ -1131,9 +804,6 @@ export function WorkspaceSettingsView({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {workspaces.map((ws) => {
                   const isCurrent = ws.id === activeWorkspace.id;
-                  const locCount = locations.filter(
-                    (l) => l.workspaceId === ws.id && l.parentId === null,
-                  ).length;
                   const machList = Object.values(machines).filter((m) => m.workspaceId === ws.id);
                   const activeMachCount = machList.filter(isMachineOnlineOrSim).length;
 
@@ -1170,7 +840,7 @@ export function WorkspaceSettingsView({
 
                         <div className="mt-4 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-slate-600">
                           <span className="rounded bg-[#f4f5f6] px-2 py-1">
-                            {locCount} team{locCount === 1 ? "" : "s"}
+                            {ws.members.length} member{ws.members.length === 1 ? "" : "s"}
                           </span>
                           <span className="rounded bg-[#f4f5f6] px-2 py-1">
                             {machList.length} machine{machList.length === 1 ? "" : "s"}

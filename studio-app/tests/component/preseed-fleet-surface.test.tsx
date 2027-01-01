@@ -21,10 +21,10 @@ afterEach(() => {
 });
 
 describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardware Provisioning", () => {
-  it("opens a fresh workspace with 0 pre-seeded phantom machines, 1 Core Robotics Team, and an industrial commissioning workbench", () => {
+  it("opens a fresh workspace with 0 pre-seeded phantom machines, Workspace + Members navigation (no Teams), and an industrial commissioning workbench", () => {
     render(<StudioApp />);
 
-    expect(screen.getByText("HIYELX Pulse · 50 Hz")).toBeInTheDocument();
+    expect(screen.getAllByText("HIYELX Pulse · 50 Hz").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByLabelText("Empty workspace machine commissioning")).toBeInTheDocument();
     expect(screen.getByText("Provision Your First Machine")).toBeInTheDocument();
     expect(screen.getByText("01 · HOST PROVISIONING")).toBeInTheDocument();
@@ -35,10 +35,10 @@ describe("HIYELX Studio — RSI Workspace Console, Zero Phantom Robots & Hardwar
     expect(screen.queryByText("HIYELX Discobolus A6 · Cell #01")).not.toBeInTheDocument();
     expect(screen.queryByText("HIYELX Kouros S5 · Bench #01")).not.toBeInTheDocument();
 
-    // Clean Workspace -> Teams -> Machines sidebar
-    expect(
-      screen.getByRole("button", { name: "Core Robotics Team — 0 active of 0 machines" }),
-    ).toBeInTheDocument();
+    // Clean Workspace -> Machines & Workspace Members sidebar (no Teams!)
+    expect(screen.getByRole("button", { name: /All Machines/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Workspace Members/ })).toBeInTheDocument();
+    expect(screen.queryByText("Core Robotics Team")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Workspace Settings" })).toBeInTheDocument();
   });
 

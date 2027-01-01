@@ -6,6 +6,8 @@ import {
   AtSign,
   Building2,
   Check,
+  Cloud,
+  CloudOff,
   Compass,
   Copy,
   Cpu,
@@ -17,6 +19,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -26,11 +29,11 @@ import {
   X,
 } from "lucide-react";
 import type { StarterTemplate } from "@hiyelx/project-engine";
+import { studioButtonClass, StudioModalShell } from "@hiyelx/ui";
 import {
-  getVisibleMachinesForUser,
-  getVisibleTeamsForUser,
   normalizeComputeTarget,
   type LocationNode,
+  type MachineArchetype,
   type MachineComputeTarget,
   type MachineFleetRecord,
   type StudioDeployMode,
@@ -41,6 +44,7 @@ import {
   type HostConnectionHealth,
 } from "../shell/hostHealth.ts";
 import { resolveHiyelxSimEngine } from "../configuration/simulationEngines.ts";
+import type { CloudSyncStatus } from "../workspace/cloudControlPlaneSync.ts";
 import {
   classifyProjectCategory,
   extractProjectSummary,
@@ -56,6 +60,16 @@ const COMPUTE_LABELS: Readonly<Record<MachineComputeTarget, string>> = {
   "local-runtime": "LOCAL · 127.0.0.1",
   "edge-hardware": "EDGE · LOCKED",
 };
+
+const ARCHETYPE_OPTIONS: readonly {
+  readonly id: MachineArchetype;
+  readonly label: string;
+}[] = [
+  { id: "manipulator", label: "Manipulator / Robot Arm" },
+  { id: "mobile", label: "Mobile Robot (AMR / Rover)" },
+  { id: "gimbal", label: "Gimbal / Pan-Tilt" },
+  { id: "custom", label: "Custom / Blank Robot" },
+];
 
 function getMachineRuntimeStatus(
   machine: MachineFleetRecord,
@@ -104,6 +118,7 @@ export function ProjectsHubView({
   machineRunCountsById = {},
   machineFaultCountsById = {},
   dirtyMachineId = null,
+  cloudSyncStatus = null,
   workspaces,
   activeWorkspace,
   locations,
@@ -115,8 +130,11 @@ export function ProjectsHubView({
   onPublishMachine,
   onOpenNewMachineModal,
   onMoveMachineLocation,
+  onEditMachine,
   onRenameMachine,
   onDeleteMachine,
+  onRetryCloudSync,
+  onReconnectCloudSync,
   onOpenProject,
   onCreateFromStarter,
   onDuplicateProject,
@@ -137,19 +155,26 @@ export function ProjectsHubView({
   readonly machineRunCountsById?: Readonly<Record<string, number>>;
   readonly machineFaultCountsById?: Readonly<Record<string, number>>;
   readonly dirtyMachineId?: string | null;
+  readonly cloudSyncStatus?: CloudSyncStatus | null;
   readonly workspaces: readonly Workspace[];
   readonly activeWorkspace: Workspace;
-  readonly locations: readonly LocationNode[];
+  readonly locations?: readonly LocationNode[];
   readonly machines: Readonly<Record<string, MachineFleetRecord>>;
   readonly onSelectWorkspace: (workspaceId: string) => void;
-  readonly onOpenWorkspaceSettings: (tab?: "general" | "locations" | "members" | "workspaces") => void;
+  readonly onOpenWorkspaceSettings: (tab?: "general" | "members" | "workspaces") => void;
   readonly onOpenCommunity?: () => void;
   readonly onOpenDeveloperProfile?: (username: string) => void;
   readonly onPublishMachine?: (machineId: string) => void;
   readonly onOpenNewMachineModal: (defaultLocationId?: string) => void;
-  readonly onMoveMachineLocation: (machineId: string, nextLocationId: string) => void;
+  readonly onMoveMachineLocation?: (machineId: string, nextLocationId: string) => void;
+  readonly onEditMachine?: (
+    machineId: string,
+    patch: { readonly name: string; readonly archetype?: MachineArchetype; readonly host?: string },
+  ) => void;
   readonly onRenameMachine: (machineId: string, nextName: string) => void;
   readonly onDeleteMachine: (machineId: string) => void;
+  readonly onRetryCloudSync?: () => void;
+  readonly onReconnectCloudSync?: () => void;
   readonly onOpenProject: (
     projectId: string,
     targetView?: "configurator" | "builder" | "kinematics" | "simulation" | "replay" | "monitor",
@@ -161,6 +186,8 @@ export function ProjectsHubView({
   readonly onOpenReplay: () => void;
   readonly onOpenDeployments: () => void;
 }) {
+  void locations;
+  void onMoveMachineLocation;
   void onCreateFromStarter;
   void onImportYaml;
   void onOpenReplay;
@@ -168,10 +195,14 @@ export function ProjectsHubView({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
-  const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [editingMachineId, setEditingMachineId] = useState<string | null>(null);
-  const [editMachineName, setEditMachineName] = useState("");
+  const [renamingMachineId, setRenamingMachineId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [editModalMachineId, setEditModalMachineId] = useState<string | null>(null);
+  const [editNameDraft, setEditNameDraft] = useState("");
+  const [editArchetypeDraft, setEditArchetypeDraft] = useState<MachineArchetype>("custom");
+  const [editHostDraft, setEditHostDraft] = useState("127.0.0.1");
+  const [confirmDeleteMachineId, setConfirmDeleteMachineId] = useState<string | null>(null);
   const [openMenuMachineId, setOpenMenuMachineId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -185,22 +216,17 @@ export function ProjectsHubView({
 
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
-  const wsLocations = useMemo(() => {
-    if (currentUserId && activeWorkspace.members.some((m) => m.userId === currentUserId)) {
-      return getVisibleTeamsForUser(currentUserId, activeWorkspace, locations);
-    }
-    return locations.filter((loc) => loc.workspaceId === activeWorkspace.id && loc.parentId === null);
-  }, [activeWorkspace, currentUserId, locations]);
-
-  const workspaceEngineLabel = resolveHiyelxSimEngine(
-    activeWorkspace.defaultPhysicsEngine,
-  ).brandName;
+  const simEngineInfo = resolveHiyelxSimEngine(activeWorkspace.defaultPhysicsEngine);
+  const workspaceEngineLabel = simEngineInfo.brandName;
 
   const workspaceMachines = useMemo(() => {
-    const allowedList =
-      currentUserId && activeWorkspace.members.some((m) => m.userId === currentUserId)
-        ? getVisibleMachinesForUser(currentUserId, machines, activeWorkspace, locations)
-        : Object.values(machines).filter((m) => m.workspaceId === activeWorkspace.id);
+    const isWorkspaceMember =
+      !currentUserId ||
+      activeWorkspace.members.length === 0 ||
+      activeWorkspace.members.some((m) => m.userId === currentUserId);
+    const allowedList = isWorkspaceMember
+      ? Object.values(machines).filter((m) => m.workspaceId === activeWorkspace.id)
+      : [];
     return allowedList.map((machine) => ({
       machine,
       configDoc: projectById.get(machine.projectId) ?? null,
@@ -221,36 +247,19 @@ export function ProjectsHubView({
     currentUserId,
     hostHealth,
     liveSessions,
-    locations,
     machines,
     projectById,
   ]);
-
-  const activeLocation = wsLocations.find((l) => l.id === selectedLocationId) ?? null;
-
-  const scopedMachines = useMemo(
-    () =>
-      selectedLocationId
-        ? workspaceMachines.filter((item) => item.machine.locationId === selectedLocationId)
-        : workspaceMachines,
-    [selectedLocationId, workspaceMachines],
-  );
 
   const totalActiveInWorkspace = useMemo(
     () => workspaceMachines.filter((item) => item.runtimeStatus.active).length,
     [workspaceMachines],
   );
-
-  const scopedActiveCount = useMemo(
-    () => scopedMachines.filter((item) => item.runtimeStatus.active).length,
-    [scopedMachines],
-  );
-
-  const scopedStandbyCount = scopedMachines.length - scopedActiveCount;
+  const totalStandbyInWorkspace = workspaceMachines.length - totalActiveInWorkspace;
 
   const filteredMachines = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return scopedMachines.filter(({ machine, configDoc, runtimeStatus }) => {
+    return workspaceMachines.filter(({ machine, configDoc, runtimeStatus }) => {
       if (statusFilter === "active" && !runtimeStatus.active) return false;
       if (statusFilter === "standby" && runtimeStatus.active) return false;
       if (
@@ -261,38 +270,52 @@ export function ProjectsHubView({
         return false;
       }
       if (!q) return true;
-      const locName =
-        wsLocations.find((l) => l.id === machine.locationId)?.name.toLowerCase() ?? "";
+      const mainPart = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
+      const hostLabel = mainPart?.host.toLowerCase() ?? "";
       return (
         machine.name.toLowerCase().includes(q) ||
         machine.slug.toLowerCase().includes(q) ||
-        locName.includes(q) ||
+        hostLabel.includes(q) ||
         (configDoc?.manifest.project.name.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [categoryFilter, query, scopedMachines, statusFilter, wsLocations]);
+  }, [categoryFilter, query, statusFilter, workspaceMachines]);
 
-  function getLocationStats(locationId: string): {
-    readonly total: number;
-    readonly active: number;
-  } {
-    let total = 0;
-    let active = 0;
-    for (const item of workspaceMachines) {
-      if (item.machine.locationId === locationId) {
-        total += 1;
-        if (item.runtimeStatus.active) active += 1;
-      }
+  const editModalMachine = editModalMachineId ? (machines[editModalMachineId] ?? null) : null;
+
+  function openEditModal(machine: MachineFleetRecord) {
+    const mainPart = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
+    setEditModalMachineId(machine.id);
+    setEditNameDraft(machine.name);
+    setEditArchetypeDraft(machine.archetype);
+    setEditHostDraft(mainPart?.host ?? "127.0.0.1");
+    setOpenMenuMachineId(null);
+    setConfirmDeleteMachineId(null);
+  }
+
+  function handleSaveMachineEditModal(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editModalMachine) return;
+    const trimmed = editNameDraft.trim();
+    if (!trimmed) return;
+    if (onEditMachine) {
+      onEditMachine(editModalMachine.id, {
+        name: trimmed,
+        archetype: editArchetypeDraft,
+        ...(editHostDraft.trim() ? { host: editHostDraft.trim() } : {}),
+      });
+    } else {
+      onRenameMachine(editModalMachine.id, trimmed);
     }
-    return { total, active };
+    setEditModalMachineId(null);
   }
 
   function handleSaveMachineRename(event: React.FormEvent, machineId: string) {
     event.preventDefault();
-    const trimmed = editMachineName.trim();
+    const trimmed = renameDraft.trim();
     if (!trimmed) return;
     onRenameMachine(machineId, trimmed);
-    setEditingMachineId(null);
+    setRenamingMachineId(null);
   }
 
   const workspaceMonogram = activeWorkspace.name
@@ -307,9 +330,9 @@ export function ProjectsHubView({
       aria-label="HIYELX Studio Projects Hub"
       className="flex min-h-0 flex-1 overflow-hidden bg-[#f4f5f6] text-[#111317]"
     >
-      {/* Left Navigation Rail: Workspace -> Teams -> Machines */}
+      {/* Left Navigation Rail: Workspace -> Machines & Members */}
       <aside
-        aria-label="Workspace and Location Teams"
+        aria-label="Workspace Navigation"
         className="hidden w-[260px] shrink-0 flex-col border-r border-[#e2e5e9] bg-white lg:flex"
       >
         {/* Workspace Switcher */}
@@ -326,7 +349,6 @@ export function ProjectsHubView({
                 aria-label="Active Workspace"
                 value={activeWorkspace.id}
                 onChange={(event) => {
-                  setSelectedLocationId(null);
                   onSelectWorkspace(event.target.value);
                 }}
                 className="w-full truncate rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1.5 text-xs font-semibold text-[#111317] outline-none transition hover:border-slate-400 focus:border-[#111317] focus:bg-white"
@@ -346,43 +368,26 @@ export function ProjectsHubView({
           </div>
         </div>
 
-        {/* Teams List */}
-        <div className="flex-1 overflow-y-auto px-3 py-4">
-          <div className="flex items-center justify-between px-2 pb-2">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold tracking-[0.12em] text-slate-400 uppercase">
-              <Users className="h-3 w-3 text-slate-400" aria-hidden="true" />
-              Teams
+        {/* Workspace Overview: Machines & Workspace Members */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-3 py-4">
+          <div className="space-y-1">
+            <span className="block px-2 pb-1 font-mono text-[10px] font-semibold tracking-[0.12em] text-slate-400 uppercase">
+              Fleet
             </span>
             <button
               type="button"
-              onClick={() => onOpenWorkspaceSettings("locations")}
-              className="font-mono text-[10px] font-medium text-slate-400 transition hover:text-[#111317]"
-            >
-              Manage
-            </button>
-          </div>
-
-          <div className="space-y-1">
-            <button
-              type="button"
-              onClick={() => setSelectedLocationId(null)}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium transition ${
-                selectedLocationId === null
-                  ? "bg-[#111317] text-white"
-                  : "text-slate-700 hover:bg-[#f4f5f6] hover:text-[#111317]"
-              }`}
+              onClick={() => {
+                setStatusFilter("all");
+                setCategoryFilter("all");
+                setQuery("");
+              }}
+              className="flex w-full items-center justify-between rounded-lg bg-[#111317] px-2.5 py-2 text-left text-xs font-medium text-white transition"
             >
               <span className="inline-flex items-center gap-2">
                 <Layers className="h-3.5 w-3.5" aria-hidden="true" />
                 All Machines
               </span>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                  selectedLocationId === null
-                    ? "bg-white/12 text-slate-200"
-                    : "bg-[#f4f5f6] text-slate-600"
-                }`}
-              >
+              <span className="inline-flex items-center gap-1.5 rounded bg-white/12 px-1.5 py-0.5 font-mono text-[10px] text-slate-200">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
                     totalActiveInWorkspace > 0 ? "bg-emerald-400" : "bg-slate-400"
@@ -392,51 +397,28 @@ export function ProjectsHubView({
               </span>
             </button>
 
-            {wsLocations.map((loc) => {
-              const isSelected = selectedLocationId === loc.id;
-              const { total, active } = getLocationStats(loc.id);
-              const hasActive = active > 0;
+            <button
+              type="button"
+              onClick={() => onOpenWorkspaceSettings("members")}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Users className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                Workspace Members
+              </span>
+              <span className="rounded bg-[#f4f5f6] px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                {activeWorkspace.members.length}
+              </span>
+            </button>
+          </div>
 
-              return (
-                <button
-                  key={loc.id}
-                  type="button"
-                  onClick={() => setSelectedLocationId(loc.id)}
-                  aria-label={`${loc.name} — ${active} active of ${total} machines`}
-                  className={`group flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition ${
-                    isSelected
-                      ? "border border-[#d6dae0] bg-[#f4f5f6] text-[#111317]"
-                      : "border border-transparent text-slate-700 hover:bg-[#f4f5f6] hover:text-[#111317]"
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      title={hasActive ? `${active} active` : "No active machines"}
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        hasActive ? "bg-emerald-500" : "bg-slate-300"
-                      }`}
-                    />
-                    <span
-                      className={`truncate text-xs ${
-                        isSelected ? "font-semibold text-[#111317]" : "font-medium"
-                      }`}
-                    >
-                      {loc.name}
-                    </span>
-                  </div>
-
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                      hasActive
-                        ? "bg-emerald-50 text-emerald-700"
-                        : "bg-[#f4f5f6] text-slate-500"
-                    }`}
-                  >
-                    {active}/{total}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] px-3 py-2.5">
+            <p className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
+              Workspace Engine
+            </p>
+            <p className="mt-1 font-mono text-[11px] font-semibold text-[#111317]">
+              {simEngineInfo.brandName} · {simEngineInfo.id === "forge" ? "500 Hz" : "50 Hz"}
+            </p>
           </div>
         </div>
 
@@ -483,20 +465,27 @@ export function ProjectsHubView({
           {/* Header Row */}
           <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#e2e5e9] pb-5">
             <div>
-              <div className="flex items-center gap-1.5 font-mono text-[10.5px] tracking-wider text-slate-400 uppercase">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px] tracking-wider text-slate-400 uppercase">
                 <span>{activeWorkspace.slug}</span>
                 <span>/</span>
-                <span className="text-slate-600">
-                  {activeLocation ? activeLocation.slug : "all-teams"}
-                </span>
+                <span className="text-slate-600">machines</span>
+                {cloudSyncStatus?.state === "synced" && (
+                  <span
+                    aria-label="Supabase sync status"
+                    className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[9.5px] font-semibold tracking-normal text-emerald-700 normal-case"
+                  >
+                    <Cloud className="h-3 w-3" aria-hidden="true" />
+                    Supabase Synced
+                  </span>
+                )}
               </div>
               <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#111317]">
-                {activeLocation ? activeLocation.name : activeWorkspace.name}
+                {activeWorkspace.name}
               </h1>
               <p className="mt-1 font-mono text-[11px] text-slate-500">
-                {scopedMachines.length === 0
+                {workspaceMachines.length === 0
                   ? "0 machines provisioned · Ready for hardware commissioning"
-                  : `${scopedMachines.length} machine${scopedMachines.length === 1 ? "" : "s"} provisioned · ${scopedActiveCount} active`}
+                  : `${workspaceMachines.length} machine${workspaceMachines.length === 1 ? "" : "s"} provisioned · ${totalActiveInWorkspace} active`}
               </p>
             </div>
 
@@ -513,7 +502,7 @@ export function ProjectsHubView({
               )}
               <button
                 type="button"
-                onClick={() => onOpenNewMachineModal(selectedLocationId ?? undefined)}
+                onClick={() => onOpenNewMachineModal()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -522,7 +511,62 @@ export function ProjectsHubView({
             </div>
           </div>
 
-          {/* ZERO-MACHINE COMMISSIONING WORKBENCH (Fresh Workspace — single clear New Machine flow) */}
+          {/* Cloud Control Plane Sync Banner (transparent error/auth status — never silent!) */}
+          {cloudSyncStatus &&
+            (cloudSyncStatus.state === "error" ||
+              cloudSyncStatus.state === "needs_auth" ||
+              cloudSyncStatus.state === "syncing") && (
+              <div
+                role={cloudSyncStatus.state === "error" ? "alert" : "status"}
+                aria-label="Supabase cloud sync banner"
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                  cloudSyncStatus.state === "error"
+                    ? "border-rose-200 bg-rose-50 text-rose-900"
+                    : cloudSyncStatus.state === "needs_auth"
+                      ? "border-amber-200 bg-amber-50 text-amber-950"
+                      : "border-blue-200 bg-blue-50 text-blue-900"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {cloudSyncStatus.state === "syncing" ? (
+                    <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-blue-600" aria-hidden="true" />
+                  ) : (
+                    <CloudOff
+                      className={`h-4 w-4 shrink-0 ${
+                        cloudSyncStatus.state === "error" ? "text-rose-600" : "text-amber-600"
+                      }`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="min-w-0 break-words font-medium">
+                    {cloudSyncStatus.message}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {cloudSyncStatus.state === "needs_auth" && onReconnectCloudSync && (
+                    <button
+                      type="button"
+                      onClick={onReconnectCloudSync}
+                      className="rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800"
+                    >
+                      Sign In &amp; Sync to Supabase
+                    </button>
+                  )}
+                  {cloudSyncStatus.state === "error" && onRetryCloudSync && (
+                    <button
+                      type="button"
+                      onClick={onRetryCloudSync}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      Retry Sync
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {/* ZERO-MACHINE COMMISSIONING WORKBENCH */}
           {workspaceMachines.length === 0 ? (
             <div
               aria-label="Empty workspace machine commissioning"
@@ -568,10 +612,10 @@ export function ProjectsHubView({
                     <Server className="h-4 w-4 text-slate-400" aria-hidden="true" />
                   </div>
                   <h3 className="mt-2.5 text-[13px] font-semibold text-[#111317]">
-                    Assign Team &amp; Compute Unit
+                    Assign Workspace &amp; Compute Unit
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                    Register a machine under a Team boundary running on your Local Runtime
+                    Register a machine inside your Workspace running on your Local Runtime
                     (127.0.0.1). Edge Hardware unlocks post Pre-Seed.
                   </p>
                 </div>
@@ -625,7 +669,7 @@ export function ProjectsHubView({
                     aria-label="Search machines"
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
-                    placeholder="Filter by machine name, host, or team..."
+                    placeholder="Filter by machine name or host..."
                     className="w-full bg-transparent py-1.5 pr-3 pl-8 text-xs text-[#111317] placeholder:text-slate-400 outline-none"
                   />
                 </div>
@@ -646,7 +690,7 @@ export function ProjectsHubView({
                           : "text-slate-500 hover:text-[#111317]"
                       }`}
                     >
-                      All ({scopedMachines.length})
+                      All ({workspaceMachines.length})
                     </button>
                     <button
                       type="button"
@@ -659,7 +703,7 @@ export function ProjectsHubView({
                       }`}
                     >
                       <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                      Active ({scopedActiveCount})
+                      Active ({totalActiveInWorkspace})
                     </button>
                     <button
                       type="button"
@@ -671,7 +715,7 @@ export function ProjectsHubView({
                           : "text-slate-500 hover:text-[#111317]"
                       }`}
                     >
-                      Offline ({scopedStandbyCount})
+                      Offline ({totalStandbyInWorkspace})
                     </button>
                   </div>
 
@@ -712,11 +756,11 @@ export function ProjectsHubView({
                 <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[#cbd0d8] bg-white py-14 text-center">
                   <p className="text-sm font-semibold text-[#111317]">No matching machines</p>
                   <p className="max-w-sm text-xs text-slate-500">
-                    Clear your filter or provision a new machine in this team.
+                    Clear your filter or provision a new machine in this workspace.
                   </p>
                   <button
                     type="button"
-                    onClick={() => onOpenNewMachineModal(selectedLocationId ?? undefined)}
+                    onClick={() => onOpenNewMachineModal()}
                     className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -728,7 +772,8 @@ export function ProjectsHubView({
                   {filteredMachines.map(({ machine, configDoc, runtimeStatus }) => {
                     const summary = configDoc ? extractProjectSummary(configDoc) : null;
                     const isCurrent = machine.projectId === activeProjectId;
-                    const isRenaming = editingMachineId === machine.id;
+                    const isRenaming = renamingMachineId === machine.id;
+                    const isConfirmingDelete = confirmDeleteMachineId === machine.id;
                     const isMenuOpen = openMenuMachineId === machine.id;
                     const mainPart =
                       machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
@@ -741,7 +786,7 @@ export function ProjectsHubView({
                     const hasUnsavedDraft = dirtyMachineId === machine.id;
 
                     function openThisMachine() {
-                      if (isRenaming) return;
+                      if (isRenaming || isConfirmingDelete) return;
                       onOpenProject(machine.projectId, "configurator");
                     }
 
@@ -806,8 +851,8 @@ export function ProjectsHubView({
                               <input
                                 type="text"
                                 aria-label={`Rename ${machine.name}`}
-                                value={editMachineName}
-                                onChange={(event) => setEditMachineName(event.target.value)}
+                                value={renameDraft}
+                                onChange={(event) => setRenameDraft(event.target.value)}
                                 className="min-w-0 flex-1 rounded-lg border border-[#111317] bg-white px-2.5 py-1 text-xs font-semibold text-[#111317] outline-none"
                               />
                               <button
@@ -820,7 +865,7 @@ export function ProjectsHubView({
                               <button
                                 type="button"
                                 aria-label="Cancel machine rename"
-                                onClick={() => setEditingMachineId(null)}
+                                onClick={() => setRenamingMachineId(null)}
                                 className="rounded-lg border border-[#d6dae0] bg-white p-1.5 text-slate-500"
                               >
                                 <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -894,27 +939,68 @@ export function ProjectsHubView({
                           </div>
                         </div>
 
-                        {/* Footer: Team Assignment + Single ⋯ Action Menu */}
+                        {/* Footer: Direct Edit & Delete Controls + Telemetry Badges + ⋯ Menu */}
                         <div
                           onClick={(event) => event.stopPropagation()}
-                          className="flex items-center justify-between gap-2 border-t border-[#eceef1] px-4 py-2.5"
+                          className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eceef1] px-4 py-2.5"
                         >
-                          <div className="flex min-w-0 items-center gap-1.5 rounded-md border border-[#e2e5e9] bg-[#fafafa] px-2 py-1 text-[11px] text-slate-600">
-                            <Users className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
-                            <select
-                              aria-label={`Location for ${machine.name}`}
-                              value={machine.locationId}
-                              onChange={(event) =>
-                                onMoveMachineLocation(machine.id, event.target.value)
-                              }
-                              className="max-w-[180px] truncate bg-transparent text-[11px] font-medium text-[#111317] outline-none"
-                            >
-                              {wsLocations.map((loc) => (
-                                <option key={loc.id} value={loc.id}>
-                                  {loc.name}
-                                </option>
-                              ))}
-                            </select>
+                          <div className="flex items-center gap-1.5">
+                            {isConfirmingDelete ? (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={`Confirm delete ${machine.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setConfirmDeleteMachineId(null);
+                                    onDeleteMachine(machine.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-700"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                  Confirm Delete
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Cancel delete ${machine.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setConfirmDeleteMachineId(null);
+                                  }}
+                                  className="rounded-md border border-[#d6dae0] bg-white px-2 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-[#f4f5f6]"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={`Edit ${machine.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    openEditModal(machine);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-[#111317] hover:bg-white hover:text-[#111317]"
+                                >
+                                  <Pencil className="h-3 w-3 text-slate-400" aria-hidden="true" />
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Delete ${machine.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    setOpenMenuMachineId(null);
+                                    setConfirmDeleteMachineId(machine.id);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-600 transition hover:border-rose-500 hover:bg-rose-600 hover:text-white"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                  Delete
+                                </button>
+                              </>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-1.5">
@@ -947,103 +1033,113 @@ export function ProjectsHubView({
                               </button>
                             )}
                             <div className="relative">
-                            <button
-                              type="button"
-                              aria-label={`Actions for ${machine.name}`}
-                              aria-haspopup="menu"
-                              aria-expanded={isMenuOpen}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setOpenMenuMachineId((prev) =>
-                                  prev === machine.id ? null : machine.id,
-                                );
-                              }}
-                              className="rounded-md p-1.5 text-slate-400 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
-                            >
-                              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                            </button>
-
-                            {isMenuOpen && (
-                              <div
-                                role="menu"
-                                aria-label={`Machine actions for ${machine.name}`}
-                                onClick={(event) => event.stopPropagation()}
-                                className="absolute right-0 bottom-9 z-30 w-44 rounded-lg border border-[#d6dae0] bg-white p-1 shadow-lg"
+                              <button
+                                type="button"
+                                aria-label={`Actions for ${machine.name}`}
+                                aria-haspopup="menu"
+                                aria-expanded={isMenuOpen}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setConfirmDeleteMachineId(null);
+                                  setOpenMenuMachineId((prev) =>
+                                    prev === machine.id ? null : machine.id,
+                                  );
+                                }}
+                                className="rounded-md p-1.5 text-slate-400 transition hover:bg-[#f4f5f6] hover:text-[#111317]"
                               >
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuMachineId(null);
-                                    setEditingMachineId(machine.id);
-                                    setEditMachineName(machine.name);
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6]"
+                                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                              </button>
+
+                              {isMenuOpen && (
+                                <div
+                                  role="menu"
+                                  aria-label={`Machine actions for ${machine.name}`}
+                                  onClick={(event) => event.stopPropagation()}
+                                  className="absolute right-0 bottom-9 z-30 w-44 rounded-lg border border-[#d6dae0] bg-white p-1 shadow-lg"
                                 >
-                                  <Pencil className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                                  Rename
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuMachineId(null);
-                                    onDuplicateProject(machine.projectId);
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6]"
-                                >
-                                  <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                                  Duplicate
-                                </button>
-                                {onPublishMachine && (
                                   <button
                                     type="button"
                                     role="menuitem"
-                                    onClick={() => {
-                                      setOpenMenuMachineId(null);
-                                      onPublishMachine(machine.id);
-                                    }}
-                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-[#2563eb] transition hover:bg-blue-50"
+                                    onClick={() => openEditModal(machine)}
+                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6]"
                                   >
-                                    <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                                    {machine.publishedCommunityRef
-                                      ? "Update Community Release"
-                                      : "Publish to Community"}
+                                    <Settings className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                                    Edit machine
                                   </button>
-                                )}
-                                {configDoc && (
                                   <button
                                     type="button"
                                     role="menuitem"
                                     onClick={() => {
                                       setOpenMenuMachineId(null);
-                                      onExportYaml(configDoc);
+                                      setRenamingMachineId(machine.id);
+                                      setRenameDraft(machine.name);
                                     }}
                                     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6]"
                                   >
-                                    <Download
-                                      className="h-3.5 w-3.5 text-slate-400"
-                                      aria-hidden="true"
-                                    />
-                                    Export robot.yaml
+                                    <Pencil className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                                    Rename
                                   </button>
-                                )}
-                                <div className="my-1 border-t border-[#eceef1]" />
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  onClick={() => {
-                                    setOpenMenuMachineId(null);
-                                    onDeleteMachine(machine.id);
-                                  }}
-                                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-50"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Delete machine
-                                </button>
-                              </div>
-                            )}
-                          </div>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenMenuMachineId(null);
+                                      onDuplicateProject(machine.projectId);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6]"
+                                  >
+                                    <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                                    Duplicate
+                                  </button>
+                                  {onPublishMachine && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuMachineId(null);
+                                        onPublishMachine(machine.id);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-[#2563eb] transition hover:bg-blue-50"
+                                    >
+                                      <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                                      {machine.publishedCommunityRef
+                                        ? "Update Community Release"
+                                        : "Publish to Community"}
+                                    </button>
+                                  )}
+                                  {configDoc && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMenuMachineId(null);
+                                        onExportYaml(configDoc);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-slate-700 transition hover:bg-[#f4f5f6]"
+                                    >
+                                      <Download
+                                        className="h-3.5 w-3.5 text-slate-400"
+                                        aria-hidden="true"
+                                      />
+                                      Export robot.yaml
+                                    </button>
+                                  )}
+                                  <div className="my-1 border-t border-[#eceef1]" />
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenMenuMachineId(null);
+                                      onDeleteMachine(machine.id);
+                                    }}
+                                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Delete machine
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </article>
@@ -1055,6 +1151,108 @@ export function ProjectsHubView({
           )}
         </div>
       </div>
+
+      {/* Edit Machine Modal */}
+      {editModalMachine && (
+        <StudioModalShell
+          open={true}
+          ariaLabel="Edit Machine"
+          title={`Edit ${editModalMachine.name}`}
+          subtitle="Update machine identity, robot category, and local host address."
+          icon={<Pencil className="h-4 w-4" aria-hidden="true" />}
+          closeLabel="Close edit machine modal"
+          maxWidthClass="max-w-md"
+          onClose={() => setEditModalMachineId(null)}
+        >
+          <form onSubmit={handleSaveMachineEditModal} className="space-y-4 p-6">
+            <div>
+              <label
+                htmlFor="edit-machine-name"
+                className="block text-[11px] font-semibold text-slate-700"
+              >
+                Machine Name
+              </label>
+              <input
+                id="edit-machine-name"
+                type="text"
+                required
+                autoFocus
+                value={editNameDraft}
+                onChange={(event) => setEditNameDraft(event.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-machine-archetype"
+                className="block text-[11px] font-semibold text-slate-700"
+              >
+                Robot Type
+              </label>
+              <select
+                id="edit-machine-archetype"
+                value={editArchetypeDraft}
+                onChange={(event) => setEditArchetypeDraft(event.target.value as MachineArchetype)}
+                className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+              >
+                {ARCHETYPE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="edit-machine-host"
+                className="block text-[11px] font-semibold text-slate-700"
+              >
+                Host Address
+              </label>
+              <input
+                id="edit-machine-host"
+                type="text"
+                value={editHostDraft}
+                onChange={(event) => setEditHostDraft(event.target.value)}
+                placeholder="127.0.0.1"
+                className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 font-mono text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[#eceef1] pt-4">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = editModalMachine.id;
+                  setEditModalMachineId(null);
+                  onDeleteMachine(targetId);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-600 hover:text-white"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Delete Machine
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditModalMachineId(null)}
+                  className={studioButtonClass("secondary", "sm")}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={studioButtonClass("primary", "sm", "font-semibold")}
+                >
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          </form>
+        </StudioModalShell>
+      )}
     </section>
   );
 }

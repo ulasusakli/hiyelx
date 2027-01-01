@@ -101,6 +101,8 @@ export function AuthGateView({
       readonly email: string;
       readonly username?: string;
       readonly fullName?: string;
+      readonly accessToken?: string;
+      readonly refreshToken?: string;
     };
   }) => string | null;
   readonly onSignInEmail: (payload: {
@@ -111,6 +113,8 @@ export function AuthGateView({
       readonly email: string;
       readonly username?: string;
       readonly fullName?: string;
+      readonly accessToken?: string;
+      readonly refreshToken?: string;
     };
   }) => string | null;
   readonly onContinueLocal: () => void;
@@ -259,6 +263,8 @@ export function AuthGateView({
               email: remote.email ?? email,
               username: remote.username ?? check.username,
               fullName: remote.fullName ?? (fullName.trim() || check.username),
+              ...(remote.accessToken ? { accessToken: remote.accessToken } : {}),
+              ...(remote.refreshToken ? { refreshToken: remote.refreshToken } : {}),
             },
           });
           if (err) setErrorMsg(err);
@@ -298,6 +304,8 @@ export function AuthGateView({
             email: remote.email ?? email,
             ...(remote.username ? { username: remote.username } : {}),
             ...(remote.fullName ? { fullName: remote.fullName } : {}),
+            ...(remote.accessToken ? { accessToken: remote.accessToken } : {}),
+            ...(remote.refreshToken ? { refreshToken: remote.refreshToken } : {}),
           },
         });
         if (err) setErrorMsg(err);
@@ -611,7 +619,7 @@ export function AuthGateView({
                   <p className="mt-1 text-xs leading-relaxed text-slate-500">
                     {screenMode === "register"
                       ? "Claim your unique @username handle to build, simulate, and share robots."
-                      : "Access your persistent Workspaces, Teams, and connected local runtimes."}
+                      : "Access your persistent Workspaces, members, and connected local runtimes."}
                   </p>
                 </div>
 

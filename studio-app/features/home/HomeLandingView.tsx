@@ -522,7 +522,7 @@ export function HomeLandingView({
                 Workspace Control Plane &amp; Community
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                Organize Machines inside Team-scoped Workspaces, connect local workstations live to
+                Organize Machines inside member-scoped Workspaces, connect local workstations live to
                 the browser, and publish open-source robot cells under your `@username` profile.
               </p>
             </div>
@@ -709,7 +709,7 @@ export function HomeLandingView({
             </h2>
             <p className="mt-2.5 text-xs leading-relaxed text-slate-300 sm:text-sm">
               Install the local-first Python runtime on Linux or macOS, or create your cloud Studio
-              account to manage Workspaces, Teams, and community robot packages.
+              account to manage Workspaces, workspace members, and community robot packages.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button

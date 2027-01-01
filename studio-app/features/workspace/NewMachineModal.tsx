@@ -11,7 +11,6 @@ import {
   Search,
   Server,
   Upload,
-  Users,
 } from "lucide-react";
 import type { StarterTemplate } from "@hiyelx/project-engine";
 import { studioButtonClass, studioCardClass, StudioModalShell } from "@hiyelx/ui";
@@ -149,7 +148,7 @@ export function NewMachineModal({
     wsLocations.find((l) => l.id === locationId)?.id ??
     wsLocations.find((l) => l.id === defaultLocationId)?.id ??
     wsLocations[0]?.id ??
-    "";
+    `${effectiveWorkspaceId}-loc-default`;
   const derivedEndpoint = "127.0.0.1";
   const inheritedEngineLabel =
     activeWs?.defaultPhysicsEngine === "mujoco"
@@ -215,9 +214,9 @@ export function NewMachineModal({
       <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[#e2e5e9] overflow-y-auto lg:grid-cols-12 lg:divide-x lg:divide-y-0 lg:overflow-hidden">
           <div className="space-y-4 px-6 py-5 lg:col-span-7 lg:overflow-y-auto">
-            {/* Row 1: Machine Name + Team (+ Workspace if > 1) */}
-            <div className={`grid grid-cols-1 gap-3 ${workspaces.length > 1 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
-              <div className={workspaces.length > 1 ? "sm:col-span-1" : "sm:col-span-1"}>
+            {/* Row 1: Machine Name (+ Workspace if > 1) */}
+            <div className={`grid grid-cols-1 gap-3 ${workspaces.length > 1 ? "sm:grid-cols-2" : ""}`}>
+              <div>
                 <label
                   htmlFor="new-machine-name"
                   className="block text-[11px] font-semibold text-slate-700"
@@ -234,28 +233,6 @@ export function NewMachineModal({
                   placeholder="e.g. Assembly Cell 01"
                   className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none placeholder:text-slate-400 focus:border-[#111317] focus:bg-white"
                 />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="new-machine-location"
-                  className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700"
-                >
-                  <Users className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                  Team
-                </label>
-                <select
-                  id="new-machine-location"
-                  value={effectiveLocationId}
-                  onChange={(event) => setLocationId(event.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
-                >
-                  {wsLocations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               {workspaces.length > 1 && (

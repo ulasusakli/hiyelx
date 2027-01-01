@@ -103,7 +103,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByText("Selin Yılmaz")).toBeInTheDocument();
   });
 
-  it("operates 4-tab Workspace Settings (General, Teams, Members & Access, Workspaces) without fake Billing or cloud Data Region", () => {
+  it("operates 3-tab Workspace Settings (General, Members & Access, Workspaces) without Teams, fake Billing, or cloud Data Region", () => {
     render(<StudioApp />);
 
     // Decluttered UI: no top navbar Settings, no sidebar +New workspace, no Fragments Library, no pulsing runtime card
@@ -117,10 +117,10 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     const settings = screen.getByLabelText("HIYELX Workspace Settings");
     expect(settings).toBeInTheDocument();
 
-    // 4 real working tabs (General, Teams, Members & Access, Workspaces); no fake Payments & Billing
+    // 3 real working tabs (General, Members & Access, Workspaces); no Teams or fake Payments & Billing
     const tablist = within(settings).getByRole("tablist", { name: "Workspace settings sections" });
     expect(within(tablist).getByRole("tab", { name: /General/ })).toBeInTheDocument();
-    expect(within(tablist).getByRole("tab", { name: /Teams/ })).toBeInTheDocument();
+    expect(within(tablist).queryByRole("tab", { name: /Teams/ })).not.toBeInTheDocument();
     expect(within(tablist).getByRole("tab", { name: /Members & Access/ })).toBeInTheDocument();
     expect(within(tablist).getByRole("tab", { name: /Workspaces/ })).toBeInTheDocument();
     expect(within(tablist).queryByRole("tab", { name: /Payments & Billing/ })).not.toBeInTheDocument();
@@ -150,6 +150,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(createDialog).toBeInTheDocument();
     expect(within(createDialog).queryByLabelText("Workspace data region")).not.toBeInTheDocument();
     expect(within(createDialog).queryByLabelText("Workspace plan tier")).not.toBeInTheDocument();
+    expect(within(createDialog).queryByText("Initial Team Layout")).not.toBeInTheDocument();
 
     fireEvent.change(within(createDialog).getByLabelText("Workspace Name"), {
       target: { value: "Istanbul R&D Cell" },
@@ -161,62 +162,19 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     ).toBeInTheDocument();
   });
 
-  it("manages flat Teams / Locations inside Workspace Settings, shows active/total counts in sidebar, and opens clickable machine cards", () => {
+  it("shows Workspace + Members navigation (no Teams), creates a new machine without a Team picker, and opens 3-mode Machine Configuration Studio", () => {
     render(<StudioApp />);
 
-    // Sidebar Locations are clean read-only navigation (no inline Add/Edit/Delete buttons in sidebar)
+    // Clean Workspace -> Machines & Workspace Members navigation without Teams clutter
     expect(screen.queryByRole("button", { name: "Add Location" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Edit location/ })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Delete location/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Assembly Robotics Team/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /All Machines/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Workspace Members/ })).toBeInTheDocument();
 
-    // Sidebar shows honest active/total counts per Location (0 active when StudioHost is offline)
-    expect(
-      screen.getByRole("button", {
-        name: "Assembly Robotics Team — 0 active of 1 machines",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", {
-        name: "R&D Lab Team — 0 active of 3 machines",
-      }),
-    ).toBeInTheDocument();
-
-    // 1. Manage Teams inside Workspace Settings
-    fireEvent.click(screen.getByRole("button", { name: /Workspace Settings/ }));
-    fireEvent.click(screen.getByRole("tab", { name: /Teams/ }));
-    expect(screen.queryByLabelText("Parent location")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Location name"), {
-      target: { value: "Welding Team B" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    expect(screen.getAllByText("Welding Team B").length).toBeGreaterThanOrEqual(1);
-
-    // 2. Edit (Rename) the newly created Location (Team)
-    fireEvent.click(screen.getByRole("button", { name: "Edit location Welding Team B" }));
-    fireEvent.change(screen.getByLabelText("Edit name for Welding Team B"), {
-      target: { value: "Precision Welding Team" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save location changes" }));
-    expect(screen.getAllByText("Precision Welding Team").length).toBeGreaterThanOrEqual(1);
-
-    // 3. Delete the Location (Team)
-    fireEvent.click(screen.getByRole("button", { name: "Delete location Precision Welding Team" }));
-    expect(screen.queryByText("Precision Welding Team")).not.toBeInTheDocument();
-
-    // Return to Fleet Console -> filter by Assembly Robotics Team
-    fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Assembly Robotics Team — 0 active of 1 machines",
-      }),
-    );
-    expect(screen.getByText("HIYELX Discobolus A6 · Cell #01")).toBeInTheDocument();
-    expect(screen.queryByText("HIYELX Lagari R2 · AMR #01")).not.toBeInTheDocument();
-
-    // 5. Open single-flow New Machine modal (Team + Machine Name + Robot Platform + 2-mode Compute Host)
+    // Open single-flow New Machine modal (Machine Name + Robot Platform + 2-mode Compute Host; NO Team picker)
     fireEvent.click(screen.getByRole("button", { name: "New Machine" }));
     expect(screen.getByRole("dialog", { name: "Create New Machine" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Team")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Team")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Machine Name")).toBeInTheDocument();
     expect(screen.getByRole("radiogroup", { name: "Robot platform selection" })).toBeInTheDocument();
     expect(screen.getByRole("radiogroup", { name: "Compute host target" })).toBeInTheDocument();

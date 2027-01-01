@@ -17,13 +17,11 @@ import {
   Search,
   ShieldCheck,
   Star,
-  Users,
 } from "lucide-react";
 import { HighlightedCodeView } from "@hiyelx/code-editor";
 import { HiyelxLogoMark, studioButtonClass, StudioModalShell } from "@hiyelx/ui";
 import {
   buildDeveloperProfile,
-  getVisibleTeamsForUser,
   normalizeUsername,
   type CommunityLicense,
   type CommunityMachineFile,
@@ -75,8 +73,8 @@ export function ForkCommunityMachineModal({
   ) => void;
 }) {
   const [workspaceId, setWorkspaceId] = useState(activeWorkspaceId);
-  const [locationId, setLocationId] = useState("");
   const [machineName, setMachineName] = useState("");
+  void currentUserId;
 
   if (!open || !pkg) return null;
 
@@ -85,13 +83,10 @@ export function ForkCommunityMachineModal({
     workspaces.find((w) => w.id === activeWorkspaceId) ??
     workspaces[0];
   const effectiveWsId = selectedWs?.id ?? activeWorkspaceId;
-  const visibleTeams = selectedWs
-    ? currentUserId && selectedWs.members.some((m) => m.userId === currentUserId)
-      ? getVisibleTeamsForUser(currentUserId, selectedWs, locations)
-      : locations.filter((l) => l.workspaceId === selectedWs.id && l.parentId === null)
+  const wsLocations = selectedWs
+    ? locations.filter((l) => l.workspaceId === selectedWs.id && l.parentId === null)
     : [];
-  const effectiveTeamId =
-    visibleTeams.find((t) => t.id === locationId)?.id ?? visibleTeams[0]?.id ?? "";
+  const effectiveLocationId = wsLocations[0]?.id ?? `${effectiveWsId}-loc-default`;
   const effectiveName = machineName.trim() || `${pkg.name} (Fork)`;
 
   return (
@@ -137,10 +132,9 @@ export function ForkCommunityMachineModal({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!effectiveTeamId) return;
             onConfirmFork(pkg, {
               workspaceId: effectiveWsId,
-              locationId: effectiveTeamId,
+              locationId: effectiveLocationId,
               machineName: effectiveName,
               computeTarget: "local-runtime",
             });
@@ -179,53 +173,28 @@ export function ForkCommunityMachineModal({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="fork-target-workspace"
-                className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
-              >
-                <Building2 className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                Target Workspace
-              </label>
-              <select
-                id="fork-target-workspace"
-                value={effectiveWsId}
-                onChange={(e) => {
-                  setWorkspaceId(e.target.value);
-                  setLocationId("");
-                }}
-                className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
-              >
-                {workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="fork-target-team"
-                className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
-              >
-                <Users className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                Target Team
-              </label>
-              <select
-                id="fork-target-team"
-                value={effectiveTeamId}
-                onChange={(e) => setLocationId(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
-              >
-                {visibleTeams.map((team) => (
-                  <option key={team.id} value={team.id}>
-                    {team.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div>
+            <label
+              htmlFor="fork-target-workspace"
+              className="flex items-center gap-1 text-[11px] font-semibold text-slate-700"
+            >
+              <Building2 className="h-3 w-3 text-slate-400" aria-hidden="true" />
+              Target Workspace
+            </label>
+            <select
+              id="fork-target-workspace"
+              value={effectiveWsId}
+              onChange={(e) => {
+                setWorkspaceId(e.target.value);
+              }}
+              className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
+            >
+              {workspaces.map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="flex justify-end gap-2 border-t border-[#eceef1] pt-4">
@@ -238,7 +207,6 @@ export function ForkCommunityMachineModal({
             </button>
             <button
               type="submit"
-              disabled={!effectiveTeamId}
               className={studioButtonClass("primary", "sm", "font-semibold")}
             >
               <GitFork className="h-3.5 w-3.5" aria-hidden="true" />

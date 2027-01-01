@@ -1483,6 +1483,7 @@ export function buildCanonicalFragmentsForWorkspace(
  * Single-User Owner (Pre-Seed), Nested Locations, Canonical Fragments, Billing & General Settings.
  */
 export function createCanonicalWorkspaceBundle(options: {
+  readonly id?: string;
   readonly name: string;
   readonly slug?: string;
   readonly description?: string;
@@ -1497,7 +1498,7 @@ export function createCanonicalWorkspaceBundle(options: {
 } {
   const now = new Date().toISOString();
   const cleanSlug = slugifyName(options.slug || options.name);
-  const id = `ws-${cleanSlug}-${Date.now().toString(36).slice(-3)}`;
+  const id = options.id?.trim() || `ws-${cleanSlug}-${Date.now().toString(36).slice(-3)}`;
 
   const workspace: Workspace = {
     id,
@@ -1533,10 +1534,12 @@ export function createCanonicalWorkspaceBundle(options: {
     members: [
       {
         userId: options.owner.userId,
+        ...(options.owner.username ? { username: options.owner.username } : {}),
         fullName: options.owner.fullName,
         email: options.owner.email,
         role: "workspace_owner",
         locationScopeId: null,
+        allTeamsAccess: true,
       },
     ],
   };
@@ -2319,10 +2322,12 @@ export function createFirstRunSetupBundle(options: {
     members: [
       {
         userId: options.owner.userId,
+        ...(options.owner.username ? { username: options.owner.username } : {}),
         fullName: options.owner.fullName,
         email: options.owner.email,
         role: "workspace_owner",
         locationScopeId: null,
+        allTeamsAccess: true,
       },
     ],
   };
@@ -2376,6 +2381,7 @@ export function getMachinesInWorkspace(
 }
 
 export function createMachineRecord(options: {
+  readonly id?: string;
   readonly machineName: string;
   readonly workspaceId: string;
   readonly locationId: string;
@@ -2387,10 +2393,10 @@ export function createMachineRecord(options: {
   readonly existingMachines: Readonly<Record<string, MachineFleetRecord>>;
 }): MachineFleetRecord {
   const baseSlug = slugifyName(options.machineName);
-  let id = `machine-${baseSlug}`;
+  let id = options.id?.trim() || `machine-${baseSlug}`;
   let suffix = 2;
   while (options.existingMachines[id]) {
-    id = `machine-${baseSlug}-${suffix}`;
+    id = options.id?.trim() ? `${options.id.trim()}-${suffix}` : `machine-${baseSlug}-${suffix}`;
     suffix += 1;
   }
   const computeTarget = normalizeComputeTarget(options.computeTarget);
