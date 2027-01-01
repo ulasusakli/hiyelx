@@ -91,6 +91,11 @@ import {
   CodeSidebar,
   type CodeFileId,
 } from "./CodeWorkspacePanel.tsx";
+import {
+  buildProjectApplyBundleScript,
+  type WorkspaceCustomFileKind,
+  type WorkspaceCustomFileMap,
+} from "./projectWorkspaceFiles.ts";
 import { ComponentCatalogModal, type AddComponentModalPayload, type CatalogModalTab } from "./ComponentCatalogModal.tsx";
 import { ComponentConnectionsPanel } from "./ComponentConnectionsPanel.tsx";
 import { ComponentFramePanel } from "./ComponentFramePanel.tsx";
@@ -243,8 +248,14 @@ export function MachineConfigurationStudio({
   posesYaml = 'schema_version: "1"\nkind: hiyelx.saved_poses\nposes: []\n',
   onApplyPosesYaml,
   projectSync = null,
+  workspaceFiles = {},
   onReadProjectFile,
   onWriteProjectFile,
+  onCreateWorkspaceFile,
+  onSaveWorkspaceFile,
+  onDeleteWorkspaceFile,
+  onSaveRobotYaml,
+  onSyncAllToIde,
   environmentScene,
   onChangeEnvironmentScene,
   favoriteTemplateIds = [],
@@ -328,6 +339,7 @@ export function MachineConfigurationStudio({
     yamlText: string,
   ) => { readonly ok: boolean; readonly error?: string };
   readonly projectSync?: ProjectFolderSyncState | null;
+  readonly workspaceFiles?: WorkspaceCustomFileMap;
   readonly onReadProjectFile?: (
     filename: string,
   ) => Promise<{
@@ -341,6 +353,28 @@ export function MachineConfigurationStudio({
     content: string,
     overwrite?: boolean,
   ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }>;
+  readonly onCreateWorkspaceFile?: (
+    kind: WorkspaceCustomFileKind,
+    rawName: string,
+  ) =>
+    | Promise<{ readonly ok: boolean; readonly path?: string; readonly error?: string }>
+    | { readonly ok: boolean; readonly path?: string; readonly error?: string };
+  readonly onSaveWorkspaceFile?: (
+    relPath: string,
+    content: string,
+  ) =>
+    | Promise<{ readonly ok: boolean; readonly syncedToIde?: boolean; readonly error?: string }>
+    | { readonly ok: boolean; readonly syncedToIde?: boolean; readonly error?: string };
+  readonly onDeleteWorkspaceFile?: (relPath: string) => void;
+  readonly onSaveRobotYaml?: () =>
+    | Promise<{ readonly ok: boolean; readonly message?: string } | void>
+    | { readonly ok: boolean; readonly message?: string }
+    | void;
+  readonly onSyncAllToIde?: () => Promise<{
+    readonly ok: boolean;
+    readonly syncedCount: number;
+    readonly message: string;
+  }>;
   readonly environmentScene: SharedSimulationScene;
   readonly onChangeEnvironmentScene: (next: SharedSimulationScene) => void;
   readonly favoriteTemplateIds?: readonly string[];
@@ -466,6 +500,11 @@ export function MachineConfigurationStudio({
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [activeIdeFilePath, setActiveIdeFilePath] = useState<string | null>(null);
+  const [codeDirtyFlags, setCodeDirtyFlags] = useState({
+    envDirty: false,
+    posesDirty: false,
+    customDirty: false,
+  });
 
   const prevInitialModeRef = useRef<MachineConfigMode>(initialMode);
   useEffect(() => {
@@ -1586,6 +1625,56 @@ export function MachineConfigurationStudio({
             activeIdeFilePath={activeIdeFilePath}
             onSelectIdeFile={setActiveIdeFilePath}
             projectSync={projectSync}
+            workspaceFiles={workspaceFiles}
+            {...(onCreateWorkspaceFile ? { onCreateWorkspaceFile } : {})}
+            {...(onDeleteWorkspaceFile
+              ? {
+                  onDeleteWorkspaceFile: (relPath: string) => {
+                    onDeleteWorkspaceFile(relPath);
+                    if (activeIdeFilePath === relPath) {
+                      setActiveIdeFilePath(null);
+                    }
+                    setStatusBanner(`Removed local draft ${relPath}.`);
+                  },
+                }
+              : {})}
+            {...(onSyncAllToIde
+              ? {
+                  onSyncAllToIde: async () => {
+                    const res = await onSyncAllToIde();
+                    setStatusBanner(res.message);
+                    return res;
+                  },
+                }
+              : {})}
+            onExportProjectBundle={() => {
+              const bundleFiles: Record<string, string> = {
+                "robot.yaml": robotYaml,
+                "environment.yaml": environmentYaml,
+                "poses.yaml": posesYaml,
+                ...(compiledYamlV3.trim() ? { "hiyelx.yaml": compiledYamlV3 } : {}),
+              };
+              for (const item of Object.values(workspaceFiles)) {
+                bundleFiles[item.path] = item.content;
+              }
+              const rootName =
+                projectSync?.enabled && projectSync.projectDirName
+                  ? projectSync.projectDirName
+                  : machine.slug;
+              const script = buildProjectApplyBundleScript({
+                rootName,
+                files: bundleFiles,
+              });
+              const safeFilename = `apply_${rootName.replace(/[^A-Za-z0-9_]/g, "_")}_project.py`;
+              downloadFile(safeFilename, script, "text/x-python;charset=utf-8");
+              setStatusBanner(
+                `Downloaded ${safeFilename} (${Object.keys(bundleFiles).length} files) — run inside your IDE folder.`,
+              );
+            }}
+            {...(onOpenConnect ? { onOpenConnect } : {})}
+            envDirty={codeDirtyFlags.envDirty}
+            posesDirty={codeDirtyFlags.posesDirty}
+            activeCustomFileDirty={codeDirtyFlags.customDirty}
             savedRobotYaml={savedRobotYaml}
             workingRobotYaml={robotYaml}
             schemaValid={robotConfig !== null}
@@ -2992,6 +3081,7 @@ export function MachineConfigurationStudio({
             activeFile={codeTab}
             activeIdeFilePath={activeIdeFilePath}
             projectSync={projectSync}
+            workspaceFiles={workspaceFiles}
             robotYaml={robotYaml}
             savedRobotYaml={savedRobotYaml}
             graphYaml={graphYaml}
@@ -3007,6 +3097,7 @@ export function MachineConfigurationStudio({
             diagnostics={diagnostics}
             customDesigns={customDesigns}
             onYamlChange={onYamlChange}
+            {...(onSaveRobotYaml ? { onSaveRobotYaml } : {})}
             onChangeEnvironmentScene={(nextScene) => {
               onChangeEnvironmentScene(nextScene);
               setStatusBanner("Updated Working Environment from environment.yaml.");
@@ -3024,6 +3115,8 @@ export function MachineConfigurationStudio({
               : {})}
             {...(onReadProjectFile ? { onReadProjectFile } : {})}
             {...(onWriteProjectFile ? { onWriteProjectFile } : {})}
+            {...(onSaveWorkspaceFile ? { onSaveWorkspaceFile } : {})}
+            onDirtyStateChange={setCodeDirtyFlags}
             onRevertYaml={() => {
               onYamlChange(savedRobotYaml);
               setStatusBanner("Reverted robot.yaml to last saved disk state.");

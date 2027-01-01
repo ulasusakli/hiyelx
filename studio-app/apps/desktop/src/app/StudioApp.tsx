@@ -153,6 +153,15 @@ import {
   MachineConfigurationStudio,
   type MachineConfigMode,
 } from "../../../../features/configuration/MachineConfigurationStudio.tsx";
+import {
+  buildNewRouteTemplate,
+  buildNewSceneTemplate,
+  loadWorkspaceCustomFiles,
+  normalizeWorkspaceFilePath,
+  persistWorkspaceCustomFiles,
+  type WorkspaceCustomFileKind,
+  type WorkspaceCustomFileMap,
+} from "../../../../features/configuration/projectWorkspaceFiles.ts";
 import { PythonConnectPanel } from "../../../../features/configuration/PythonConnectPanel.tsx";
 import {
   resolveHiyelxSimEngine,
@@ -672,6 +681,13 @@ function StudioWorkbench() {
   const projectSyncStateRef = useRef<ProjectFolderSyncState>(projectSyncState);
   projectSyncStateRef.current = projectSyncState;
   const [projectRunStatus, setProjectRunStatus] = useState<ProjectRunStatus | null>(null);
+  const [workspaceCustomFiles, setWorkspaceCustomFiles] = useState<WorkspaceCustomFileMap>(() =>
+    loadWorkspaceCustomFiles(activeMachineId),
+  );
+  const workspaceCustomFilesRef = useRef<WorkspaceCustomFileMap>(workspaceCustomFiles);
+  workspaceCustomFilesRef.current = workspaceCustomFiles;
+  const [saveToastMessage, setSaveToastMessage] = useState<string | null>(null);
+  const saveToastTimerRef = useRef<number | null>(null);
   const [posesExternalRevision, setPosesExternalRevision] = useState(0);
   const [posesLocalRevision, setPosesLocalRevision] = useState(0);
   const knownProjectShaRef = useRef<Partial<Record<SyncedProjectFilename, string | null>>>({});
@@ -1035,6 +1051,32 @@ function StudioWorkbench() {
           }
         } else if (decision.kind === "conflict") {
           conflicts.push(decision.conflict);
+        }
+      }
+
+      // Push Studio-authored local routes/*.yaml & scenes/*.py that do not yet exist on disk
+      // (never silently overwrites existing files on disk — overwrite: false).
+      const existingRoutePaths = new Set(latestSnapshot.routes.map((r) => r.path));
+      const existingScenePaths = new Set(latestSnapshot.scenes.map((s) => s.file));
+      for (const localFile of Object.values(workspaceCustomFilesRef.current)) {
+        if (cancelled) return;
+        if (
+          (localFile.kind === "route" && existingRoutePaths.has(localFile.path)) ||
+          (localFile.kind === "scene" && existingScenePaths.has(localFile.path))
+        ) {
+          continue;
+        }
+        try {
+          const writeSnap = await client.writeProjectFile({
+            filename: localFile.path,
+            content: localFile.content,
+            overwrite: false,
+          });
+          if (cancelled) return;
+          latestSnapshot = writeSnap;
+          pushedAnyFile = localFile.path;
+        } catch {
+          // Ignore file_exists or validation rejection cleanly without blocking sync init.
         }
       }
 
@@ -3586,6 +3628,31 @@ function StudioWorkbench() {
     setRedoStack([]);
   }
 
+  function flashSaveToast(message: string) {
+    setSaveToastMessage(message);
+    if (typeof window !== "undefined") {
+      if (saveToastTimerRef.current !== null) {
+        window.clearTimeout(saveToastTimerRef.current);
+      }
+      saveToastTimerRef.current = window.setTimeout(() => {
+        setSaveToastMessage(null);
+        saveToastTimerRef.current = null;
+      }, 2600);
+    }
+  }
+
+  useEffect(() => {
+    setWorkspaceCustomFiles(loadWorkspaceCustomFiles(activeMachineId));
+  }, [activeMachineId]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && saveToastTimerRef.current !== null) {
+        window.clearTimeout(saveToastTimerRef.current);
+      }
+    };
+  }, []);
+
   function handleSave() {
     if (!canSave) return;
     setSavedRobotYaml(workingRobotYaml);
@@ -3611,6 +3678,82 @@ function StudioWorkbench() {
       ),
     );
   }
+
+  async function handleSaveAndSyncNow(): Promise<{
+    readonly ok: boolean;
+    readonly message: string;
+  }> {
+    if (!validation.ok || !dagValidation.ok) {
+      const msg = "Cannot save robot.yaml — fix validation errors first.";
+      flashSaveToast(msg);
+      return { ok: false, message: msg };
+    }
+    if (canSave) {
+      handleSave();
+    }
+    const client = apiClientRef.current;
+    if (client && projectSyncStateRef.current.enabled) {
+      const toFlush: Array<{ readonly filename: SyncedProjectFilename; readonly content: string }> =
+        [{ filename: "robot.yaml", content: workingRobotYamlRef.current }];
+      if (compiledYamlV3Ref.current.trim()) {
+        toFlush.push({ filename: "hiyelx.yaml", content: compiledYamlV3Ref.current });
+      }
+      let flushedAny = false;
+      for (const item of toFlush) {
+        try {
+          const res = await client.writeProjectFile({
+            filename: item.filename,
+            content: item.content,
+            overwrite: true,
+          });
+          knownProjectShaRef.current[item.filename] =
+            res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+          lastSyncedProjectContentRef.current[item.filename] = item.content;
+          flushedAny = true;
+          setProjectSyncState((prev) => ({
+            ...prev,
+            status: prev.conflicts.length > 0 ? "conflict" : "synced",
+            lastDirection: "studio_to_ide",
+            lastSyncedFile: item.filename,
+            lastSyncedAt: new Date().toISOString(),
+            routes: res.routes,
+            scenes: res.scenes,
+          }));
+        } catch {
+          // Leave conflict or disk error visible via steady-state sync.
+        }
+      }
+      const dirLabel = projectSyncStateRef.current.projectDirName ?? "IDE";
+      const msg = flushedAny
+        ? `Saved & synced robot.yaml → ${dirLabel}/ (⌘S)`
+        : "Saved robot.yaml (⌘S)";
+      flashSaveToast(msg);
+      return { ok: true, message: msg };
+    }
+    const msg = canSave ? "Saved robot.yaml (⌘S)" : "Workspace up to date (⌘S)";
+    flashSaveToast(msg);
+    return { ok: true, message: msg };
+  }
+
+  const handleGlobalSaveRef = useRef(handleSaveAndSyncNow);
+  handleGlobalSaveRef.current = handleSaveAndSyncNow;
+
+  // Global Web App Cmd+S / Ctrl+S handler: prevents browser "Save Page As..." anywhere in Studio
+  // and saves active configuration (CodeEditorStage intercepts first when Configure -> Code is mounted).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function onWindowKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (!inFleetConsole) {
+          void handleGlobalSaveRef.current();
+        }
+      }
+    }
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [inFleetConsole]);
 
   function startLiveSessionStream(client: StudioApiClient, sessionId: string) {
     streamAbortRef.current?.abort();
@@ -4112,6 +4255,192 @@ function StudioWorkbench() {
     }
   }
 
+  async function handleCreateWorkspaceFile(
+    kind: WorkspaceCustomFileKind,
+    rawName: string,
+  ): Promise<{ readonly ok: boolean; readonly path?: string; readonly error?: string }> {
+    const normalized = normalizeWorkspaceFilePath(kind, rawName);
+    if (!normalized.ok) {
+      return { ok: false, error: normalized.error };
+    }
+    const { path, slug } = normalized;
+    const alreadyLocal = Boolean(workspaceCustomFilesRef.current[path]);
+    const alreadyOnIde =
+      projectSyncStateRef.current.enabled &&
+      (kind === "route"
+        ? projectSyncStateRef.current.routes.some((rt) => rt.path === path)
+        : projectSyncStateRef.current.scenes.some((sc) => sc.file === path));
+    if (alreadyLocal || alreadyOnIde) {
+      return { ok: false, error: `${path} already exists in this project.` };
+    }
+
+    const content =
+      kind === "route"
+        ? buildNewRouteTemplate(slug, effectiveRobotConfigRef.current)
+        : buildNewSceneTemplate(
+            slug,
+            activeMachineRecordRef.current.name,
+            effectiveRobotConfigRef.current,
+          );
+
+    const nextMap: WorkspaceCustomFileMap = {
+      ...workspaceCustomFilesRef.current,
+      [path]: {
+        path,
+        kind,
+        content,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    setWorkspaceCustomFiles(nextMap);
+    persistWorkspaceCustomFiles(activeMachineIdRef.current, nextMap);
+
+    if (projectSyncStateRef.current.enabled && apiClientRef.current) {
+      const writeRes = await handleWriteProjectFile(path, content, false);
+      if (!writeRes.ok && !writeRes.conflict) {
+        return { ok: false, error: writeRes.error ?? `Failed to write ${path} to IDE.` };
+      }
+    }
+    return { ok: true, path };
+  }
+
+  async function handleSaveWorkspaceFile(
+    relPath: string,
+    content: string,
+  ): Promise<{ readonly ok: boolean; readonly syncedToIde?: boolean; readonly error?: string }> {
+    const kind: WorkspaceCustomFileKind | null = relPath.startsWith("routes/")
+      ? "route"
+      : relPath.startsWith("scenes/")
+        ? "scene"
+        : null;
+    if (!kind) {
+      return { ok: false, error: `Unsupported workspace file path: ${relPath}` };
+    }
+    const nextMap: WorkspaceCustomFileMap = {
+      ...workspaceCustomFilesRef.current,
+      [relPath]: {
+        path: relPath,
+        kind,
+        content,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+    setWorkspaceCustomFiles(nextMap);
+    persistWorkspaceCustomFiles(activeMachineIdRef.current, nextMap);
+
+    if (projectSyncStateRef.current.enabled && apiClientRef.current) {
+      const res = await handleWriteProjectFile(relPath, content, true);
+      if (!res.ok) {
+        return { ok: false, syncedToIde: false, ...(res.error ? { error: res.error } : {}) };
+      }
+      return { ok: true, syncedToIde: true };
+    }
+    return { ok: true, syncedToIde: false };
+  }
+
+  function handleDeleteWorkspaceFile(relPath: string): void {
+    const current = workspaceCustomFilesRef.current;
+    if (!current[relPath]) return;
+    const nextMutable = { ...current };
+    delete nextMutable[relPath];
+    setWorkspaceCustomFiles(nextMutable);
+    persistWorkspaceCustomFiles(activeMachineIdRef.current, nextMutable);
+  }
+
+  async function handleSyncAllToIde(): Promise<{
+    readonly ok: boolean;
+    readonly syncedCount: number;
+    readonly message: string;
+  }> {
+    const client = apiClientRef.current;
+    if (!client || !projectSyncStateRef.current.enabled) {
+      return {
+        ok: false,
+        syncedCount: 0,
+        message: "Connect local StudioHost in Connect tab to sync files to your IDE.",
+      };
+    }
+
+    if (canSave) {
+      handleSave();
+    }
+
+    const coreFiles: Array<{ readonly filename: SyncedProjectFilename; readonly content: string }> =
+      [];
+    if (validation.ok) {
+      coreFiles.push({ filename: "robot.yaml", content: workingRobotYamlRef.current });
+      if (compiledYamlV3Ref.current.trim()) {
+        coreFiles.push({ filename: "hiyelx.yaml", content: compiledYamlV3Ref.current });
+      }
+    }
+    coreFiles.push({
+      filename: "environment.yaml",
+      content: serializeEnvironmentYaml(sharedSceneRef.current),
+    });
+    const posesText = readCurrentPosesYamlForActiveMachine();
+    if (posesText !== null) {
+      coreFiles.push({ filename: "poses.yaml", content: posesText });
+    }
+
+    let syncedCount = 0;
+    let failedCount = 0;
+    let lastSnap = null as Awaited<ReturnType<StudioApiClient["writeProjectFile"]>> | null;
+    let lastName: string | null = null;
+
+    for (const item of coreFiles) {
+      try {
+        const res = await client.writeProjectFile({
+          filename: item.filename,
+          content: item.content,
+          overwrite: true,
+        });
+        knownProjectShaRef.current[item.filename] =
+          res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+        lastSyncedProjectContentRef.current[item.filename] = item.content;
+        lastSnap = res;
+        lastName = item.filename;
+        syncedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    for (const customFile of Object.values(workspaceCustomFilesRef.current)) {
+      try {
+        const res = await client.writeProjectFile({
+          filename: customFile.path,
+          content: customFile.content,
+          overwrite: true,
+        });
+        lastSnap = res;
+        lastName = customFile.path;
+        syncedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    if (lastSnap) {
+      setProjectSyncState((prev) => ({
+        ...prev,
+        status: prev.conflicts.length > 0 ? "conflict" : "synced",
+        lastDirection: "studio_to_ide",
+        lastSyncedFile: lastName ?? prev.lastSyncedFile,
+        lastSyncedAt: new Date().toISOString(),
+        routes: lastSnap.routes,
+        scenes: lastSnap.scenes,
+      }));
+    }
+
+    const dirName = projectSyncStateRef.current.projectDirName ?? "IDE";
+    const message =
+      failedCount > 0
+        ? `Synced ${syncedCount} files to ${dirName}/ (${failedCount} failed validation).`
+        : `Synced ${syncedCount} project files to ${dirName}/.`;
+    flashSaveToast(message);
+    return { ok: failedCount === 0, syncedCount, message };
+  }
+
   async function handleRunProjectRoute(routePath: string): Promise<void> {
     const client = apiClientRef.current;
     if (!client || !projectSyncStateRef.current.enabled) return;
@@ -4593,8 +4922,18 @@ function StudioWorkbench() {
               {(!validation.ok || !dagValidation.ok) && (
                 <StatusBadge tone="error">Validation error</StatusBadge>
               )}
+              {saveToastMessage && (
+                <span
+                  role="status"
+                  aria-label="Workspace save notification"
+                  className="hidden rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 font-mono text-[10px] font-medium text-emerald-700 lg:inline-flex"
+                >
+                  {saveToastMessage}
+                </span>
+              )}
               <button
                 type="button"
+                title="Save robot.yaml (⌘S / Ctrl+S)"
                 disabled={!canSave}
                 onClick={handleSave}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800 disabled:border disabled:border-[#e2e5e9] disabled:bg-[#fafafa] disabled:text-slate-400"
@@ -5038,8 +5377,14 @@ function StudioWorkbench() {
             }
             onApplyPosesYaml={handleApplyPosesYamlFromCode}
             projectSync={projectSyncState}
+            workspaceFiles={workspaceCustomFiles}
             onReadProjectFile={handleReadProjectFile}
             onWriteProjectFile={handleWriteProjectFile}
+            onCreateWorkspaceFile={handleCreateWorkspaceFile}
+            onSaveWorkspaceFile={handleSaveWorkspaceFile}
+            onDeleteWorkspaceFile={handleDeleteWorkspaceFile}
+            onSaveRobotYaml={handleSaveAndSyncNow}
+            onSyncAllToIde={handleSyncAllToIde}
             environmentScene={sharedScene}
             onChangeEnvironmentScene={setSharedScene}
             favoriteTemplateIds={workspaceState.favoriteTemplateIds ?? []}

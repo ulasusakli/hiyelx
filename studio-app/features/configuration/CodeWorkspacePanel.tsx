@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -7,22 +7,30 @@ import {
   Box,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Download,
   ExternalLink,
   Eye,
   FileCode2,
+  Folder,
   FolderCode,
+  FolderOpen,
   GitCompare,
+  Link2,
   Moon,
   Network,
   PanelRightClose,
+  Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
   Sun,
   Terminal,
+  Trash2,
   Waypoints,
   Wrench,
   X,
@@ -45,6 +53,12 @@ import {
 import { WebGLRobotStage } from "../simulation/WebGLRobotStage.tsx";
 import { DiffPanel } from "./DiffPanel.tsx";
 import { EnvironmentTemplatePreview } from "./EnvironmentTemplatePreview.tsx";
+import {
+  normalizeWorkspaceFilePath,
+  validateRouteYamlContent,
+  type WorkspaceCustomFileKind,
+  type WorkspaceCustomFileMap,
+} from "./projectWorkspaceFiles.ts";
 import { buildRobotPreviewFromYaml } from "./urdfPreview.ts";
 
 export type CodeFileId =
@@ -81,7 +95,7 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
     editorLanguage: "yaml",
     editable: true,
     description:
-      "Primary machine configuration synced 2-way with your IDE folder, Builder, and Operate.",
+      "Primary robot source (design_ref, HAL components, runtime) synced 2-way with Builder, Operate & IDE. Press ⌘S / Ctrl+S to save.",
   },
   environment_yaml: {
     id: "environment_yaml",
@@ -92,7 +106,7 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
     editorLanguage: "yaml",
     editable: true,
     description:
-      "Working environment (zones, conveyors, workpieces, obstacles) synced 2-way with IDE & Operate.",
+      "Working environment (zones, conveyors, workpieces, obstacles) synced 2-way with Operate & IDE. Press ⌘S / Ctrl+S to apply.",
   },
   poses_yaml: {
     id: "poses_yaml",
@@ -103,18 +117,18 @@ const CODE_FILE_DESCRIPTORS: Record<CodeFileId, CodeFileDescriptor> = {
     editorLanguage: "yaml",
     editable: true,
     description:
-      "Portable Saved Poses (Quick Locations) synced 2-way between Operate, IDE Git, and cell.poses.",
+      "Portable Saved Poses (Quick Locations) synced 2-way between Operate, IDE Git, and cell.poses. Press ⌘S / Ctrl+S to apply.",
   },
   machine_v3_yaml: {
     id: "machine_v3_yaml",
     filename: "hiyelx.yaml",
     relativePath: "hiyelx.yaml",
-    tag: "v3",
+    tag: "v3 · auto",
     language: "YAML",
     editorLanguage: "yaml",
     editable: false,
     description:
-      "Compiled multi-part v3 fleet manifest synced to your IDE folder (IDE edits reflect live in Studio & Operate).",
+      "Auto-compiled v3 multi-part fleet manifest generated from robot.yaml (never conflicts with routes/*.yaml). Edit robot.yaml as your source of truth.",
   },
   machine_v3_json: {
     id: "machine_v3_json",
@@ -293,6 +307,24 @@ export interface CodeSidebarProps {
   readonly activeIdeFilePath?: string | null;
   readonly onSelectIdeFile?: (relPath: string | null) => void;
   readonly projectSync?: ProjectFolderSyncState | null;
+  readonly workspaceFiles?: WorkspaceCustomFileMap;
+  readonly onCreateWorkspaceFile?: (
+    kind: WorkspaceCustomFileKind,
+    rawName: string,
+  ) =>
+    | Promise<{ readonly ok: boolean; readonly path?: string; readonly error?: string }>
+    | { readonly ok: boolean; readonly path?: string; readonly error?: string };
+  readonly onDeleteWorkspaceFile?: (relPath: string) => void;
+  readonly onSyncAllToIde?: () => Promise<{
+    readonly ok: boolean;
+    readonly syncedCount: number;
+    readonly message: string;
+  }>;
+  readonly onExportProjectBundle?: () => void;
+  readonly onOpenConnect?: () => void;
+  readonly envDirty?: boolean;
+  readonly posesDirty?: boolean;
+  readonly activeCustomFileDirty?: boolean;
   readonly savedRobotYaml: string;
   readonly workingRobotYaml: string;
   readonly schemaValid: boolean;
@@ -308,6 +340,15 @@ export function CodeSidebar({
   activeIdeFilePath = null,
   onSelectIdeFile,
   projectSync = null,
+  workspaceFiles = {},
+  onCreateWorkspaceFile,
+  onDeleteWorkspaceFile,
+  onSyncAllToIde,
+  onExportProjectBundle,
+  onOpenConnect,
+  envDirty = false,
+  posesDirty = false,
+  activeCustomFileDirty = false,
   savedRobotYaml,
   workingRobotYaml,
   schemaValid,
@@ -315,6 +356,24 @@ export function CodeSidebar({
   diagnostics,
   environmentEditable = true,
 }: CodeSidebarProps) {
+  const [expandedFolders, setExpandedFolders] = useState<{
+    readonly config: boolean;
+    readonly routes: boolean;
+    readonly scenes: boolean;
+    readonly generated: boolean;
+  }>({
+    config: true,
+    routes: true,
+    scenes: true,
+    generated: true,
+  });
+  const [creatingKind, setCreatingKind] = useState<WorkspaceCustomFileKind | null>(null);
+  const [newFileInput, setNewFileInput] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creatingBusy, setCreatingBusy] = useState(false);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncAllStatus, setSyncAllStatus] = useState<string | null>(null);
+
   const diffStats = useMemo(() => {
     if (savedRobotYaml === workingRobotYaml) {
       return { added: 0, removed: 0, dirty: false };
@@ -333,14 +392,122 @@ export function CodeSidebar({
   const rootDisplayName =
     isIdeSynced && projectSync?.projectDirName ? projectSync.projectDirName : machineSlug;
 
-  const uniqueSceneFiles = useMemo(() => {
-    if (!projectSync?.enabled) return [] as readonly string[];
-    return Array.from(new Set(projectSync.scenes.map((s) => s.file))).sort();
-  }, [projectSync]);
+  const mergedRoutes = useMemo(() => {
+    const byPath = new Map<
+      string,
+      { readonly path: string; readonly onIde: boolean; readonly localDraft: boolean; readonly valid: boolean }
+    >();
+    if (projectSync?.enabled) {
+      for (const rt of projectSync.routes) {
+        byPath.set(rt.path, {
+          path: rt.path,
+          onIde: true,
+          localDraft: false,
+          valid: rt.valid,
+        });
+      }
+    }
+    for (const item of Object.values(workspaceFiles)) {
+      if (item.kind !== "route") continue;
+      const existing = byPath.get(item.path);
+      if (existing) {
+        byPath.set(item.path, { ...existing, localDraft: true });
+      } else {
+        byPath.set(item.path, {
+          path: item.path,
+          onIde: false,
+          localDraft: true,
+          valid: validateRouteYamlContent(item.content).ok,
+        });
+      }
+    }
+    return Array.from(byPath.values()).sort((a, b) => a.path.localeCompare(b.path));
+  }, [projectSync, workspaceFiles]);
+
+  const mergedScenes = useMemo(() => {
+    const byPath = new Map<
+      string,
+      { readonly path: string; readonly onIde: boolean; readonly localDraft: boolean; readonly valid: boolean }
+    >();
+    if (projectSync?.enabled) {
+      for (const sc of projectSync.scenes) {
+        const prev = byPath.get(sc.file);
+        byPath.set(sc.file, {
+          path: sc.file,
+          onIde: true,
+          localDraft: false,
+          valid: prev ? prev.valid && sc.valid : sc.valid,
+        });
+      }
+    }
+    for (const item of Object.values(workspaceFiles)) {
+      if (item.kind !== "scene") continue;
+      const existing = byPath.get(item.path);
+      if (existing) {
+        byPath.set(item.path, { ...existing, localDraft: true });
+      } else {
+        byPath.set(item.path, {
+          path: item.path,
+          onIde: false,
+          localDraft: true,
+          valid: true,
+        });
+      }
+    }
+    return Array.from(byPath.values()).sort((a, b) => a.path.localeCompare(b.path));
+  }, [projectSync, workspaceFiles]);
 
   const generatedIds: readonly CodeFileId[] = environmentEditable
-    ? ["machine_v3_json", "graph_yaml", "python_sdk"]
-    : ["machine_v3_json", "graph_yaml", "environment_yaml", "python_sdk"];
+    ? ["machine_v3_yaml", "machine_v3_json", "graph_yaml", "python_sdk"]
+    : ["machine_v3_yaml", "machine_v3_json", "graph_yaml", "environment_yaml", "python_sdk"];
+
+  const previewNewPath = useMemo(() => {
+    if (!creatingKind || !newFileInput.trim()) return null;
+    const normalized = normalizeWorkspaceFilePath(creatingKind, newFileInput);
+    return normalized.ok ? normalized.path : null;
+  }, [creatingKind, newFileInput]);
+
+  async function handleConfirmCreate() {
+    if (!creatingKind || !onCreateWorkspaceFile) return;
+    const normalized = normalizeWorkspaceFilePath(creatingKind, newFileInput);
+    if (!normalized.ok) {
+      setCreateError(normalized.error);
+      return;
+    }
+    setCreatingBusy(true);
+    setCreateError(null);
+    try {
+      const res = await onCreateWorkspaceFile(creatingKind, normalized.slug);
+      if (!res.ok) {
+        setCreateError(res.error ?? `Could not create ${normalized.path}.`);
+        return;
+      }
+      setCreatingKind(null);
+      setNewFileInput("");
+      setCreateError(null);
+      if (res.path) {
+        onSelectIdeFile?.(res.path);
+      }
+    } finally {
+      setCreatingBusy(false);
+    }
+  }
+
+  async function handleClickSyncAll() {
+    if (!onSyncAllToIde) return;
+    setSyncingAll(true);
+    setSyncAllStatus(null);
+    try {
+      const res = await onSyncAllToIde();
+      setSyncAllStatus(res.message);
+    } finally {
+      setSyncingAll(false);
+    }
+  }
+
+  function toggleFolder(key: "config" | "routes" | "scenes" | "generated") {
+    setExpandedFolders((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
 
   function renderFileButton(id: CodeFileId, trailing: ReactNode) {
     const meta = CODE_FILE_DESCRIPTORS[id];
@@ -350,6 +517,7 @@ export function CodeSidebar({
       <button
         key={id}
         type="button"
+        title={meta.description}
         onClick={() => {
           onSelectIdeFile?.(null);
           onSelectFile(id);
@@ -372,163 +540,503 @@ export function CodeSidebar({
     );
   }
 
-  return (
-    <div className="flex-1 space-y-4 overflow-y-auto p-3.5 text-xs">
-      <div role="tree" aria-label="Machine file organization tree" className="space-y-4">
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-3 py-2 text-[#111317]">
-          <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-[11px] font-semibold">
-            <FolderCode
-              className={`h-3.5 w-3.5 shrink-0 ${isIdeSynced ? "text-emerald-600" : "text-slate-400"}`}
-              aria-hidden="true"
-            />
-            <span className="truncate">{rootDisplayName}/</span>
-          </span>
-          {isIdeSynced ? (
-            <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-              IDE synced
-            </span>
-          ) : (
-            <span className="shrink-0 rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
-              local-first
-            </span>
-          )}
+  function renderInlineCreator(kind: WorkspaceCustomFileKind) {
+    if (creatingKind !== kind) return null;
+    return (
+      <div className="mt-1 space-y-1.5 rounded-lg border border-blue-200 bg-blue-50/50 p-2">
+        <div className="flex items-center gap-1">
+          <input
+            type="text"
+            autoFocus
+            aria-label={kind === "route" ? "New route file name" : "New scene file name"}
+            value={newFileInput}
+            onChange={(e) => {
+              setNewFileInput(e.target.value);
+              if (createError) setCreateError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleConfirmCreate();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setCreatingKind(null);
+                setNewFileInput("");
+                setCreateError(null);
+              }
+            }}
+            placeholder={kind === "route" ? "e.g. main_cycle" : "e.g. inspection_cell"}
+            className="min-w-0 flex-1 rounded-md border border-[#d6dae0] bg-white px-2 py-1 font-mono text-[11px] text-[#111317] outline-none focus:border-[#2563eb]"
+          />
+          <button
+            type="button"
+            disabled={creatingBusy}
+            onClick={() => {
+              void handleConfirmCreate();
+            }}
+            className="rounded-md bg-[#111317] px-2 py-1 text-[10px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+          >
+            Add
+          </button>
+          <button
+            type="button"
+            aria-label={`Cancel new ${kind}`}
+            onClick={() => {
+              setCreatingKind(null);
+              setNewFileInput("");
+              setCreateError(null);
+            }}
+            className="rounded p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
         </div>
-
-        {/* Group 1: PROJECT FILES (Exact IDE Root Mirror · 2-Way Synced) */}
-        <div className="space-y-1">
-          <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-            {isIdeSynced ? "Synced IDE Project Files" : "Source · Editable"}
+        {previewNewPath && !createError && (
+          <p className="font-mono text-[9.5px] text-slate-500">
+            Will create <span className="font-semibold text-[#111317]">{previewNewPath}</span>
+            {isIdeSynced ? ` in ${rootDisplayName}/` : " (ready for IDE sync)"}
           </p>
-          {renderFileButton(
-            "robot_v2",
-            <span className="inline-flex items-center gap-1.5">
-              {diffStats.dirty && (
-                <span
-                  aria-label="Unsaved edits in robot.yaml"
-                  title="Unsaved changes"
-                  className="h-2 w-2 rounded-full bg-amber-500"
-                />
-              )}
-              <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-                {isIdeSynced ? "sync" : "edit"}
-              </span>
-            </span>,
-          )}
-          {environmentEditable &&
-            renderFileButton(
-              "environment_yaml",
-              <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-                {isIdeSynced ? "sync" : "edit"}
-              </span>,
-            )}
-          {renderFileButton(
-            "poses_yaml",
-            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
-              {isIdeSynced ? "sync" : "poses"}
-            </span>,
-          )}
-          {renderFileButton(
-            "machine_v3_yaml",
-            <span
-              className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] ${
-                isIdeSynced
-                  ? "bg-emerald-50 font-semibold text-emerald-700"
-                  : "bg-[#f4f5f6] text-slate-500"
-              }`}
-            >
-              {isIdeSynced ? "sync" : "v3"}
-            </span>,
-          )}
-        </div>
-
-        {/* Group 2: LIVE IDE SCENES & ROUTES (Exact Disk Folders) */}
-        {isIdeSynced && projectSync && (
-          <div className="space-y-1">
-            <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-              IDE Scenes &amp; Routes ({uniqueSceneFiles.length + projectSync.routes.length})
-            </p>
-            {uniqueSceneFiles.length === 0 && projectSync.routes.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-[#e2e5e9] bg-[#fafafa] px-2.5 py-2 text-[10px] text-slate-400">
-                Add <code className="font-mono">scenes/*.py</code> or{" "}
-                <code className="font-mono">routes/*.yaml</code> in your IDE or Operate.
-              </p>
-            ) : (
-              <div className="space-y-0.5">
-                {uniqueSceneFiles.map((scenePath) => {
-                  const active = activeIdeFilePath === scenePath;
-                  return (
-                    <button
-                      key={scenePath}
-                      type="button"
-                      onClick={() => onSelectIdeFile?.(scenePath)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
-                        active
-                          ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
-                          : "text-slate-700 hover:bg-[#f4f5f6]"
-                      }`}
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2 font-mono text-[11px]">
-                        <Terminal
-                          className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#2563eb]" : "text-emerald-600"}`}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{scenePath}</span>
-                      </span>
-                      <span className="shrink-0 rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] text-emerald-700">
-                        py
-                      </span>
-                    </button>
-                  );
-                })}
-                {projectSync.routes.map((rt) => {
-                  const active = activeIdeFilePath === rt.path;
-                  return (
-                    <button
-                      key={rt.path}
-                      type="button"
-                      onClick={() => onSelectIdeFile?.(rt.path)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-150 ${
-                        active
-                          ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
-                          : "text-slate-700 hover:bg-[#f4f5f6]"
-                      }`}
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2 font-mono text-[11px]">
-                        <Waypoints
-                          className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#2563eb]" : "text-slate-400"}`}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{rt.path}</span>
-                      </span>
-                      <span className="shrink-0 rounded-md bg-[#f4f5f6] px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
-                        route
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
         )}
-
-        {/* Group 3: GENERATED INSPECTION ARTIFACTS (Read-Only) */}
-        <div className="space-y-1">
-          <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
-            Generated · Read-Only
+        {createError && (
+          <p role="alert" className="text-[10px] font-medium text-rose-700">
+            {createError}
           </p>
-          <div className="space-y-0.5">
-            {generatedIds.map((id) =>
-              renderFileButton(
-                id,
-                <span className="rounded-md bg-[#f4f5f6] px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
-                  {CODE_FILE_DESCRIPTORS[id].tag}
-                </span>,
-              ),
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5 text-xs">
+      <div role="tree" aria-label="Machine file organization tree" className="space-y-3">
+        {/* Project Root Card + Direct IDE Apply / Sync Controls */}
+        <div className="space-y-2 rounded-lg border border-[#e2e5e9] bg-[#fafafa] p-2.5 text-[#111317]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono text-[11px] font-semibold">
+              <FolderCode
+                className={`h-3.5 w-3.5 shrink-0 ${isIdeSynced ? "text-emerald-600" : "text-slate-500"}`}
+                aria-hidden="true"
+              />
+              <span className="truncate">{rootDisplayName}/</span>
+            </span>
+            {isIdeSynced ? (
+              <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+                IDE synced
+              </span>
+            ) : (
+              <span className="shrink-0 rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
+                local-first
+              </span>
             )}
           </div>
+
+          {(onSyncAllToIde || onExportProjectBundle || onOpenConnect) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isIdeSynced && onSyncAllToIde ? (
+                <button
+                  type="button"
+                  disabled={syncingAll}
+                  aria-label="Sync all project files to IDE"
+                  onClick={() => {
+                    void handleClickSyncAll();
+                  }}
+                  className={studioButtonClass("primary", "xs", "flex-1 justify-center")}
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${syncingAll ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  {syncingAll ? "Syncing…" : "Sync All → IDE"}
+                </button>
+              ) : (
+                <>
+                  {onOpenConnect && (
+                    <button
+                      type="button"
+                      aria-label="Connect local IDE for 2-way sync"
+                      onClick={onOpenConnect}
+                      className={studioButtonClass("primary", "xs", "flex-1 justify-center")}
+                    >
+                      <Link2 className="h-3 w-3" aria-hidden="true" />
+                      Apply to IDE
+                    </button>
+                  )}
+                  {onExportProjectBundle && (
+                    <button
+                      type="button"
+                      aria-label="Export complete project folder bundle"
+                      title="Download a self-contained Python script to create this entire folder tree in your local IDE"
+                      onClick={onExportProjectBundle}
+                      className={studioButtonClass("secondary", "xs", "justify-center")}
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                      Bundle
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {syncAllStatus && (
+            <p
+              role="status"
+              className="rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-mono text-[9.5px] text-emerald-800"
+            >
+              {syncAllStatus}
+            </p>
+          )}
         </div>
 
-        {/* Group 3: REVIEW (Diff) */}
+        {/* Group 1: ROOT SOURCE CONFIGS (Editable · 2-Way IDE Sync) */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => toggleFolder("config")}
+            className="flex w-full items-center justify-between px-1 py-0.5 text-left font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase hover:text-slate-600"
+          >
+            <span className="inline-flex items-center gap-1">
+              {expandedFolders.config ? (
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3" aria-hidden="true" />
+              )}
+              {isIdeSynced ? "Synced IDE Project Files" : "Source · Editable"}
+            </span>
+            <span className="text-[9px] text-slate-400">3</span>
+          </button>
+
+          {expandedFolders.config && (
+            <div className="space-y-0.5 pl-1">
+              {renderFileButton(
+                "robot_v2",
+                <span className="inline-flex items-center gap-1.5">
+                  {diffStats.dirty && (
+                    <span
+                      aria-label="Unsaved edits in robot.yaml"
+                      title="Unsaved changes (⌘S to save)"
+                      className="h-2 w-2 rounded-full bg-amber-500"
+                    />
+                  )}
+                  <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+                    {isIdeSynced ? "sync" : "edit"}
+                  </span>
+                </span>,
+              )}
+              {environmentEditable &&
+                renderFileButton(
+                  "environment_yaml",
+                  <span className="inline-flex items-center gap-1.5">
+                    {envDirty && (
+                      <span
+                        aria-label="Unsaved edits in environment.yaml"
+                        title="Unsaved changes (⌘S to apply)"
+                        className="h-2 w-2 rounded-full bg-amber-500"
+                      />
+                    )}
+                    <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+                      {isIdeSynced ? "sync" : "edit"}
+                    </span>
+                  </span>,
+                )}
+              {renderFileButton(
+                "poses_yaml",
+                <span className="inline-flex items-center gap-1.5">
+                  {posesDirty && (
+                    <span
+                      aria-label="Unsaved edits in poses.yaml"
+                      title="Unsaved changes (⌘S to apply)"
+                      className="h-2 w-2 rounded-full bg-amber-500"
+                    />
+                  )}
+                  <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-700">
+                    {isIdeSynced ? "sync" : "poses"}
+                  </span>
+                </span>,
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Group 2: routes/ FOLDER (Portable 50 Hz Motion Routes — Offline & IDE Synced) */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <button
+              type="button"
+              onClick={() => toggleFolder("routes")}
+              className="inline-flex min-w-0 flex-1 items-center gap-1 py-0.5 text-left font-mono text-[10px] font-semibold text-slate-600 hover:text-[#111317]"
+            >
+              {expandedFolders.routes ? (
+                <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+              )}
+              {expandedFolders.routes ? (
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+              ) : (
+                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+              )}
+              <span>routes/</span>
+              <span className="ml-0.5 rounded bg-[#f4f5f6] px-1 py-0.2 text-[9px] text-slate-500">
+                {mergedRoutes.length}
+              </span>
+            </button>
+            {onCreateWorkspaceFile && (
+              <button
+                type="button"
+                aria-label="New route file"
+                title="Create routes/<name>.yaml (MotionRouteSpec v1)"
+                onClick={() => {
+                  setExpandedFolders((prev) => ({ ...prev, routes: true }));
+                  setCreatingKind((prev) => (prev === "route" ? null : "route"));
+                  setNewFileInput("");
+                  setCreateError(null);
+                }}
+                className="inline-flex items-center gap-0.5 rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-[#1d4ed8]"
+              >
+                <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+                Route
+              </button>
+            )}
+          </div>
+
+          {renderInlineCreator("route")}
+
+          {expandedFolders.routes && (
+            <div className="space-y-0.5 pl-2">
+              {mergedRoutes.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-400">
+                  Motion routes live in <code className="font-mono">routes/*.yaml</code> (separate
+                  from <code className="font-mono">robot.yaml</code> &amp;{" "}
+                  <code className="font-mono">hiyelx.yaml</code>).
+                </p>
+              ) : (
+                mergedRoutes.map((rt) => {
+                  const active = activeIdeFilePath === rt.path;
+                  const leaf = rt.path.startsWith("routes/") ? rt.path.slice(7) : rt.path;
+                  return (
+                    <div key={rt.path} className="group flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectIdeFile?.(rt.path)}
+                        className={`flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${
+                          active
+                            ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
+                            : "text-slate-700 hover:bg-[#f4f5f6]"
+                        }`}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px]">
+                          <Waypoints
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              !rt.valid
+                                ? "text-rose-500"
+                                : active
+                                  ? "text-[#2563eb]"
+                                  : "text-amber-500"
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">
+                            <span className="text-slate-400">routes/</span>
+                            {leaf}
+                          </span>
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          {active && activeCustomFileDirty && (
+                            <span
+                              aria-label={`Unsaved edits in ${rt.path}`}
+                              className="h-2 w-2 rounded-full bg-amber-500"
+                            />
+                          )}
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] ${
+                              rt.onIde
+                                ? "bg-emerald-50 font-semibold text-emerald-700"
+                                : "bg-[#f4f5f6] text-slate-500"
+                            }`}
+                          >
+                            {rt.onIde ? "route" : "local"}
+                          </span>
+                        </span>
+                      </button>
+                      {!rt.onIde && rt.localDraft && onDeleteWorkspaceFile && (
+                        <button
+                          type="button"
+                          aria-label={`Delete local draft ${rt.path}`}
+                          title="Delete local draft"
+                          onClick={() => onDeleteWorkspaceFile(rt.path)}
+                          className="rounded p-1 text-slate-300 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Group 3: scenes/ FOLDER (Python HiyelxProgram Scenes — Offline & IDE Synced) */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <button
+              type="button"
+              onClick={() => toggleFolder("scenes")}
+              className="inline-flex min-w-0 flex-1 items-center gap-1 py-0.5 text-left font-mono text-[10px] font-semibold text-slate-600 hover:text-[#111317]"
+            >
+              {expandedFolders.scenes ? (
+                <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+              )}
+              {expandedFolders.scenes ? (
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+              ) : (
+                <Folder className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+              )}
+              <span>scenes/</span>
+              <span className="ml-0.5 rounded bg-[#f4f5f6] px-1 py-0.2 text-[9px] text-slate-500">
+                {mergedScenes.length}
+              </span>
+            </button>
+            {onCreateWorkspaceFile && (
+              <button
+                type="button"
+                aria-label="New scene file"
+                title="Create scenes/<name>.py (HiyelxProgram)"
+                onClick={() => {
+                  setExpandedFolders((prev) => ({ ...prev, scenes: true }));
+                  setCreatingKind((prev) => (prev === "scene" ? null : "scene"));
+                  setNewFileInput("");
+                  setCreateError(null);
+                }}
+                className="inline-flex items-center gap-0.5 rounded-md border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600 transition hover:border-blue-300 hover:bg-blue-50 hover:text-[#1d4ed8]"
+              >
+                <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+                Scene
+              </button>
+            )}
+          </div>
+
+          {renderInlineCreator("scene")}
+
+          {expandedFolders.scenes && (
+            <div className="space-y-0.5 pl-2">
+              {mergedScenes.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1.5 text-[10px] leading-relaxed text-slate-400">
+                  Python programs live in <code className="font-mono">scenes/*.py</code> — runnable
+                  in IDE and auto-discovered in Operate.
+                </p>
+              ) : (
+                mergedScenes.map((sc) => {
+                  const active = activeIdeFilePath === sc.path;
+                  const leaf = sc.path.startsWith("scenes/") ? sc.path.slice(7) : sc.path;
+                  return (
+                    <div key={sc.path} className="group flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectIdeFile?.(sc.path)}
+                        className={`flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ${
+                          active
+                            ? "bg-blue-50 font-semibold text-[#1d4ed8] ring-1 ring-blue-200"
+                            : "text-slate-700 hover:bg-[#f4f5f6]"
+                        }`}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px]">
+                          <Terminal
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              !sc.valid
+                                ? "text-rose-500"
+                                : active
+                                  ? "text-[#2563eb]"
+                                  : "text-emerald-600"
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">
+                            <span className="text-slate-400">scenes/</span>
+                            {leaf}
+                          </span>
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          {active && activeCustomFileDirty && (
+                            <span
+                              aria-label={`Unsaved edits in ${sc.path}`}
+                              className="h-2 w-2 rounded-full bg-amber-500"
+                            />
+                          )}
+                          <span
+                            className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] ${
+                              sc.onIde
+                                ? "bg-emerald-50 font-semibold text-emerald-700"
+                                : "bg-[#f4f5f6] text-slate-500"
+                            }`}
+                          >
+                            {sc.onIde ? "py" : "local"}
+                          </span>
+                        </span>
+                      </button>
+                      {!sc.onIde && sc.localDraft && onDeleteWorkspaceFile && (
+                        <button
+                          type="button"
+                          aria-label={`Delete local draft ${sc.path}`}
+                          title="Delete local draft"
+                          onClick={() => onDeleteWorkspaceFile(sc.path)}
+                          className="rounded p-1 text-slate-300 opacity-0 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Group 4: GENERATED & AUTO-COMPILED ARTIFACTS (Read-Only in Studio) */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={() => toggleFolder("generated")}
+            className="flex w-full items-center justify-between px-1 py-0.5 text-left font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase hover:text-slate-600"
+          >
+            <span className="inline-flex items-center gap-1">
+              {expandedFolders.generated ? (
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3 w-3" aria-hidden="true" />
+              )}
+              Generated · Read-Only
+            </span>
+            <span className="text-[9px] text-slate-400">{generatedIds.length}</span>
+          </button>
+          {expandedFolders.generated && (
+            <div className="space-y-0.5 pl-1">
+              {generatedIds.map((id) =>
+                renderFileButton(
+                  id,
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] ${
+                      id === "machine_v3_yaml" && isIdeSynced
+                        ? "bg-emerald-50 font-semibold text-emerald-700"
+                        : "bg-[#f4f5f6] text-slate-500"
+                    }`}
+                  >
+                    {id === "machine_v3_yaml" && isIdeSynced
+                      ? "v3 · sync"
+                      : CODE_FILE_DESCRIPTORS[id].tag}
+                  </span>,
+                ),
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Group 5: REVIEW (Diff) */}
         <div className="space-y-1">
           <p className="px-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-400 uppercase">
             Review
@@ -612,6 +1120,7 @@ export interface CodeEditorStageProps {
   readonly activeFile: CodeFileId;
   readonly activeIdeFilePath?: string | null;
   readonly projectSync?: ProjectFolderSyncState | null;
+  readonly workspaceFiles?: WorkspaceCustomFileMap;
   readonly robotYaml: string;
   readonly savedRobotYaml: string;
   readonly graphYaml: string;
@@ -627,6 +1136,10 @@ export interface CodeEditorStageProps {
   readonly diagnostics?: readonly ConfigValidationDiagnostic[];
   readonly customDesigns?: readonly LibraryDesignDetail[];
   readonly onYamlChange: (nextYaml: string) => void;
+  readonly onSaveRobotYaml?: () =>
+    | Promise<{ readonly ok: boolean; readonly message?: string } | void>
+    | { readonly ok: boolean; readonly message?: string }
+    | void;
   readonly onChangeEnvironmentScene?: (nextScene: SharedSimulationScene) => void;
   readonly onApplyPosesYaml?: (
     yamlText: string,
@@ -644,6 +1157,17 @@ export interface CodeEditorStageProps {
     content: string,
     overwrite?: boolean,
   ) => Promise<{ readonly ok: boolean; readonly conflict?: boolean; readonly error?: string }>;
+  readonly onSaveWorkspaceFile?: (
+    relPath: string,
+    content: string,
+  ) =>
+    | Promise<{ readonly ok: boolean; readonly syncedToIde?: boolean; readonly error?: string }>
+    | { readonly ok: boolean; readonly syncedToIde?: boolean; readonly error?: string };
+  readonly onDirtyStateChange?: (state: {
+    readonly envDirty: boolean;
+    readonly posesDirty: boolean;
+    readonly customDirty: boolean;
+  }) => void;
   readonly onRevertYaml: () => void;
   readonly onCopy: (key: string, text: string) => void;
   readonly copiedKey: string | null;
@@ -658,6 +1182,7 @@ export function CodeEditorStage({
   activeFile,
   activeIdeFilePath = null,
   projectSync = null,
+  workspaceFiles = {},
   robotYaml,
   savedRobotYaml,
   graphYaml,
@@ -673,10 +1198,13 @@ export function CodeEditorStage({
   diagnostics = [],
   customDesigns = [],
   onYamlChange,
+  onSaveRobotYaml,
   onChangeEnvironmentScene,
   onApplyPosesYaml,
   onReadProjectFile,
   onWriteProjectFile,
+  onSaveWorkspaceFile,
+  onDirtyStateChange,
   onRevertYaml,
   onCopy,
   copiedKey,
@@ -694,20 +1222,41 @@ export function CodeEditorStage({
   const [posesDraft, setPosesDraft] = useState(posesYaml);
   const [posesDirty, setPosesDirty] = useState(false);
   const [posesError, setPosesError] = useState<string | null>(null);
-  const [ideFileDraft, setIdeFileDraft] = useState("");
-  const [ideFileDirty, setIdeFileDirty] = useState(false);
+  const [ideDraftState, setIdeDraftState] = useState<{
+    readonly path: string;
+    readonly value: string;
+    readonly dirty: boolean;
+  } | null>(null);
   const [ideFileLoading, setIdeFileLoading] = useState(false);
   const [ideFileMessage, setIdeFileMessage] = useState<string | null>(null);
+  const [saveFeedback, setSaveFeedback] = useState<{
+    readonly tone: "success" | "error" | "info";
+    readonly text: string;
+  } | null>(null);
 
   const meta = CODE_FILE_DESCRIPTORS[activeFile];
   const isIdeSynced = Boolean(projectSync?.enabled);
   const rootDisplayName =
     isIdeSynced && projectSync?.projectDirName ? projectSync.projectDirName : machineSlug;
   const isIdeFileActive = Boolean(activeIdeFilePath);
+  const isRouteFileActive = Boolean(activeIdeFilePath?.startsWith("routes/"));
   const isEnvEditable =
     !isIdeFileActive && activeFile === "environment_yaml" && Boolean(onChangeEnvironmentScene);
   const isPosesEditable =
     !isIdeFileActive && activeFile === "poses_yaml" && Boolean(onApplyPosesYaml);
+  const activeLocalFileContent = activeIdeFilePath
+    ? (workspaceFiles[activeIdeFilePath]?.content ?? null)
+    : null;
+  const ideFileDirty = Boolean(
+    activeIdeFilePath && ideDraftState?.path === activeIdeFilePath && ideDraftState.dirty,
+  );
+  const effectiveIdeFileDraft = !activeIdeFilePath
+    ? ""
+    : ideDraftState?.path === activeIdeFilePath
+      ? ideDraftState.value
+      : !isIdeSynced && activeLocalFileContent !== null
+        ? activeLocalFileContent
+        : "";
   const isDirty = isIdeFileActive
     ? ideFileDirty
     : activeFile === "environment_yaml"
@@ -715,6 +1264,14 @@ export function CodeEditorStage({
       : activeFile === "poses_yaml"
         ? posesDirty
         : robotYaml !== savedRobotYaml;
+
+  useEffect(() => {
+    onDirtyStateChange?.({
+      envDirty,
+      posesDirty,
+      customDirty: ideFileDirty,
+    });
+  }, [envDirty, ideFileDirty, onDirtyStateChange, posesDirty]);
 
   useEffect(() => {
     if (!envDirty) setEnvDraft(environmentYaml);
@@ -727,26 +1284,58 @@ export function CodeEditorStage({
     }
   }, [posesYaml, posesDirty]);
 
+  const workspaceFilesRef = useRef(workspaceFiles);
+  workspaceFilesRef.current = workspaceFiles;
+  const onReadProjectFileRef = useRef(onReadProjectFile);
+  onReadProjectFileRef.current = onReadProjectFile;
+
   useEffect(() => {
-    if (!activeIdeFilePath || !onReadProjectFile) return;
+    if (!activeIdeFilePath) return;
     let cancelled = false;
-    setIdeFileLoading(true);
     setIdeFileMessage(null);
-    setIdeFileDirty(false);
-    void onReadProjectFile(activeIdeFilePath).then((res) => {
-      if (cancelled) return;
-      setIdeFileLoading(false);
-      if (res.ok && res.content !== undefined) {
-        setIdeFileDraft(res.content);
-      } else {
-        setIdeFileDraft("");
-        setIdeFileMessage(res.error ?? `Unable to read ${activeIdeFilePath}.`);
-      }
-    });
+
+    const readFile = onReadProjectFileRef.current;
+    if (isIdeSynced && readFile) {
+      setIdeFileLoading(true);
+      void readFile(activeIdeFilePath).then((res) => {
+        if (cancelled) return;
+        setIdeFileLoading(false);
+        if (res.ok && res.content !== undefined) {
+          const loadedContent = res.content;
+          setIdeDraftState((prev) =>
+            prev && prev.path === activeIdeFilePath && prev.dirty
+              ? prev
+              : { path: activeIdeFilePath, value: loadedContent, dirty: false },
+          );
+        } else if (workspaceFilesRef.current[activeIdeFilePath]) {
+          const fallbackContent = workspaceFilesRef.current[activeIdeFilePath]!.content;
+          setIdeDraftState((prev) =>
+            prev && prev.path === activeIdeFilePath && prev.dirty
+              ? prev
+              : { path: activeIdeFilePath, value: fallbackContent, dirty: false },
+          );
+          setIdeFileMessage(
+            `Opened local draft ${activeIdeFilePath} — press ⌘S / Ctrl+S to write into ${rootDisplayName}/.`,
+          );
+        } else {
+          setIdeDraftState((prev) =>
+            prev && prev.path === activeIdeFilePath && prev.dirty
+              ? prev
+              : { path: activeIdeFilePath, value: "", dirty: false },
+          );
+          setIdeFileMessage(res.error ?? `Unable to read ${activeIdeFilePath}.`);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setIdeFileLoading(false);
     return () => {
       cancelled = true;
     };
-  }, [activeIdeFilePath, onReadProjectFile]);
+  }, [activeIdeFilePath, isIdeSynced, rootDisplayName]);
 
   useEffect(() => {
     if (activeFile === "environment_yaml") setGuideTopic("environment");
@@ -756,9 +1345,13 @@ export function CodeEditorStage({
   }, [activeFile, activeIdeFilePath]);
 
   const envValidation = useMemo(() => parseEnvironmentYaml(envDraft), [envDraft]);
+  const routeValidation = useMemo(
+    () => (isRouteFileActive ? validateRouteYamlContent(effectiveIdeFileDraft) : { ok: true as const }),
+    [effectiveIdeFileDraft, isRouteFileActive],
+  );
 
   const activeContent = useMemo(() => {
-    if (activeIdeFilePath) return ideFileDraft;
+    if (activeIdeFilePath) return effectiveIdeFileDraft;
     switch (activeFile) {
       case "robot_v2":
         return robotYaml;
@@ -782,10 +1375,10 @@ export function CodeEditorStage({
     activeIdeFilePath,
     compiledJsonV3,
     compiledYamlV3,
+    effectiveIdeFileDraft,
     envDraft,
     environmentYaml,
     graphYaml,
-    ideFileDraft,
     isEnvEditable,
     isPosesEditable,
     posesDraft,
@@ -852,33 +1445,161 @@ export function CodeEditorStage({
     }
   }, [activeFile, activeIdeFilePath, machineSlug]);
 
-  function handleApplyEnvDraft() {
-    if (!onChangeEnvironmentScene || !envValidation.ok) return;
-    onChangeEnvironmentScene(syncPrimaryDropZone(envValidation.scene));
-    setEnvDirty(false);
+  function flashFeedback(tone: "success" | "error" | "info", text: string) {
+    setSaveFeedback({ tone, text });
   }
 
-  function handleApplyPosesDraft() {
-    if (!onApplyPosesYaml) return;
+  function handleApplyEnvDraft(): boolean {
+    if (!onChangeEnvironmentScene) return false;
+    if (!envValidation.ok) {
+      flashFeedback("error", envValidation.error);
+      return false;
+    }
+    onChangeEnvironmentScene(syncPrimaryDropZone(envValidation.scene));
+    setEnvDirty(false);
+    flashFeedback(
+      "success",
+      isIdeSynced
+        ? `Saved environment.yaml → ${rootDisplayName}/ (⌘S)`
+        : "Saved environment.yaml (⌘S)",
+    );
+    return true;
+  }
+
+  function handleApplyPosesDraft(): boolean {
+    if (!onApplyPosesYaml) return false;
     const res = onApplyPosesYaml(posesDraft);
     if (res.ok) {
       setPosesError(null);
       setPosesDirty(false);
-    } else {
-      setPosesError(res.error ?? "Invalid poses.yaml");
+      flashFeedback(
+        "success",
+        isIdeSynced
+          ? `Saved poses.yaml → ${rootDisplayName}/ (⌘S)`
+          : "Saved poses.yaml (⌘S)",
+      );
+      return true;
     }
+    const errText = res.error ?? "Invalid poses.yaml";
+    setPosesError(errText);
+    flashFeedback("error", errText);
+    return false;
   }
 
-  async function handleSaveIdeFileDraft() {
-    if (!activeIdeFilePath || !onWriteProjectFile) return;
-    const res = await onWriteProjectFile(activeIdeFilePath, ideFileDraft, true);
-    if (res.ok) {
-      setIdeFileDirty(false);
-      setIdeFileMessage(`Saved ${activeIdeFilePath} to ${rootDisplayName}/`);
-    } else {
-      setIdeFileMessage(res.error ?? `Failed to save ${activeIdeFilePath}`);
+  async function handleSaveRobotDraft(): Promise<boolean> {
+    if (!schemaValid || !dagValid) {
+      flashFeedback(
+        "error",
+        "Cannot save robot.yaml — resolve schema or DAG errors first.",
+      );
+      return false;
     }
+    if (!onSaveRobotYaml) return false;
+    const res = await onSaveRobotYaml();
+    if (res && typeof res === "object" && "ok" in res && !res.ok) {
+      flashFeedback("error", res.message ?? "Failed to save robot.yaml.");
+      return false;
+    }
+    const customMsg = res && typeof res === "object" && res.message ? res.message : null;
+    flashFeedback(
+      "success",
+      customMsg ??
+        (isIdeSynced
+          ? `Saved robot.yaml & hiyelx.yaml → ${rootDisplayName}/ (⌘S)`
+          : "Saved robot.yaml (⌘S)"),
+    );
+    return true;
   }
+
+  async function handleSaveIdeFileDraft(): Promise<boolean> {
+    if (!activeIdeFilePath) return false;
+    if (isRouteFileActive && !routeValidation.ok) {
+      setIdeFileMessage(routeValidation.error);
+      flashFeedback("error", routeValidation.error);
+      return false;
+    }
+    if (onSaveWorkspaceFile) {
+      const res = await onSaveWorkspaceFile(activeIdeFilePath, effectiveIdeFileDraft);
+      if (res.ok) {
+        setIdeDraftState({
+          path: activeIdeFilePath,
+          value: effectiveIdeFileDraft,
+          dirty: false,
+        });
+        const msg = res.syncedToIde
+          ? `Saved ${activeIdeFilePath} to ${rootDisplayName}/ (⌘S)`
+          : `Saved ${activeIdeFilePath} in Studio workspace (⌘S · Ready for IDE sync)`;
+        setIdeFileMessage(msg);
+        flashFeedback("success", msg);
+        return true;
+      }
+      const errMsg = res.error ?? `Failed to save ${activeIdeFilePath}`;
+      setIdeFileMessage(errMsg);
+      flashFeedback("error", errMsg);
+      return false;
+    }
+    if (!onWriteProjectFile) return false;
+    const res = await onWriteProjectFile(activeIdeFilePath, effectiveIdeFileDraft, true);
+    if (res.ok) {
+      setIdeDraftState({
+        path: activeIdeFilePath,
+        value: effectiveIdeFileDraft,
+        dirty: false,
+      });
+      const msg = `Saved ${activeIdeFilePath} to ${rootDisplayName}/`;
+      setIdeFileMessage(msg);
+      flashFeedback("success", `${msg} (⌘S)`);
+      return true;
+    }
+    const errMsg = res.error ?? `Failed to save ${activeIdeFilePath}`;
+    setIdeFileMessage(errMsg);
+    flashFeedback("error", errMsg);
+    return false;
+  }
+
+  async function handleSaveActiveFile(): Promise<void> {
+    if (isIdeFileActive) {
+      await handleSaveIdeFileDraft();
+      return;
+    }
+    if (activeFile === "robot_v2") {
+      await handleSaveRobotDraft();
+      return;
+    }
+    if (activeFile === "environment_yaml" && isEnvEditable) {
+      handleApplyEnvDraft();
+      return;
+    }
+    if (activeFile === "poses_yaml" && isPosesEditable) {
+      handleApplyPosesDraft();
+      return;
+    }
+    if (robotYaml !== savedRobotYaml && schemaValid && dagValid && onSaveRobotYaml) {
+      await handleSaveRobotDraft();
+      return;
+    }
+    flashFeedback(
+      "info",
+      `${meta.filename} is auto-generated from robot.yaml — workspace is up to date.`,
+    );
+  }
+
+  const handleSaveActiveFileRef = useRef(handleSaveActiveFile);
+  handleSaveActiveFileRef.current = handleSaveActiveFile;
+
+  // Document-level Cmd+S / Ctrl+S handler inside Configure -> Code so pressing Cmd+S anywhere
+  // (sidebar, toolbar, read-only preview, or editor) saves cleanly and never triggers browser "Save Page As...".
+  useEffect(() => {
+    function onDocumentKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void handleSaveActiveFileRef.current();
+      }
+    }
+    document.addEventListener("keydown", onDocumentKeyDown);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown);
+  }, []);
 
   const Icon = isIdeFileActive
     ? activeIdeFilePath?.endsWith(".py")
@@ -886,6 +1607,11 @@ export function CodeEditorStage({
       : Waypoints
     : fileIcon(activeFile);
   const showRightPane = rightPane !== "off" && !isIdeFileActive && activeFile !== "diff";
+  const activeLanguageLabel = isIdeFileActive
+    ? activeIdeFilePath?.endsWith(".py")
+      ? "Python"
+      : "YAML"
+    : meta.language;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white text-[#111317]">
@@ -928,7 +1654,9 @@ export function CodeEditorStage({
           </div>
           <p className="mt-0.5 truncate text-[11px] text-slate-500">
             {isIdeFileActive
-              ? `Live file inside ${rootDisplayName}/${activeIdeFilePath} — edits save straight back to your IDE folder.`
+              ? isIdeSynced
+                ? `Live file inside ${rootDisplayName}/${activeIdeFilePath} — press ⌘S / Ctrl+S to save straight to your IDE folder.`
+                : `Workspace file ${rootDisplayName}/${activeIdeFilePath} — press ⌘S / Ctrl+S to save locally (syncs automatically when IDE connects).`
               : meta.description}
           </p>
         </div>
@@ -993,11 +1721,28 @@ export function CodeEditorStage({
             </button>
           )}
 
-          {activeFile === "environment_yaml" && (
+          {!isIdeFileActive && activeFile === "robot_v2" && onSaveRobotYaml && (
+            <button
+              type="button"
+              aria-label="Save active code file"
+              title="Save robot.yaml (⌘S / Ctrl+S)"
+              disabled={!schemaValid || !dagValid || (!isDirty && !isIdeSynced)}
+              onClick={() => {
+                void handleSaveRobotDraft();
+              }}
+              className={studioButtonClass("primary", "xs", "font-semibold")}
+            >
+              <Save className="h-3 w-3" aria-hidden="true" />
+              {isDirty ? "Save · ⌘S" : isIdeSynced ? "Sync · ⌘S" : "Saved"}
+            </button>
+          )}
+
+          {activeFile === "environment_yaml" && !isIdeFileActive && (
             <>
               {isEnvEditable && envDirty && (
                 <button
                   type="button"
+                  title="Apply environment.yaml (⌘S / Ctrl+S)"
                   disabled={!envValidation.ok}
                   onClick={handleApplyEnvDraft}
                   className={studioButtonClass("primary", "xs", "font-semibold")}
@@ -1019,6 +1764,7 @@ export function CodeEditorStage({
           {isPosesEditable && (
             <button
               type="button"
+              title="Apply poses.yaml (⌘S / Ctrl+S)"
               disabled={!posesDirty}
               onClick={handleApplyPosesDraft}
               className={studioButtonClass("primary", "xs")}
@@ -1028,17 +1774,24 @@ export function CodeEditorStage({
             </button>
           )}
 
-          {isIdeFileActive && onWriteProjectFile && (
+          {isIdeFileActive && (onSaveWorkspaceFile || onWriteProjectFile) && (
             <button
               type="button"
-              disabled={!ideFileDirty || ideFileLoading}
+              title={
+                isIdeSynced
+                  ? "Save to IDE (⌘S / Ctrl+S)"
+                  : "Save workspace file (⌘S / Ctrl+S)"
+              }
+              disabled={
+                !ideFileDirty || ideFileLoading || (isRouteFileActive && !routeValidation.ok)
+              }
               onClick={() => {
                 void handleSaveIdeFileDraft();
               }}
               className={studioButtonClass("primary", "xs")}
             >
               <Save className="h-3 w-3" aria-hidden="true" />
-              Save to IDE
+              {isIdeSynced && onWriteProjectFile ? "Save to IDE" : "Save File"}
             </button>
           )}
 
@@ -1057,20 +1810,20 @@ export function CodeEditorStage({
             <>
               <button
                 type="button"
-                onClick={() => onCopy(activeFile, activeContent)}
+                onClick={() => onCopy(activeIdeFilePath ?? activeFile, activeContent)}
                 className={studioButtonClass("secondary", "xs")}
               >
-                {copiedKey === activeFile ? (
+                {copiedKey === (activeIdeFilePath ?? activeFile) ? (
                   <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
                 ) : (
                   <Copy className="h-3 w-3" aria-hidden="true" />
                 )}
-                {copiedKey === activeFile ? "Copied" : "Copy"}
+                {copiedKey === (activeIdeFilePath ?? activeFile) ? "Copied" : "Copy"}
               </button>
               <button
                 type="button"
                 onClick={() => onExport(exportFilename, activeContent)}
-                className={studioButtonClass("primary", "xs")}
+                className={studioButtonClass("secondary", "xs")}
               >
                 <Download className="h-3 w-3" aria-hidden="true" />
                 Export
@@ -1095,16 +1848,28 @@ export function CodeEditorStage({
                     ariaLabel="IDE project file editor"
                     theme={editorTheme}
                     language={activeIdeFilePath?.endsWith(".py") ? "python" : "yaml"}
-                    value={ideFileDraft}
+                    value={effectiveIdeFileDraft}
                     onChange={(next) => {
-                      setIdeFileDraft(next);
-                      setIdeFileDirty(true);
+                      if (!activeIdeFilePath) return;
+                      setIdeDraftState({
+                        path: activeIdeFilePath,
+                        value: next,
+                        dirty: true,
+                      });
                     }}
                     onSave={() => {
                       void handleSaveIdeFileDraft();
                     }}
                     highlightedLines={matchedLines}
                   />
+                </div>
+              )}
+              {isRouteFileActive && !routeValidation.ok && (
+                <div
+                  role="alert"
+                  className="shrink-0 border-t border-rose-200 bg-rose-50 px-4 py-2 font-mono text-[10.5px] text-rose-700"
+                >
+                  {routeValidation.error}
                 </div>
               )}
               {ideFileMessage && (
@@ -1121,6 +1886,9 @@ export function CodeEditorStage({
               language="yaml"
               value={robotYaml}
               onChange={onYamlChange}
+              onSave={() => {
+                void handleSaveRobotDraft();
+              }}
               highlightedLines={matchedLines}
               errorLines={errorLines}
             />
@@ -1412,10 +2180,26 @@ export function CodeEditorStage({
         aria-label="Code editor status bar"
         className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#e2e5e9] bg-[#fafafa] px-4 py-1.5 font-mono text-[10.5px] text-slate-500"
       >
-        <div className="flex items-center gap-3">
-          <span className="font-semibold text-[#111317]">{meta.language}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-semibold text-[#111317]">{activeLanguageLabel}</span>
           <span>UTF-8</span>
           {activeFile !== "diff" && <span>{lines.length} lines</span>}
+          <span className="hidden text-slate-400 sm:inline">⌘S / Ctrl+S to save</span>
+          {saveFeedback && (
+            <span
+              role="status"
+              aria-label="Code editor save feedback"
+              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                saveFeedback.tone === "success"
+                  ? "bg-emerald-50 text-emerald-700"
+                  : saveFeedback.tone === "error"
+                    ? "bg-rose-50 text-rose-700"
+                    : "bg-blue-50 text-[#1d4ed8]"
+              }`}
+            >
+              {saveFeedback.text}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-3">
           <span
