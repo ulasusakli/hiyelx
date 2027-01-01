@@ -770,6 +770,9 @@ parts:
     expect(step2.textContent).toContain("hiyelx connect init .");
     expect(step2.textContent).toContain("Open your project folder directly in VS Code");
     expect(step2.textContent).not.toContain("Open uyas-app/ directly");
+    // Without a live 43-char token, Download/Copy api-key.json stay disabled (never emit fake hx_local_ keys)
+    expect(screen.getByRole("button", { name: "Download api-key.json" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy api-key.json" })).toBeDisabled();
 
     // Save starter script directly into scenes/ so Operate discovers it!
     fireEvent.click(

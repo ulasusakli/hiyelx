@@ -385,6 +385,20 @@ async def test_machine_connect_rejects_placeholder_api_key_and_invalid_host_port
     with pytest.raises(MachineConnectionError, match="placeholder"):
         await Machine.connect(api_key_file=placeholder_key)
 
+    legacy_fake_key = tmp_path / "legacy-key.json"
+    legacy_fake_key.write_text(
+        json.dumps(
+            {
+                "address": "http://127.0.0.1:8765",
+                "key_id": "machine-default",
+                "key": "hx_local_machine_12345678",
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(MachineConnectionError, match="--write-credentials api-key.json"):
+        await Machine.connect(api_key_file=legacy_fake_key)
+
     asset_root = _create_asset_root(tmp_path)
     with pytest.raises(StudioHostConfigurationError):
         StudioHost(asset_root, port=70000)

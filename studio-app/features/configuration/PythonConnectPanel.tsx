@@ -227,12 +227,6 @@ dependencies = [
 `;
 }
 
-function buildLocalKey(slug: string, seed: number): string {
-  const clean = slug.replace(/[^a-z0-9]/gi, "").slice(0, 10) || "machine";
-  const token = (seed * 2654435761).toString(16).padStart(8, "0").slice(0, 12);
-  return `hx_local_${clean}_${token}`;
-}
-
 function downloadTextFile(filename: string, content: string, mime = "text/plain;charset=utf-8") {
   if (typeof window === "undefined" || typeof document === "undefined") return;
   const blob = new Blob([content], { type: mime });
@@ -319,10 +313,7 @@ export function PythonConnectPanel({
 
   const resolvedLiveToken =
     isOnline ? (localApiKeyHint ?? apiClient?.getCapabilityToken() ?? null) : null;
-  const activeApiKey = useMemo(
-    () => resolvedLiveToken ?? buildLocalKey(machine.slug, 1 + machine.slug.length),
-    [machine.slug, resolvedLiveToken],
-  );
+  const activeApiKey = resolvedLiveToken;
 
   const components = useMemo(() => robotConfig?.components ?? [], [robotConfig]);
   const frameTree = useMemo(() => resolveMachineFrameTree(robotConfig), [robotConfig]);
@@ -420,7 +411,11 @@ export function PythonConnectPanel({
         {
           address: isOnline && connectedOrigin ? connectedOrigin : "http://127.0.0.1:8765",
           key_id: "machine-default",
-          key: revealKey ? activeApiKey : "<your-local-api-key>",
+          key: activeApiKey
+            ? revealKey
+              ? activeApiKey
+              : "<live-43-char-capability-token>"
+            : "<attach-studio-host-in-step-01>",
         },
         null,
         2,
@@ -430,15 +425,17 @@ export function PythonConnectPanel({
 
   const apiKeyJsonForCopy = useMemo(
     () =>
-      JSON.stringify(
-        {
-          address: isOnline && connectedOrigin ? connectedOrigin : "http://127.0.0.1:8765",
-          key_id: "machine-default",
-          key: activeApiKey,
-        },
-        null,
-        2,
-      ),
+      activeApiKey
+        ? JSON.stringify(
+            {
+              address: isOnline && connectedOrigin ? connectedOrigin : "http://127.0.0.1:8765",
+              key_id: "machine-default",
+              key: activeApiKey,
+            },
+            null,
+            2,
+          )
+        : "",
     [activeApiKey, connectedOrigin, isOnline],
   );
 
@@ -1916,6 +1913,12 @@ if __name__ == "__main__":
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={!resolvedLiveToken}
+                      title={
+                        resolvedLiveToken
+                          ? "Toggle live 43-character token visibility"
+                          : "Attach StudioHost in Step 01 first to reveal the live token"
+                      }
                       aria-label={revealKey ? "Hide API key" : "Reveal API key"}
                       onClick={() => setRevealKey((v) => !v)}
                       className={studioButtonClass("secondary", "xs")}
@@ -1929,16 +1932,33 @@ if __name__ == "__main__":
                     </button>
                     <button
                       type="button"
+                      disabled={!resolvedLiveToken}
+                      title={
+                        resolvedLiveToken
+                          ? "Copy live api-key.json"
+                          : "Attach StudioHost in Step 01 first — avoids copying a placeholder key"
+                      }
                       aria-label="Copy api-key.json"
-                      onClick={() => copyText("apikeyjson", apiKeyJsonForCopy, "api-key.json")}
+                      onClick={() => {
+                        if (apiKeyJsonForCopy) {
+                          copyText("apikeyjson", apiKeyJsonForCopy, "api-key.json");
+                        }
+                      }}
                       className={studioButtonClass("secondary", "xs")}
                     >
                       {copiedId === "apikeyjson" ? "Copied" : "Copy"}
                     </button>
                     <button
                       type="button"
+                      disabled={!resolvedLiveToken}
+                      title={
+                        resolvedLiveToken
+                          ? "Download live api-key.json"
+                          : "Attach StudioHost in Step 01 first — StudioHost writes the real api-key.json automatically"
+                      }
                       aria-label="Download api-key.json"
                       onClick={() => {
+                        if (!apiKeyJsonForCopy) return;
                         downloadTextFile("api-key.json", apiKeyJsonForCopy, "application/json");
                         setProgress((p) => ({ ...p, ide: true }));
                         onStatusMessage?.("Downloaded api-key.json.");

@@ -277,7 +277,10 @@ def _parse_loopback_target(
         )
     if _TOKEN_PATTERN.fullmatch(resolved_key) is None:
         raise MachineConnectionError(
-            "Invalid local API key format (expected 43-character Studio Host capability token)."
+            "Invalid local API key format (expected 43-character Studio Host capability token). "
+            "Run 'uv run hiyelx studio --web --port 8765 --write-credentials api-key.json' "
+            "inside this project folder, or download api-key.json after attaching StudioHost "
+            "in Connect Step 01."
         )
     return (_LOOPBACK_HOST, parsed.port, resolved_key)
 
