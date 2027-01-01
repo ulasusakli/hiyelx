@@ -85,6 +85,7 @@ import {
   createMachineRecord,
   createRemoteEmailAuthSession,
   ensureMachineRecordForProject,
+  extractUserIdFromJwt,
   findMachineByProjectId,
   findRobotTemplate,
   generateControlPlaneUuid,
@@ -98,6 +99,7 @@ import {
   loadWorkspacePlatformState,
   normalizeComputeTarget,
   normalizeControlPlaneSlug,
+  normalizeRemoteWorkspaceRole,
   parseSupabaseOAuthHash,
   promoteFragmentTag,
   registerEmailAccount,
@@ -121,7 +123,6 @@ import {
   type PartJobBlock,
   type PartServiceBlock,
   type PartTriggerBlock,
-  type RbacRole,
   type RobotTemplateSpec,
   type RolloutAuditEntry,
   type RolloutTag,
@@ -1842,6 +1843,96 @@ function StudioWorkbench() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  async function refreshCloudSessionToken(): Promise<string | null> {
+    const refreshToken = cloudRefreshTokenRef.current?.trim();
+    if (!controlPlaneRepo.configured || !refreshToken) return null;
+    const refreshed = await controlPlaneRepo.refreshSession(refreshToken);
+    if (!refreshed.ok || !refreshed.accessToken) return null;
+    cloudAccessTokenRef.current = refreshed.accessToken;
+    if (refreshed.refreshToken) {
+      cloudRefreshTokenRef.current = refreshed.refreshToken;
+    }
+    saveControlPlaneSessionTokens({
+      accessToken: refreshed.accessToken,
+      ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
+      ...(refreshed.userId ? { userId: refreshed.userId } : {}),
+      ...(refreshed.email ? { email: refreshed.email } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    return refreshed.accessToken;
+  }
+
+  async function ensureValidCloudToken(explicitToken?: string | null): Promise<string | null> {
+    const direct = explicitToken?.trim() || cloudAccessTokenRef.current?.trim() || "";
+    if (direct) return direct;
+    return refreshCloudSessionToken();
+  }
+
+  async function runWithCloudToken<T extends { readonly ok: boolean; readonly error?: string }>(
+    operation: (token: string) => Promise<T>,
+  ): Promise<T | { readonly ok: false; readonly error: string }> {
+    const token = await ensureValidCloudToken();
+    if (!token) {
+      const msg = "Supabase session missing. Click 'Sign In & Sync to Supabase' to reconnect.";
+      setCloudSyncStatus({ state: "needs_auth", message: msg });
+      return { ok: false, error: msg };
+    }
+    const firstRes = await operation(token);
+    if (
+      !firstRes.ok &&
+      /jwt|expired|token|401|unauthorized/i.test(firstRes.error ?? "") &&
+      cloudRefreshTokenRef.current
+    ) {
+      const freshToken = await refreshCloudSessionToken();
+      if (freshToken) {
+        return operation(freshToken);
+      }
+    }
+    return firstRes;
+  }
+
+  async function resolveAuthoritativeSupabaseUserId(token: string): Promise<string | null> {
+    const currentId = workspaceStateRef.current.session.profile?.userId;
+    if (isUuid(currentId)) return currentId!;
+    const fromJwt = extractUserIdFromJwt(token);
+    if (fromJwt) {
+      setWorkspaceState((prev) =>
+        prev.session.profile
+          ? {
+              ...prev,
+              session: {
+                ...prev.session,
+                profile: { ...prev.session.profile, userId: fromJwt },
+              },
+            }
+          : prev,
+      );
+      return fromJwt;
+    }
+    const userRes = await controlPlaneRepo.getUserFromAccessToken(token);
+    if (userRes.ok && isUuid(userRes.userId)) {
+      const realId = userRes.userId!;
+      setWorkspaceState((prev) =>
+        prev.session.profile
+          ? {
+              ...prev,
+              session: {
+                ...prev.session,
+                profile: {
+                  ...prev.session.profile,
+                  userId: realId,
+                  ...(userRes.username ? { username: userRes.username } : {}),
+                  ...(userRes.fullName ? { fullName: userRes.fullName } : {}),
+                },
+              },
+            }
+          : prev,
+      );
+      return realId;
+    }
+    return null;
+  }
+
   async function syncCloudControlPlane(
     explicitAccessToken?: string | null,
     overrideLocal?: {
@@ -1854,24 +1945,7 @@ function StudioWorkbench() {
     },
   ): Promise<boolean> {
     if (!controlPlaneRepo.configured) return false;
-    let token = explicitAccessToken?.trim() || cloudAccessTokenRef.current?.trim() || "";
-    if (!token && cloudRefreshTokenRef.current) {
-      const refreshed = await controlPlaneRepo.refreshSession(cloudRefreshTokenRef.current);
-      if (refreshed.ok && refreshed.accessToken) {
-        token = refreshed.accessToken;
-        cloudAccessTokenRef.current = refreshed.accessToken;
-        if (refreshed.refreshToken) {
-          cloudRefreshTokenRef.current = refreshed.refreshToken;
-        }
-        saveControlPlaneSessionTokens({
-          accessToken: refreshed.accessToken,
-          ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
-          ...(refreshed.userId ? { userId: refreshed.userId } : {}),
-          ...(refreshed.email ? { email: refreshed.email } : {}),
-          updatedAt: new Date().toISOString(),
-        });
-      }
-    }
+    let token = (await ensureValidCloudToken(explicitAccessToken)) ?? "";
     if (!token) {
       const localCount = Object.keys(
         overrideLocal?.localMachines ?? workspaceStateRef.current.machines,
@@ -1898,20 +1972,9 @@ function StudioWorkbench() {
       cloudRefreshTokenRef.current &&
       /jwt|expired|token|401|unauthorized/i.test(snapshot.error ?? "")
     ) {
-      const refreshed = await controlPlaneRepo.refreshSession(cloudRefreshTokenRef.current);
-      if (refreshed.ok && refreshed.accessToken) {
-        token = refreshed.accessToken;
-        cloudAccessTokenRef.current = refreshed.accessToken;
-        if (refreshed.refreshToken) {
-          cloudRefreshTokenRef.current = refreshed.refreshToken;
-        }
-        saveControlPlaneSessionTokens({
-          accessToken: refreshed.accessToken,
-          ...(refreshed.refreshToken ? { refreshToken: refreshed.refreshToken } : {}),
-          ...(refreshed.userId ? { userId: refreshed.userId } : {}),
-          ...(refreshed.email ? { email: refreshed.email } : {}),
-          updatedAt: new Date().toISOString(),
-        });
+      const freshToken = await refreshCloudSessionToken();
+      if (freshToken) {
+        token = freshToken;
         snapshot = await controlPlaneRepo.fetchControlPlaneSnapshot(token);
       }
     }
@@ -1925,10 +1988,15 @@ function StudioWorkbench() {
       return false;
     }
 
+    const authoritativeUserId = await resolveAuthoritativeSupabaseUserId(token);
     defaultTeamIdsByWorkspaceRef.current = snapshot.defaultTeamIdsByWorkspace;
 
     const currentWsState = workspaceStateRef.current;
-    const currentProfile = overrideLocal?.profile ?? currentWsState.session.profile;
+    const rawProfile = overrideLocal?.profile ?? currentWsState.session.profile;
+    const currentProfile =
+      rawProfile && authoritativeUserId && !isUuid(rawProfile.userId)
+        ? { ...rawProfile, userId: authoritativeUserId }
+        : rawProfile;
     const existingWorkspaces = overrideLocal?.existingWorkspaces ?? currentWsState.workspaces;
     const localMachines = overrideLocal?.localMachines ?? currentWsState.machines;
     const localProjects = overrideLocal?.localProjects ?? projectsRef.current;
@@ -1939,7 +2007,7 @@ function StudioWorkbench() {
       setCloudSyncStatus({
         state: "error",
         message:
-          "No Supabase workspace row found for this account. Verify handle_new_auth_user trigger and migration 0003 in Supabase.",
+          "No Supabase workspace row found for this account. Run supabase/migrations/0004_simplify_roles_and_verify_relations.sql in Supabase SQL Editor.",
       });
       return false;
     }
@@ -1969,6 +2037,13 @@ function StudioWorkbench() {
     setEnvironmentsByMachine(reconciled.environmentsByMachine);
     setWorkspaceState((prev) => ({
       ...prev,
+      session:
+        prev.session.profile && authoritativeUserId && prev.session.profile.userId !== authoritativeUserId
+          ? {
+              ...prev.session,
+              profile: { ...prev.session.profile, userId: authoritativeUserId },
+            }
+          : prev.session,
       workspaces: mapped.workspaces,
       activeWorkspaceId: nextActiveWorkspaceId,
       locations: mapped.locations,
@@ -2015,19 +2090,19 @@ function StudioWorkbench() {
     envScene?: SharedSimulationScene | null,
   ) {
     if (!controlPlaneRepo.configured) return;
-    const token = cloudAccessTokenRef.current;
-    if (!token || !isUuid(machine.workspaceId)) {
+    if (!isUuid(machine.workspaceId)) {
       markMachinePendingCloudUpsert(machine.id);
       setCloudSyncStatus({
-        state: "needs_auth",
-        message: "Machine saved locally. Sign in to sync with Supabase.",
+        state: "error",
+        message:
+          "Workspace is not synced to a Supabase UUID yet. Click 'Retry Sync' or sign in again to sync machines.",
       });
       return;
     }
     const teamId = defaultTeamIdsByWorkspaceRef.current[machine.workspaceId] ?? null;
     markMachinePendingCloudUpsert(machine.id);
-    void controlPlaneRepo
-      .upsertMachine(
+    void runWithCloudToken((tok) =>
+      controlPlaneRepo.upsertMachine(
         {
           id: machine.id,
           workspaceId: machine.workspaceId,
@@ -2041,22 +2116,22 @@ function StudioWorkbench() {
           forkedFromRef: machine.forkedFromRef ?? null,
           publishedCommunityRef: machine.publishedCommunityRef ?? null,
         },
-        token,
-      )
-      .then((res) => {
-        if (res.ok) {
-          clearMachinePendingCloudUpsert(machine.id);
-          setCloudSyncStatus({
-            state: "synced",
-            message: `Synced "${machine.name}" to Supabase`,
-          });
-        } else {
-          setCloudSyncStatus({
-            state: "error",
-            message: res.error ?? `Failed to save "${machine.name}" to Supabase.`,
-          });
-        }
-      });
+        tok,
+      ),
+    ).then((res) => {
+      if (res.ok) {
+        clearMachinePendingCloudUpsert(machine.id);
+        setCloudSyncStatus({
+          state: "synced",
+          message: `Synced "${machine.name}" to Supabase`,
+        });
+      } else {
+        setCloudSyncStatus({
+          state: "error",
+          message: res.error ?? `Failed to save "${machine.name}" to Supabase.`,
+        });
+      }
+    });
   }
 
   // Hydrate Supabase Google OAuth callback (#access_token=...) OR existing cloud session on mount
@@ -2255,6 +2330,21 @@ function StudioWorkbench() {
         })),
       };
     });
+    if (controlPlaneRepo.configured) {
+      void runWithCloudToken(async (tok) => {
+        const uid = await resolveAuthoritativeSupabaseUserId(tok);
+        if (!uid) return { ok: false, error: "Supabase user ID unavailable." };
+        return controlPlaneRepo.updateProfile(
+          uid,
+          {
+            displayName: nextProfile.fullName,
+            ...(nextProfile.username ? { username: nextProfile.username } : {}),
+            roleTitle: nextProfile.roleTitle,
+          },
+          tok,
+        );
+      });
+    }
   }
 
   function resetEditorToProject(project: StoredStudioProject) {
@@ -2552,17 +2642,77 @@ function StudioWorkbench() {
     setActiveView("projects");
   }
 
-  function handleCreateWorkspace(input: CreateWorkspaceInput) {
-    const owner = workspaceState.session.profile ?? createLocalDeveloperSession().profile!;
+  async function handleCreateWorkspace(
+    input: CreateWorkspaceInput,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    const ownerBase = workspaceStateRef.current.session.profile ?? createLocalDeveloperSession().profile!;
     const workspaceId = controlPlaneRepo.configured ? generateControlPlaneUuid() : undefined;
+
+    if (controlPlaneRepo.configured) {
+      const remoteRes = await runWithCloudToken(async (tok) => {
+        const realUserId = await resolveAuthoritativeSupabaseUserId(tok);
+        if (!realUserId) {
+          return {
+            ok: false as const,
+            error: "Could not resolve your Supabase user ID. Sign out and sign in again.",
+          };
+        }
+        return controlPlaneRepo.createWorkspace(
+          {
+            id: workspaceId!,
+            name: input.name.trim(),
+            slug: normalizeControlPlaneSlug(input.slug || input.name, "workspace"),
+            description: "HIYELX Robotics Workspace",
+            defaultPhysicsEngine:
+              ownerBase.preferences.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic",
+            defaultMotionProfile: ownerBase.preferences.defaultMotionProfile,
+            createdBy: realUserId,
+          },
+          tok,
+        );
+      });
+
+      if (!remoteRes.ok) {
+        const msg = remoteRes.error ?? "Failed to create workspace in Supabase.";
+        setCloudSyncStatus({ state: "error", message: msg });
+        return { ok: false, error: msg };
+      }
+
+      const createdRemote = "workspace" in remoteRes ? remoteRes.workspace : undefined;
+      const realOwner: UserProfile = {
+        ...ownerBase,
+        ...(createdRemote?.createdBy ? { userId: createdRemote.createdBy } : {}),
+      };
+      const bundle = createCanonicalWorkspaceBundle({
+        id: createdRemote?.id ?? workspaceId!,
+        name: createdRemote?.name ?? input.name,
+        slug: createdRemote?.slug ?? input.slug,
+        dataRegion: input.dataRegion,
+        planTier: input.planTier,
+        locationTemplate: input.locationTemplate,
+        owner: realOwner,
+      });
+      setWorkspaceState((prev) => ({
+        ...prev,
+        workspaces: [...prev.workspaces, bundle.workspace],
+        activeWorkspaceId: bundle.workspace.id,
+        locations: [...prev.locations, ...bundle.locations],
+        fragments: [...prev.fragments, ...bundle.fragments],
+      }));
+      setCloudSyncStatus({
+        state: "synced",
+        message: `Created workspace "${bundle.workspace.name}" in Supabase`,
+      });
+      return { ok: true };
+    }
+
     const bundle = createCanonicalWorkspaceBundle({
-      ...(workspaceId ? { id: workspaceId } : {}),
       name: input.name,
       slug: input.slug,
       dataRegion: input.dataRegion,
       planTier: input.planTier,
       locationTemplate: input.locationTemplate,
-      owner,
+      owner: ownerBase,
     });
     setWorkspaceState((prev) => ({
       ...prev,
@@ -2571,47 +2721,22 @@ function StudioWorkbench() {
       locations: [...prev.locations, ...bundle.locations],
       fragments: [...prev.fragments, ...bundle.fragments],
     }));
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(bundle.workspace.id) && isUuid(owner.userId)) {
-      void controlPlaneRepo
-        .createWorkspace(
-          {
-            id: bundle.workspace.id,
-            name: bundle.workspace.name,
-            slug: normalizeControlPlaneSlug(bundle.workspace.slug, "workspace"),
-            description: bundle.workspace.description,
-            defaultPhysicsEngine:
-              bundle.workspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic",
-            defaultMotionProfile: bundle.workspace.defaultMotionProfile,
-            createdBy: owner.userId,
-          },
-          token,
-        )
-        .then((res) => {
-          if (!res.ok) {
-            setCloudSyncStatus({
-              state: "error",
-              message: res.error ?? "Failed to create workspace in Supabase.",
-            });
-          } else {
-            setCloudSyncStatus({
-              state: "synced",
-              message: `Created workspace "${bundle.workspace.name}" in Supabase`,
-            });
-          }
-        });
-    }
+    return { ok: true };
   }
 
-  function handleUpdateWorkspace(workspaceId: string, next: Workspace) {
-    setWorkspaceState((prev) => ({
-      ...prev,
-      workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? next : ws)),
-    }));
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(workspaceId)) {
-      void controlPlaneRepo
-        .updateWorkspace(
+  async function handleUpdateWorkspace(
+    workspaceId: string,
+    next: Workspace,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    if (controlPlaneRepo.configured) {
+      if (!isUuid(workspaceId)) {
+        const msg =
+          "This workspace is not synced to Supabase yet. Click 'Retry Sync' or sign in again first.";
+        setCloudSyncStatus({ state: "error", message: msg });
+        return { ok: false, error: msg };
+      }
+      const remoteRes = await runWithCloudToken((tok) =>
+        controlPlaneRepo.updateWorkspace(
           workspaceId,
           {
             name: next.name,
@@ -2621,17 +2746,41 @@ function StudioWorkbench() {
               next.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic",
             defaultMotionProfile: next.defaultMotionProfile,
           },
-          token,
-        )
-        .then((res) => {
-          if (!res.ok) {
-            setCloudSyncStatus({
-              state: "error",
-              message: res.error ?? "Failed to update workspace in Supabase.",
-            });
+          tok,
+        ),
+      );
+      if (!remoteRes.ok) {
+        const msg = remoteRes.error ?? "Failed to update workspace in Supabase.";
+        setCloudSyncStatus({ state: "error", message: msg });
+        return { ok: false, error: msg };
+      }
+      const syncedRemote = "workspace" in remoteRes ? remoteRes.workspace : undefined;
+      const mergedWorkspace: Workspace = syncedRemote
+        ? {
+            ...next,
+            name: syncedRemote.name,
+            slug: syncedRemote.slug,
+            description: syncedRemote.description,
+            defaultPhysicsEngine: syncedRemote.defaultPhysicsEngine,
+            defaultMotionProfile: syncedRemote.defaultMotionProfile,
           }
-        });
+        : next;
+      setWorkspaceState((prev) => ({
+        ...prev,
+        workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? mergedWorkspace : ws)),
+      }));
+      setCloudSyncStatus({
+        state: "synced",
+        message: `Saved workspace "${mergedWorkspace.name}" to Supabase`,
+      });
+      return { ok: true };
     }
+
+    setWorkspaceState((prev) => ({
+      ...prev,
+      workspaces: prev.workspaces.map((ws) => (ws.id === workspaceId ? next : ws)),
+    }));
+    return { ok: true };
   }
 
   async function handleUpsertWorkspaceMember(
@@ -2642,34 +2791,43 @@ function StudioWorkbench() {
     if (!targetWs) {
       return { ok: false, error: "Workspace not found." };
     }
-    const token = cloudAccessTokenRef.current;
-    const remoteRole: Exclude<RbacRole, "machine_token"> =
-      member.role === "machine_token" ? "robotics_engineer" : member.role;
-    if (controlPlaneRepo.configured && token && isUuid(workspaceId)) {
-      const remoteRes = await controlPlaneRepo.upsertWorkspaceMember(
-        {
-          workspaceId,
-          email: member.email,
-          ...(member.username ? { username: member.username } : {}),
-          role: remoteRole,
-        },
-        token,
+    const normalizedRole = normalizeRemoteWorkspaceRole(member.role);
+    if (controlPlaneRepo.configured) {
+      if (!isUuid(workspaceId)) {
+        const msg = "Workspace is not synced to Supabase yet. Click 'Retry Sync' first.";
+        setCloudSyncStatus({ state: "error", message: msg });
+        return { ok: false, error: msg };
+      }
+      const remoteRes = await runWithCloudToken((tok) =>
+        controlPlaneRepo.upsertWorkspaceMember(
+          {
+            workspaceId,
+            email: member.email,
+            ...(member.username ? { username: member.username } : {}),
+            role: normalizedRole,
+          },
+          tok,
+        ),
       );
       if (!remoteRes.ok) {
-        return { ok: false, error: remoteRes.error ?? "Could not add workspace member in Supabase." };
+        return {
+          ok: false,
+          error: remoteRes.error ?? "Could not add workspace member in Supabase.",
+        };
       }
-      const syncedMember: WorkspaceMember = remoteRes.member
+      const remoteMember = "member" in remoteRes ? remoteRes.member : undefined;
+      const syncedMember: WorkspaceMember = remoteMember
         ? {
-            userId: remoteRes.member.userId,
-            username: remoteRes.member.username,
-            fullName: remoteRes.member.displayName,
-            email: remoteRes.member.email,
-            role: remoteRes.member.role,
+            userId: remoteMember.userId,
+            username: remoteMember.username,
+            fullName: remoteMember.displayName,
+            email: remoteMember.email,
+            role: remoteMember.role,
             locationScopeId: null,
             teamIds: [],
             allTeamsAccess: true,
           }
-        : { ...member, locationScopeId: null, teamIds: [], allTeamsAccess: true };
+        : { ...member, role: normalizedRole, locationScopeId: null, teamIds: [], allTeamsAccess: true };
       setWorkspaceState((prev) => ({
         ...prev,
         workspaces: prev.workspaces.map((ws) =>
@@ -2681,6 +2839,7 @@ function StudioWorkbench() {
 
     const localMember: WorkspaceMember = {
       ...member,
+      role: normalizedRole,
       locationScopeId: null,
       teamIds: [],
       allTeamsAccess: true,
@@ -2706,9 +2865,10 @@ function StudioWorkbench() {
     if (!localCheck.ok) {
       return { ok: false, error: localCheck.error };
     }
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(workspaceId) && isUuid(userId)) {
-      const remoteRes = await controlPlaneRepo.removeWorkspaceMember(workspaceId, userId, token);
+    if (controlPlaneRepo.configured && isUuid(workspaceId) && isUuid(userId)) {
+      const remoteRes = await runWithCloudToken((tok) =>
+        controlPlaneRepo.removeWorkspaceMember(workspaceId, userId, tok),
+      );
       if (!remoteRes.ok) {
         return {
           ok: false,
@@ -2734,17 +2894,36 @@ function StudioWorkbench() {
           : ws,
       ),
     }));
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(targetId)) {
-      void controlPlaneRepo.updateWorkspace(
-        targetId,
-        { defaultPhysicsEngine: normalized },
-        token,
-      );
+    if (controlPlaneRepo.configured && isUuid(targetId)) {
+      void runWithCloudToken((tok) =>
+        controlPlaneRepo.updateWorkspace(targetId, { defaultPhysicsEngine: normalized }, tok),
+      ).then((res) => {
+        if (!res.ok) {
+          setCloudSyncStatus({
+            state: "error",
+            message: res.error ?? "Failed to update workspace engine in Supabase.",
+          });
+        }
+      });
     }
   }
 
-  function handleDeleteWorkspace(workspaceId: string) {
+  async function handleDeleteWorkspace(
+    workspaceId: string,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    if (workspaceStateRef.current.workspaces.length <= 1) {
+      return { ok: false, error: "At least one workspace is required." };
+    }
+    if (controlPlaneRepo.configured && isUuid(workspaceId)) {
+      const remoteRes = await runWithCloudToken((tok) =>
+        controlPlaneRepo.deleteWorkspace(workspaceId, tok),
+      );
+      if (!remoteRes.ok) {
+        const msg = remoteRes.error ?? "Failed to delete workspace in Supabase.";
+        setCloudSyncStatus({ state: "error", message: msg });
+        return { ok: false, error: msg };
+      }
+    }
     setWorkspaceState((prev) => {
       if (prev.workspaces.length <= 1) return prev;
       const remaining = prev.workspaces.filter((ws) => ws.id !== workspaceId);
@@ -2763,17 +2942,10 @@ function StudioWorkbench() {
         machines: nextMachines,
       };
     });
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(workspaceId)) {
-      void controlPlaneRepo.deleteWorkspace(workspaceId, token).then((res) => {
-        if (!res.ok) {
-          setCloudSyncStatus({
-            state: "error",
-            message: res.error ?? "Failed to delete workspace in Supabase.",
-          });
-        }
-      });
+    if (controlPlaneRepo.configured) {
+      setCloudSyncStatus({ state: "synced", message: "Deleted workspace from Supabase" });
     }
+    return { ok: true };
   }
 
   function handleOpenWorkspaceSettings(tab: WorkspaceSettingsTab = "general") {
@@ -3013,10 +3185,9 @@ function StudioWorkbench() {
       }
     }
 
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(machineId)) {
-      void controlPlaneRepo
-        .updateMachine(
+    if (controlPlaneRepo.configured && isUuid(machineId)) {
+      void runWithCloudToken((tok) =>
+        controlPlaneRepo.updateMachine(
           machineId,
           {
             name: cleanName,
@@ -3024,21 +3195,21 @@ function StudioWorkbench() {
             archetype: nextArchetype,
             ...(updatedRobotYaml !== undefined ? { robotYaml: updatedRobotYaml } : {}),
           },
-          token,
-        )
-        .then((res) => {
-          if (res.ok) {
-            setCloudSyncStatus({
-              state: "synced",
-              message: `Updated "${cleanName}" in Supabase`,
-            });
-          } else {
-            setCloudSyncStatus({
-              state: "error",
-              message: res.error ?? `Failed to update "${cleanName}" in Supabase.`,
-            });
-          }
-        });
+          tok,
+        ),
+      ).then((res) => {
+        if (res.ok) {
+          setCloudSyncStatus({
+            state: "synced",
+            message: `Updated "${cleanName}" in Supabase`,
+          });
+        } else {
+          setCloudSyncStatus({
+            state: "error",
+            message: res.error ?? `Failed to update "${cleanName}" in Supabase.`,
+          });
+        }
+      });
     }
   }
 
@@ -3084,9 +3255,8 @@ function StudioWorkbench() {
     clearMachinePendingCloudUpsert(machineId);
     purgeMachineLocalStorage({ machineId, projectId: target.projectId });
 
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(machineId)) {
-      void controlPlaneRepo.deleteMachine(machineId, token).then((res) => {
+    if (controlPlaneRepo.configured && isUuid(machineId)) {
+      void runWithCloudToken((tok) => controlPlaneRepo.deleteMachine(machineId, tok)).then((res) => {
         if (res.ok) {
           setCloudSyncStatus({
             state: "synced",
@@ -4527,30 +4697,29 @@ function StudioWorkbench() {
           : item,
       ),
     );
-    const token = cloudAccessTokenRef.current;
-    if (controlPlaneRepo.configured && token && isUuid(activeMachineId)) {
-      void controlPlaneRepo
-        .updateMachine(
+    if (controlPlaneRepo.configured && isUuid(activeMachineId)) {
+      void runWithCloudToken((tok) =>
+        controlPlaneRepo.updateMachine(
           activeMachineId,
           {
             robotYaml: workingRobotYaml,
             environmentYaml: serializeEnvironmentYaml(sharedScene),
           },
-          token,
-        )
-        .then((res) => {
-          if (!res.ok) {
-            setCloudSyncStatus({
-              state: "error",
-              message: res.error ?? "Failed to save robot.yaml to Supabase.",
-            });
-          } else {
-            setCloudSyncStatus({
-              state: "synced",
-              message: "Saved robot.yaml to Supabase",
-            });
-          }
-        });
+          tok,
+        ),
+      ).then((res) => {
+        if (!res.ok) {
+          setCloudSyncStatus({
+            state: "error",
+            message: res.error ?? "Failed to save robot.yaml to Supabase.",
+          });
+        } else {
+          setCloudSyncStatus({
+            state: "synced",
+            message: "Saved robot.yaml to Supabase",
+          });
+        }
+      });
     }
   }
 
@@ -6379,6 +6548,17 @@ function StudioWorkbench() {
             onDeleteWorkspace={handleDeleteWorkspace}
             onUpsertWorkspaceMember={handleUpsertWorkspaceMember}
             onRemoveWorkspaceMember={handleRemoveWorkspaceMember}
+            cloudSyncStatus={controlPlaneRepo.configured ? cloudSyncStatus : null}
+            onRetryCloudSync={
+              controlPlaneRepo.configured
+                ? () => {
+                    void syncCloudControlPlane(cloudAccessTokenRef.current);
+                  }
+                : undefined
+            }
+            onReconnectCloudSync={
+              controlPlaneRepo.configured ? handleReconnectCloudSync : undefined
+            }
             onSelectWorkspace={(workspaceId) =>
               setWorkspaceState((prev) => ({ ...prev, activeWorkspaceId: workspaceId }))
             }

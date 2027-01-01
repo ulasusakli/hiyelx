@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   Building2,
   Check,
+  CloudOff,
   Copy,
   Plus,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Trash2,
@@ -14,6 +16,7 @@ import {
 import type { PhysicsEngine } from "@hiyelx/config-engine";
 import {
   addOrUpdateWorkspaceMember,
+  normalizeRemoteWorkspaceRole,
   normalizeUsername,
   removeWorkspaceMember,
   slugifyName,
@@ -21,21 +24,24 @@ import {
   type LocationNode,
   type MachineFleetRecord,
   type RbacRole,
+  type RemoteWorkspaceRole,
   type UserProfile,
   type Workspace,
   type WorkspaceMember,
 } from "@hiyelx/workspace-engine";
+import type { CloudSyncStatus } from "./cloudControlPlaneSync.ts";
 
 export type WorkspaceSettingsTab = "general" | "members" | "workspaces";
 
-const ROLE_LABELS: Readonly<Record<RbacRole, string>> = {
+const WORKSPACE_ROLE_LABELS: Readonly<Record<RemoteWorkspaceRole, string>> = {
   workspace_owner: "Owner",
   workspace_admin: "Admin",
-  robotics_engineer: "Robotics Engineer",
-  fleet_operator: "Fleet Operator",
-  viewer: "Read-Only Viewer",
-  machine_token: "Machine Token",
+  member: "Member",
 };
+
+function toWorkspaceRole(role: RbacRole): RemoteWorkspaceRole {
+  return normalizeRemoteWorkspaceRole(role);
+}
 
 function isMachineOnlineOrSim(machine: MachineFleetRecord): boolean {
   const main = machine.parts.find((p) => p.role === "main") ?? machine.parts[0];
@@ -50,6 +56,9 @@ export function WorkspaceSettingsView({
   machines,
   fragments,
   currentUser,
+  cloudSyncStatus = null,
+  onRetryCloudSync,
+  onReconnectCloudSync,
   onUpdateWorkspace,
   onDeleteWorkspace,
   onUpsertWorkspaceMember,
@@ -65,8 +74,16 @@ export function WorkspaceSettingsView({
   readonly machines: Readonly<Record<string, MachineFleetRecord>>;
   readonly fragments: readonly FragmentDefinition[];
   readonly currentUser: UserProfile | null;
-  readonly onUpdateWorkspace: (workspaceId: string, next: Workspace) => void;
-  readonly onDeleteWorkspace: (workspaceId: string) => void;
+  readonly cloudSyncStatus?: CloudSyncStatus | null;
+  readonly onRetryCloudSync?: () => void;
+  readonly onReconnectCloudSync?: () => void;
+  readonly onUpdateWorkspace: (
+    workspaceId: string,
+    next: Workspace,
+  ) => void | Promise<{ readonly ok: boolean; readonly error?: string }>;
+  readonly onDeleteWorkspace: (
+    workspaceId: string,
+  ) => void | Promise<{ readonly ok: boolean; readonly error?: string }>;
   readonly onUpsertWorkspaceMember?: (
     workspaceId: string,
     member: WorkspaceMember,
@@ -89,14 +106,16 @@ export function WorkspaceSettingsView({
   const [defaultMotion, setDefaultMotion] = useState<"toppra" | "s_curve" | "smooth">(
     activeWorkspace.defaultMotionProfile,
   );
+  const [generalSaving, setGeneralSaving] = useState(false);
   const [generalSaved, setGeneralSaved] = useState(false);
+  const [generalError, setGeneralError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
-  // Workspace Members state
+  // Workspace Members state (strictly 3 roles: Owner, Admin, Member)
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteUsername, setInviteUsername] = useState("");
   const [inviteName, setInviteName] = useState("");
-  const [inviteRole, setInviteRole] = useState<RbacRole>("robotics_engineer");
+  const [inviteRole, setInviteRole] = useState<RemoteWorkspaceRole>("member");
   const [memberBusy, setMemberBusy] = useState(false);
   const [memberStatusMsg, setMemberStatusMsg] = useState<string | null>(null);
   const [memberErrorMsg, setMemberErrorMsg] = useState<string | null>(null);
@@ -112,6 +131,7 @@ export function WorkspaceSettingsView({
     setDefaultPhysics(activeWorkspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic");
     setDefaultMotion(activeWorkspace.defaultMotionProfile);
     setGeneralSaved(false);
+    setGeneralError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspace.id]);
 
@@ -120,19 +140,38 @@ export function WorkspaceSettingsView({
   void locations;
   void fragments;
 
-  function handleSaveGeneral(event: React.FormEvent) {
+  async function handleSaveGeneral(event: React.FormEvent) {
     event.preventDefault();
+    setGeneralError(null);
+    setGeneralSaved(false);
     const cleanName = name.trim() || activeWorkspace.name;
     const cleanSlug = slugifyName(slug.trim() || cleanName);
-    onUpdateWorkspace(activeWorkspace.id, {
-      ...activeWorkspace,
-      name: cleanName,
-      slug: cleanSlug,
-      description: description.trim(),
-      defaultPhysicsEngine: defaultPhysics,
-      defaultMotionProfile: defaultMotion,
-    });
-    setGeneralSaved(true);
+    setGeneralSaving(true);
+    try {
+      const res = await onUpdateWorkspace(activeWorkspace.id, {
+        ...activeWorkspace,
+        name: cleanName,
+        slug: cleanSlug,
+        description: description.trim(),
+        defaultPhysicsEngine: defaultPhysics,
+        defaultMotionProfile: defaultMotion,
+      });
+      if (res && !res.ok) {
+        setGeneralError(res.error ?? "Could not save workspace settings to Supabase.");
+        return;
+      }
+      setGeneralSaved(true);
+    } finally {
+      setGeneralSaving(false);
+    }
+  }
+
+  async function handleDeleteWorkspaceClick() {
+    setGeneralError(null);
+    const res = await onDeleteWorkspace(activeWorkspace.id);
+    if (res && !res.ok) {
+      setGeneralError(res.error ?? "Could not delete workspace.");
+    }
   }
 
   async function handleAddMemberSubmit(event: React.FormEvent) {
@@ -174,16 +213,19 @@ export function WorkspaceSettingsView({
         setMemberBusy(false);
       }
     } else {
-      onUpdateWorkspace(activeWorkspace.id, addOrUpdateWorkspaceMember(activeWorkspace, newMember));
+      await onUpdateWorkspace(
+        activeWorkspace.id,
+        addOrUpdateWorkspaceMember(activeWorkspace, newMember),
+      );
     }
 
     setInviteEmail("");
     setInviteUsername("");
     setInviteName("");
-    setMemberStatusMsg(`Added @${cleanHandle} (${ROLE_LABELS[inviteRole]})`);
+    setMemberStatusMsg(`Added @${cleanHandle} (${WORKSPACE_ROLE_LABELS[inviteRole]})`);
   }
 
-  async function handleMemberRoleChange(member: WorkspaceMember, nextRole: RbacRole) {
+  async function handleMemberRoleChange(member: WorkspaceMember, nextRole: RemoteWorkspaceRole) {
     setMemberErrorMsg(null);
     setMemberStatusMsg(null);
     const updated: WorkspaceMember = {
@@ -200,9 +242,12 @@ export function WorkspaceSettingsView({
         return;
       }
     } else {
-      onUpdateWorkspace(activeWorkspace.id, addOrUpdateWorkspaceMember(activeWorkspace, updated));
+      await onUpdateWorkspace(
+        activeWorkspace.id,
+        addOrUpdateWorkspaceMember(activeWorkspace, updated),
+      );
     }
-    setMemberStatusMsg(`Updated role for ${member.email}`);
+    setMemberStatusMsg(`Updated role for ${member.email} to ${WORKSPACE_ROLE_LABELS[nextRole]}`);
   }
 
   async function handleMemberRemove(member: WorkspaceMember) {
@@ -220,7 +265,7 @@ export function WorkspaceSettingsView({
         setMemberErrorMsg(res.error);
         return;
       }
-      onUpdateWorkspace(activeWorkspace.id, res.workspace);
+      await onUpdateWorkspace(activeWorkspace.id, res.workspace);
     }
     setMemberStatusMsg(`Removed ${member.email}`);
   }
@@ -334,6 +379,51 @@ export function WorkspaceSettingsView({
       {/* Main Content Area */}
       <div className="min-w-0 flex-1 overflow-y-auto px-8 py-7">
         <div className="mx-auto max-w-[820px] space-y-6">
+          {/* Transparent Supabase Sync Banner inside Workspace Settings */}
+          {cloudSyncStatus &&
+            (cloudSyncStatus.state === "error" || cloudSyncStatus.state === "needs_auth") && (
+              <div
+                role={cloudSyncStatus.state === "error" ? "alert" : "status"}
+                aria-label="Workspace Supabase sync status"
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                  cloudSyncStatus.state === "error"
+                    ? "border-rose-200 bg-rose-50 text-rose-900"
+                    : "border-amber-200 bg-amber-50 text-amber-950"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <CloudOff
+                    className={`h-4 w-4 shrink-0 ${
+                      cloudSyncStatus.state === "error" ? "text-rose-600" : "text-amber-600"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 break-words font-medium">{cloudSyncStatus.message}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  {cloudSyncStatus.state === "needs_auth" && onReconnectCloudSync && (
+                    <button
+                      type="button"
+                      onClick={onReconnectCloudSync}
+                      className="rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800"
+                    >
+                      Sign In &amp; Sync to Supabase
+                    </button>
+                  )}
+                  {cloudSyncStatus.state === "error" && onRetryCloudSync && (
+                    <button
+                      type="button"
+                      onClick={onRetryCloudSync}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      Retry Sync
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
           {/* TAB 1: GENERAL */}
           {activeTab === "general" && (
             <>
@@ -350,8 +440,19 @@ export function WorkspaceSettingsView({
                 </p>
               </div>
 
+              {generalError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
+                >
+                  {generalError}
+                </div>
+              )}
+
               <form
-                onSubmit={handleSaveGeneral}
+                onSubmit={(event) => {
+                  void handleSaveGeneral(event);
+                }}
                 className="space-y-4 rounded-xl border border-[#e2e5e9] bg-white p-6"
               >
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -370,6 +471,7 @@ export function WorkspaceSettingsView({
                       onChange={(event) => {
                         setName(event.target.value);
                         setGeneralSaved(false);
+                        setGeneralError(null);
                       }}
                       className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
                     />
@@ -393,6 +495,7 @@ export function WorkspaceSettingsView({
                         onChange={(event) => {
                           setSlug(event.target.value);
                           setGeneralSaved(false);
+                          setGeneralError(null);
                         }}
                         className="min-w-0 flex-1 bg-transparent px-2.5 py-2 font-mono text-xs text-[#111317] outline-none"
                       />
@@ -414,6 +517,7 @@ export function WorkspaceSettingsView({
                     onChange={(event) => {
                       setDescription(event.target.value);
                       setGeneralSaved(false);
+                      setGeneralError(null);
                     }}
                     className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
                   />
@@ -463,6 +567,7 @@ export function WorkspaceSettingsView({
                           onClick={() => {
                             setDefaultPhysics(eng.id);
                             setGeneralSaved(false);
+                            setGeneralError(null);
                           }}
                           className={`rounded-lg border p-3 text-left transition ${
                             checked
@@ -500,6 +605,7 @@ export function WorkspaceSettingsView({
                       onChange={(event) => {
                         setDefaultMotion(event.target.value as "toppra" | "s_curve" | "smooth");
                         setGeneralSaved(false);
+                        setGeneralError(null);
                       }}
                       className="mt-1.5 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-3 py-2 text-xs font-normal text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
                     >
@@ -543,9 +649,10 @@ export function WorkspaceSettingsView({
                     )}
                     <button
                       type="submit"
-                      className="rounded-lg bg-[#111317] px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+                      disabled={generalSaving}
+                      className="rounded-lg bg-[#111317] px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
                     >
-                      Save General Settings
+                      {generalSaving ? "Saving…" : "Save General Settings"}
                     </button>
                   </div>
                 </div>
@@ -585,13 +692,15 @@ export function WorkspaceSettingsView({
                   <p className="mt-0.5 text-[11px] text-rose-700/90">
                     {workspaces.length <= 1
                       ? "At least one workspace is required. Create another workspace before deleting this one."
-                      : "Removes this workspace metadata from Studio. Local robot.yaml files on disk remain untouched."}
+                      : "Removes this workspace and its remote records from Studio. Local robot.yaml files on disk remain untouched."}
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={workspaces.length <= 1}
-                  onClick={() => onDeleteWorkspace(activeWorkspace.id)}
+                  onClick={() => {
+                    void handleDeleteWorkspaceClick();
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-600 hover:text-white disabled:border-[#e2e5e9] disabled:text-slate-400 disabled:hover:bg-white"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -601,7 +710,7 @@ export function WorkspaceSettingsView({
             </>
           )}
 
-          {/* TAB 2: WORKSPACE MEMBERS & ACCESS */}
+          {/* TAB 2: WORKSPACE MEMBERS & ACCESS (Strictly 3 Roles: Owner, Admin, Member) */}
           {activeTab === "members" && (
             <>
               <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#e2e5e9] pb-4">
@@ -613,8 +722,9 @@ export function WorkspaceSettingsView({
                     Members &amp; Access ({activeWorkspace.members.length})
                   </h1>
                   <p className="mt-1 text-xs text-slate-500">
-                    Manage who has access to <strong>{activeWorkspace.name}</strong> and all
-                    machines provisioned inside this workspace.
+                    Manage who has access to <strong>{activeWorkspace.name}</strong>. Roles are
+                    strictly <strong>Owner</strong>, <strong>Admin</strong>, and{" "}
+                    <strong>Member</strong>.
                   </p>
                 </div>
                 {memberStatusMsg && (
@@ -692,14 +802,12 @@ export function WorkspaceSettingsView({
                     <select
                       id="member-invite-role"
                       value={inviteRole}
-                      onChange={(e) => setInviteRole(e.target.value as RbacRole)}
+                      onChange={(e) => setInviteRole(e.target.value as RemoteWorkspaceRole)}
                       className="mt-1 w-full rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1.5 text-xs text-[#111317] outline-none focus:border-[#111317] focus:bg-white"
                     >
                       <option value="workspace_owner">Owner</option>
                       <option value="workspace_admin">Admin</option>
-                      <option value="robotics_engineer">Robotics Engineer</option>
-                      <option value="fleet_operator">Fleet Operator</option>
-                      <option value="viewer">Read-Only Viewer</option>
+                      <option value="member">Member</option>
                     </select>
                   </div>
                   <div className="flex items-end sm:col-span-2">
@@ -716,62 +824,66 @@ export function WorkspaceSettingsView({
               </form>
 
               <div className="space-y-2.5">
-                {activeWorkspace.members.map((member) => (
-                  <div
-                    key={member.userId}
-                    aria-label={`Workspace member ${member.email}`}
-                    className="rounded-xl border border-[#e2e5e9] bg-white p-4"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-semibold text-[#111317]">
-                            {member.fullName}
-                          </span>
-                          {member.username && (
-                            <span className="font-mono text-[10.5px] text-[#2563eb]">
-                              @{member.username}
+                {activeWorkspace.members.map((member) => {
+                  const cleanRole = toWorkspaceRole(member.role);
+                  return (
+                    <div
+                      key={member.userId}
+                      aria-label={`Workspace member ${member.email}`}
+                      className="rounded-xl border border-[#e2e5e9] bg-white p-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-[#111317]">
+                              {member.fullName}
                             </span>
-                          )}
-                          <span className="font-mono text-[10.5px] text-slate-400">
-                            {member.email}
-                          </span>
+                            {member.username && (
+                              <span className="font-mono text-[10.5px] text-[#2563eb]">
+                                @{member.username}
+                              </span>
+                            )}
+                            <span className="font-mono text-[10.5px] text-slate-400">
+                              {member.email}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-mono text-[10px] text-slate-500">
+                            Workspace access · {WORKSPACE_ROLE_LABELS[cleanRole]}
+                          </p>
                         </div>
-                        <p className="mt-1 font-mono text-[10px] text-slate-500">
-                          Workspace access · {ROLE_LABELS[member.role] ?? member.role}
-                        </p>
-                      </div>
 
-                      <div className="flex items-center gap-2">
-                        <select
-                          aria-label={`Role for ${member.email}`}
-                          value={member.role}
-                          onChange={(e) => {
-                            void handleMemberRoleChange(member, e.target.value as RbacRole);
-                          }}
-                          className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-[#111317]"
-                        >
-                          <option value="workspace_owner">Owner</option>
-                          <option value="workspace_admin">Admin</option>
-                          <option value="robotics_engineer">Engineer</option>
-                          <option value="fleet_operator">Operator</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Role for ${member.email}`}
+                            value={cleanRole}
+                            onChange={(e) => {
+                              void handleMemberRoleChange(
+                                member,
+                                e.target.value as RemoteWorkspaceRole,
+                              );
+                            }}
+                            className="rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-[#111317]"
+                          >
+                            <option value="workspace_owner">Owner</option>
+                            <option value="workspace_admin">Admin</option>
+                            <option value="member">Member</option>
+                          </select>
 
-                        <button
-                          type="button"
-                          aria-label={`Remove member ${member.email}`}
-                          onClick={() => {
-                            void handleMemberRemove(member);
-                          }}
-                          className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 transition hover:bg-rose-600 hover:text-white"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
+                          <button
+                            type="button"
+                            aria-label={`Remove member ${member.email}`}
+                            onClick={() => {
+                              void handleMemberRemove(member);
+                            }}
+                            className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-600 transition hover:bg-rose-600 hover:text-white"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}

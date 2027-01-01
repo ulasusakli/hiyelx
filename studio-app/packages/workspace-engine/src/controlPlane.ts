@@ -51,12 +51,13 @@ export interface MachineHeartbeatPayload {
   readonly activeStep?: string | null;
 }
 
-export type RemoteWorkspaceRole =
-  | "workspace_owner"
-  | "workspace_admin"
-  | "robotics_engineer"
-  | "fleet_operator"
-  | "viewer";
+export type RemoteWorkspaceRole = "workspace_owner" | "workspace_admin" | "member";
+
+export interface UpdateRemoteProfilePatch {
+  readonly displayName?: string;
+  readonly username?: string;
+  readonly roleTitle?: string;
+}
 
 export interface RemoteWorkspaceRecord {
   readonly id: string;
@@ -181,6 +182,11 @@ export interface ControlPlaneRepository {
     workspaceId: string,
     patch: UpdateRemoteWorkspacePatch,
     accessToken: string,
+  ): Promise<{ readonly ok: boolean; readonly workspace?: RemoteWorkspaceRecord; readonly error?: string }>;
+  updateProfile(
+    userId: string,
+    patch: UpdateRemoteProfilePatch,
+    accessToken: string,
   ): Promise<{ readonly ok: boolean; readonly error?: string }>;
   deleteWorkspace(
     workspaceId: string,
@@ -227,6 +233,25 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 export function isUuid(value: string | null | undefined): boolean {
   return typeof value === "string" && UUID_PATTERN.test(value.trim());
+}
+
+export function extractUserIdFromJwt(token: string | null | undefined): string | null {
+  if (!token) return null;
+  const parts = token.trim().split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const jsonText =
+      typeof atob === "function"
+        ? atob(padded)
+        : Buffer.from(padded, "base64").toString("utf8");
+    const payload = JSON.parse(jsonText) as Record<string, unknown>;
+    const sub = typeof payload["sub"] === "string" ? payload["sub"].trim() : "";
+    return isUuid(sub) ? sub : null;
+  } catch {
+    return null;
+  }
 }
 
 export function generateControlPlaneUuid(): string {
@@ -341,22 +366,22 @@ function extractSupabaseError(data: Record<string, unknown>, fallback: string): 
     return "Supabase RLS policy needs migration 0003. Run supabase/migrations/0003_workspace_scoped_machines.sql in Supabase SQL Editor.";
   }
   if (/null value in column "team_id".*violates not-null constraint/i.test(text)) {
-    return "Supabase machines.team_id still has NOT NULL constraint. Run supabase/migrations/0003_workspace_scoped_machines.sql in Supabase SQL Editor.";
+    return "Supabase machines.team_id still has NOT NULL constraint. Run supabase/migrations/0004_simplify_roles_and_verify_relations.sql in Supabase SQL Editor.";
+  }
+  if (/workspace_members_role_check/i.test(text)) {
+    return "Supabase workspace_members role check needs migration 0004. Run supabase/migrations/0004_simplify_roles_and_verify_relations.sql in Supabase SQL Editor.";
+  }
+  if (/workspaces_slug_key|duplicate key.*workspaces.*slug/i.test(text)) {
+    return "That workspace URL slug is already taken. Choose another slug.";
   }
   return text || fallback;
 }
 
-function normalizeRemoteRole(raw: unknown): RemoteWorkspaceRole {
-  if (
-    raw === "workspace_owner" ||
-    raw === "workspace_admin" ||
-    raw === "robotics_engineer" ||
-    raw === "fleet_operator" ||
-    raw === "viewer"
-  ) {
+export function normalizeRemoteWorkspaceRole(raw: unknown): RemoteWorkspaceRole {
+  if (raw === "workspace_owner" || raw === "workspace_admin" || raw === "member") {
     return raw;
   }
-  return "robotics_engineer";
+  return "member";
 }
 
 function normalizeRemoteArchetype(raw: unknown): "manipulator" | "mobile" | "gimbal" | "custom" {
@@ -546,6 +571,10 @@ export class LocalPreviewControlPlane implements ControlPlaneRepository {
   }
 
   async updateWorkspace(): Promise<{ readonly ok: boolean }> {
+    return { ok: true };
+  }
+
+  async updateProfile(): Promise<{ readonly ok: boolean }> {
     return { ok: true };
   }
 
@@ -983,7 +1012,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
               return {
                 workspaceId,
                 userId,
-                role: normalizeRemoteRole(row["role"]),
+                role: normalizeRemoteWorkspaceRole(row["role"]),
                 email,
                 username,
                 displayName,
@@ -1067,7 +1096,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
                 return {
                   workspaceId,
                   userId,
-                  role: normalizeRemoteRole(row["role"]),
+                  role: normalizeRemoteWorkspaceRole(row["role"]),
                   email,
                   username,
                   displayName,
@@ -1121,9 +1150,15 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     input: CreateRemoteWorkspaceInput,
     accessToken: string,
   ): Promise<{ readonly ok: boolean; readonly workspace?: RemoteWorkspaceRecord; readonly error?: string }> {
-    try {
-      const slug = normalizeControlPlaneSlug(input.slug || input.name, "workspace");
-      const resp = await fetch(`${this.url}/rest/v1/workspaces`, {
+    if (!isUuid(input.createdBy)) {
+      return {
+        ok: false,
+        error: "Supabase user ID is missing or invalid. Sign out and sign in again to sync.",
+      };
+    }
+    const baseSlug = normalizeControlPlaneSlug(input.slug || input.name, "workspace");
+    const attemptCreate = async (slug: string) =>
+      fetch(`${this.url}/rest/v1/workspaces`, {
         method: "POST",
         headers: {
           ...this.headers(accessToken),
@@ -1139,12 +1174,31 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
           created_by: input.createdBy,
         }),
       });
+
+    try {
+      let resp = await attemptCreate(baseSlug);
       if (!resp.ok) {
-        const body = await safeParseJsonRecord(resp);
-        return {
-          ok: false,
-          error: extractSupabaseError(body, `Create workspace failed (${resp.status}).`),
-        };
+        const errBody = await safeParseJsonRecord(resp);
+        const rawErr = String(errBody["message"] ?? errBody["details"] ?? errBody["error"] ?? "");
+        if (/workspaces_slug_key|duplicate key.*slug/i.test(rawErr)) {
+          const uniqueSlug = normalizeControlPlaneSlug(
+            `${baseSlug.slice(0, 54)}-${input.id.slice(0, 6)}`,
+            "workspace",
+          );
+          resp = await attemptCreate(uniqueSlug);
+          if (!resp.ok) {
+            const retryBody = await safeParseJsonRecord(resp);
+            return {
+              ok: false,
+              error: extractSupabaseError(retryBody, `Create workspace failed (${resp.status}).`),
+            };
+          }
+        } else {
+          return {
+            ok: false,
+            error: extractSupabaseError(errBody, `Create workspace failed (${resp.status}).`),
+          };
+        }
       }
       const rows = await safeParseJson(resp);
       const first = Array.isArray(rows) ? rows[0] : rows;
@@ -1152,9 +1206,30 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         first && typeof first === "object"
           ? mapRemoteWorkspaceRow(first as Record<string, unknown>)
           : null;
+      if (!mapped) {
+        return {
+          ok: false,
+          error: "Supabase created workspace returned 0 rows. Run migration 0004 in Supabase SQL Editor.",
+        };
+      }
+      // Best-effort idempotent membership ensure (trigger `on_workspace_created` handles this after 0003/0004).
+      await fetch(`${this.url}/rest/v1/workspace_members?on_conflict=workspace_id,user_id`, {
+        method: "POST",
+        headers: {
+          ...this.headers(accessToken),
+          Prefer: "resolution=merge-duplicates",
+        },
+        body: JSON.stringify({
+          workspace_id: mapped.id,
+          user_id: input.createdBy,
+          role: "workspace_owner",
+          all_teams_access: true,
+        }),
+      }).catch(() => undefined);
+
       return {
         ok: true,
-        ...(mapped ? { workspace: mapped } : {}),
+        workspace: mapped,
       };
     } catch (err) {
       return {
@@ -1168,9 +1243,12 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
     workspaceId: string,
     patch: UpdateRemoteWorkspacePatch,
     accessToken: string,
-  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+  ): Promise<{ readonly ok: boolean; readonly workspace?: RemoteWorkspaceRecord; readonly error?: string }> {
     if (!isUuid(workspaceId)) {
-      return { ok: false, error: "Workspace ID is not synced with Supabase UUID." };
+      return {
+        ok: false,
+        error: "Workspace is not synced with Supabase yet. Click Retry Sync or Sign In first.",
+      };
     }
     const payload: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
@@ -1191,7 +1269,10 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         `${this.url}/rest/v1/workspaces?id=eq.${encodeURIComponent(workspaceId)}`,
         {
           method: "PATCH",
-          headers: this.headers(accessToken),
+          headers: {
+            ...this.headers(accessToken),
+            Prefer: "return=representation",
+          },
           body: JSON.stringify(payload),
         },
       );
@@ -1202,11 +1283,69 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
           error: extractSupabaseError(body, `Update workspace failed (${resp.status}).`),
         };
       }
-      return { ok: true };
+      const rows = await safeParseJson(resp);
+      if (Array.isArray(rows) && rows.length === 0) {
+        return {
+          ok: false,
+          error:
+            "Supabase updated 0 workspace rows. Check Owner/Admin permissions or run migration 0004.",
+        };
+      }
+      const first = Array.isArray(rows) ? rows[0] : rows;
+      const mapped =
+        first && typeof first === "object"
+          ? mapRemoteWorkspaceRow(first as Record<string, unknown>)
+          : null;
+      return {
+        ok: true,
+        ...(mapped ? { workspace: mapped } : {}),
+      };
     } catch (err) {
       return {
         ok: false,
         error: err instanceof Error ? err.message : "Network error updating workspace.",
+      };
+    }
+  }
+
+  async updateProfile(
+    userId: string,
+    patch: UpdateRemoteProfilePatch,
+    accessToken: string,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    if (!isUuid(userId)) {
+      return { ok: false, error: "Profile user ID is not a Supabase UUID." };
+    }
+    const payload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.displayName !== undefined) payload["display_name"] = patch.displayName.trim();
+    if (patch.username !== undefined) payload["username"] = patch.username.trim().toLowerCase();
+    if (patch.roleTitle !== undefined) payload["role_title"] = patch.roleTitle.trim();
+    try {
+      const resp = await fetch(
+        `${this.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
+        {
+          method: "PATCH",
+          headers: {
+            ...this.headers(accessToken),
+            Prefer: "return=representation",
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!resp.ok) {
+        const body = await safeParseJsonRecord(resp);
+        return {
+          ok: false,
+          error: extractSupabaseError(body, `Update profile failed (${resp.status}).`),
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Network error updating profile.",
       };
     }
   }
@@ -1223,7 +1362,10 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         `${this.url}/rest/v1/workspaces?id=eq.${encodeURIComponent(workspaceId)}`,
         {
           method: "DELETE",
-          headers: this.headers(accessToken),
+          headers: {
+            ...this.headers(accessToken),
+            Prefer: "return=representation",
+          },
         },
       );
       if (!resp.ok) {
@@ -1232,6 +1374,15 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
           ok: false,
           error: extractSupabaseError(body, `Delete workspace failed (${resp.status}).`),
         };
+      }
+      if (resp.status !== 204) {
+        const rows = await safeParseJson(resp);
+        if (Array.isArray(rows) && rows.length === 0) {
+          return {
+            ok: false,
+            error: "Supabase deleted 0 workspace rows. Check Owner/Admin permissions.",
+          };
+        }
       }
       return { ok: true };
     } catch (err) {
@@ -1349,7 +1500,10 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         `${this.url}/rest/v1/workspace_members?workspace_id=eq.${encodeURIComponent(workspaceId)}&user_id=eq.${encodeURIComponent(userId)}`,
         {
           method: "DELETE",
-          headers: this.headers(accessToken),
+          headers: {
+            ...this.headers(accessToken),
+            Prefer: "return=representation",
+          },
         },
       );
       if (!resp.ok) {
@@ -1358,6 +1512,15 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
           ok: false,
           error: extractSupabaseError(body, `Remove member failed (${resp.status}).`),
         };
+      }
+      if (resp.status !== 204) {
+        const rows = await safeParseJson(resp);
+        if (Array.isArray(rows) && rows.length === 0) {
+          return {
+            ok: false,
+            error: "Supabase removed 0 workspace member rows. Check Owner/Admin permissions.",
+          };
+        }
       }
       return { ok: true };
     } catch (err) {
@@ -1429,6 +1592,12 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         }
       }
       const rows = await safeParseJson(resp);
+      if (Array.isArray(rows) && rows.length === 0) {
+        return {
+          ok: false,
+          error: "Supabase saved 0 machine rows. Check workspace permissions or refresh.",
+        };
+      }
       const first = Array.isArray(rows) ? rows[0] : rows;
       const mapped =
         first && typeof first === "object"
@@ -1489,6 +1658,12 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         };
       }
       const rows = await safeParseJson(resp);
+      if (Array.isArray(rows) && rows.length === 0) {
+        return {
+          ok: false,
+          error: "Supabase updated 0 machine rows. Check workspace permissions or refresh.",
+        };
+      }
       const first = Array.isArray(rows) ? rows[0] : rows;
       const mapped =
         first && typeof first === "object"
@@ -1518,7 +1693,10 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
         `${this.url}/rest/v1/machines?id=eq.${encodeURIComponent(machineId)}`,
         {
           method: "DELETE",
-          headers: this.headers(accessToken),
+          headers: {
+            ...this.headers(accessToken),
+            Prefer: "return=representation",
+          },
         },
       );
       if (!resp.ok) {
@@ -1527,6 +1705,15 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
           ok: false,
           error: extractSupabaseError(body, `Delete machine failed (${resp.status}).`),
         };
+      }
+      if (resp.status !== 204) {
+        const rows = await safeParseJson(resp);
+        if (Array.isArray(rows) && rows.length === 0) {
+          return {
+            ok: false,
+            error: "Supabase deleted 0 machine rows. Check workspace permissions or refresh.",
+          };
+        }
       }
       return { ok: true };
     } catch (err) {

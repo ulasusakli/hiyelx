@@ -103,7 +103,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
     expect(screen.getByText("Selin Yılmaz")).toBeInTheDocument();
   });
 
-  it("operates 3-tab Workspace Settings (General, Members & Access, Workspaces) without Teams, fake Billing, or cloud Data Region", () => {
+  it("operates 3-tab Workspace Settings (General, Members & Access, Workspaces) without Teams, fake Billing, or cloud Data Region", async () => {
     render(<StudioApp />);
 
     // Decluttered UI: no top navbar Settings, no sidebar +New workspace, no Fragments Library, no pulsing runtime card
@@ -141,7 +141,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       target: { value: "HIYELX Bursa HQ" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save General Settings" }));
-    expect(screen.getByRole("status")).toHaveTextContent("Workspace settings saved");
+    expect(await screen.findByRole("status")).toHaveTextContent("Workspace settings saved");
     expect(screen.getAllByText("HIYELX Bursa HQ").length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(within(tablist).getByRole("tab", { name: /Workspaces/ }));
@@ -156,7 +156,7 @@ describe("HIYELX Studio v2.0 Platform: Auth, Workspace Settings, Flat Locations 
       target: { value: "Istanbul R&D Cell" },
     });
     fireEvent.click(within(createDialog).getByRole("button", { name: "Create Workspace" }));
-    expect(screen.getByText("Workspaces (2)")).toBeInTheDocument();
+    expect(await screen.findByText("Workspaces (2)")).toBeInTheDocument();
     expect(
       screen.getByRole("heading", { level: 3, name: "Istanbul R&D Cell" }),
     ).toBeInTheDocument();

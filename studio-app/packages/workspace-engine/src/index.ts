@@ -18,6 +18,7 @@ export type AuthProviderKind = "local" | "google" | "email";
 export type RbacRole =
   | "workspace_owner"
   | "workspace_admin"
+  | "member"
   | "robotics_engineer"
   | "fleet_operator"
   | "viewer"
@@ -1227,6 +1228,14 @@ const ROLE_PERMISSIONS: Readonly<Record<RbacRole, ReadonlySet<RbacAction>>> = {
     "publish_community",
     "promote_staging",
     "promote_stable",
+    "observe_replay",
+    "trigger_safe_stop",
+  ]),
+  member: new Set<RbacAction>([
+    "edit_config",
+    "run_simulation",
+    "publish_community",
+    "promote_staging",
     "observe_replay",
     "trigger_safe_stop",
   ]),

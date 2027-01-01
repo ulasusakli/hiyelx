@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SupabaseControlPlane,
   createMachineRecord,
+  extractUserIdFromJwt,
   isUuid,
   normalizeControlPlaneSlug,
   parseSupabaseOAuthHash,
@@ -11,6 +12,8 @@ import {
 } from "@hiyelx/workspace-engine";
 import { StudioApp } from "../../apps/desktop/src/app/StudioApp.tsx";
 import { ProjectsHubView } from "../../features/projects/ProjectsHubView.tsx";
+import { WorkspaceSettingsView } from "../../features/workspace/WorkspaceSettingsView.tsx";
+import { WorkspaceOnboardingModal } from "../../features/workspace/WorkspaceOnboardingModal.tsx";
 import { useStudioUiStore } from "../../features/shell/uiStore.ts";
 import {
   buildWorkspacesAndLocationsFromRemoteSnapshot,
@@ -286,19 +289,218 @@ describe("Supabase Control Plane: Workspaces, Workspace Members & Machines CRUD"
 
     // Non-existent user fails closed with helpful message
     const missingMember = await cp.upsertWorkspaceMember(
-      { workspaceId: WS_UUID, email: "missing@hiyelx.com", role: "robotics_engineer" },
+      { workspaceId: WS_UUID, email: "missing@hiyelx.com", role: "member" },
       FAKE_JWT,
     );
     expect(missingMember.ok).toBe(false);
     expect(missingMember.error).toContain("No HIYELX account found");
 
-    // Existing user upserts cleanly into workspace_members
+    // Existing user upserts cleanly into workspace_members with simplified `member` role
     const addedMember = await cp.upsertWorkspaceMember(
-      { workspaceId: WS_UUID, email: "selin@hiyelx.com", role: "robotics_engineer" },
+      { workspaceId: WS_UUID, email: "selin@hiyelx.com", role: "member" },
       FAKE_JWT,
     );
     expect(addedMember.ok).toBe(true);
     expect(addedMember.member?.username).toBe("selin");
+    expect(addedMember.member?.role).toBe("member");
+  });
+
+  it("verifies affected rows on workspace create/update/delete (zero silent no-ops), retries duplicate workspace slugs, and extracts Supabase UUID from JWT", async () => {
+    const jwtPayload = btoa(JSON.stringify({ sub: USER_UUID, role: "authenticated" }))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const validJwt = `eyJhbGciOiJIUzI1NiJ9.${jwtPayload}.sig`;
+    expect(extractUserIdFromJwt(validJwt)).toBe(USER_UUID);
+
+    let wsCreateAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? init.body : undefined;
+
+        if (url.endsWith("/rest/v1/workspaces") && method === "POST") {
+          wsCreateAttempts += 1;
+          if (wsCreateAttempts === 1) {
+            return jsonResponse(
+              { code: "23505", message: 'duplicate key value violates unique constraint "workspaces_slug_key"' },
+              409,
+            );
+          }
+          const parsed = JSON.parse(body ?? "{}") as Record<string, unknown>;
+          return jsonResponse([
+            {
+              ...parsed,
+              created_at: "2026-12-27T00:00:00Z",
+              updated_at: "2026-12-27T00:00:00Z",
+            },
+          ]);
+        }
+        if (url.includes("/rest/v1/workspace_members?on_conflict=workspace_id,user_id")) {
+          return jsonResponse([]);
+        }
+        if (url.includes(`/rest/v1/workspaces?id=eq.${WS_UUID}`) && method === "PATCH") {
+          const parsed = JSON.parse(body ?? "{}") as Record<string, unknown>;
+          // Simulate RLS returning 0 rows on "Blocked Name"
+          if (parsed["name"] === "Blocked Name") {
+            return jsonResponse([]);
+          }
+          return jsonResponse([
+            {
+              id: WS_UUID,
+              name: parsed["name"],
+              slug: parsed["slug"] ?? "ulas-lab",
+              description: parsed["description"] ?? "",
+              default_physics_engine: parsed["default_physics_engine"] ?? "kinematic",
+              default_motion_profile: parsed["default_motion_profile"] ?? "toppra",
+              created_by: USER_UUID,
+              created_at: "2026-12-27T00:00:00Z",
+              updated_at: "2026-12-27T00:00:00Z",
+            },
+          ]);
+        }
+        if (url.includes(`/rest/v1/workspaces?id=eq.${WS_UUID}`) && method === "DELETE") {
+          return jsonResponse([]);
+        }
+        return jsonResponse([]);
+      }),
+    );
+
+    const cp = new SupabaseControlPlane({
+      url: "https://demo-ref.supabase.co",
+      anonKey: "sb_publishable_demo_key_1234567890",
+      enabled: true,
+    });
+
+    const created = await cp.createWorkspace(
+      {
+        id: WS_UUID,
+        name: "My Robotics Lab",
+        slug: "my-robotics-lab",
+        defaultPhysicsEngine: "mujoco",
+        defaultMotionProfile: "toppra",
+        createdBy: USER_UUID,
+      },
+      validJwt,
+    );
+    expect(created.ok).toBe(true);
+    expect(wsCreateAttempts).toBe(2);
+    expect(created.workspace?.slug).toMatch(/^my-robotics-lab-/);
+
+    // PATCH returning 0 rows MUST fail closed (never claim saved!)
+    const blockedUpdate = await cp.updateWorkspace(WS_UUID, { name: "Blocked Name" }, validJwt);
+    expect(blockedUpdate.ok).toBe(false);
+    expect(blockedUpdate.error).toContain("0 workspace rows");
+
+    // PATCH returning updated row succeeds with authoritative representation
+    const okUpdate = await cp.updateWorkspace(WS_UUID, { name: "Renamed Lab", slug: "renamed-lab" }, validJwt);
+    expect(okUpdate.ok).toBe(true);
+    expect(okUpdate.workspace?.name).toBe("Renamed Lab");
+
+    // DELETE returning 0 rows MUST fail closed
+    const blockedDel = await cp.deleteWorkspace(WS_UUID, validJwt);
+    expect(blockedDel.ok).toBe(false);
+    expect(blockedDel.error).toContain("0 workspace rows");
+  });
+
+  it("exposes strictly 3 Workspace roles (Owner, Admin, Member) and surfaces Supabase errors fail-closed in Workspace Settings and Create Workspace modal", async () => {
+    const ws = {
+      id: WS_UUID,
+      name: "Ulas Workspace",
+      slug: "ulas-ws",
+      description: "Robotics lab",
+      planTier: "local" as const,
+      dataRegion: "local-only" as const,
+      seatLimit: 10,
+      invitePolicy: "post_seed_locked" as const,
+      defaultPhysicsEngine: "kinematic" as const,
+      defaultMotionProfile: "toppra" as const,
+      billing: {
+        planName: "Pre-Seed",
+        billingEmail: "ulas@hiyelx.com",
+        companyName: "HIYELX",
+        taxId: "",
+        country: "TR",
+        monthlyUsd: 0,
+        paymentStatus: "preseed_free" as const,
+        cardLast4: null,
+      },
+      createdAt: "2026-12-27T00:00:00Z",
+      members: [
+        {
+          userId: USER_UUID,
+          username: "ulas",
+          fullName: "Ulas",
+          email: "ulas@hiyelx.com",
+          role: "workspace_owner" as const,
+          locationScopeId: null,
+          allTeamsAccess: true,
+        },
+      ],
+    };
+
+    const onUpdateWorkspace = vi.fn(async () => ({
+      ok: false as const,
+      error: "Supabase updated 0 workspace rows.",
+    }));
+
+    render(
+      <WorkspaceSettingsView
+        initialTab="general"
+        activeWorkspace={ws}
+        workspaces={[ws]}
+        machines={{}}
+        fragments={[]}
+        currentUser={null}
+        onUpdateWorkspace={onUpdateWorkspace}
+        onDeleteWorkspace={vi.fn()}
+        onSelectWorkspace={vi.fn()}
+        onOpenCreateWorkspace={vi.fn()}
+        onBackToFleet={vi.fn()}
+      />,
+    );
+
+    // Failed Supabase workspace update MUST show error and MUST NOT show fake saved confirmation
+    fireEvent.change(screen.getByLabelText("Workspace Name"), { target: { value: "New Name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save General Settings" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Supabase updated 0 workspace rows.");
+    expect(screen.queryByText("Workspace settings saved")).not.toBeInTheDocument();
+
+    // Switch to Members & Access -> strictly 3 roles (Owner, Admin, Member)
+    fireEvent.click(screen.getByRole("tab", { name: /Members & Access/ }));
+    const inviteRoleSelect = screen.getByLabelText("Role");
+    const inviteOptions = within(inviteRoleSelect)
+      .getAllByRole("option")
+      .map((opt) => opt.textContent?.trim());
+    expect(inviteOptions).toEqual(["Owner", "Admin", "Member"]);
+
+    const memberRoleSelect = screen.getByLabelText("Role for ulas@hiyelx.com");
+    const memberOptions = within(memberRoleSelect)
+      .getAllByRole("option")
+      .map((opt) => opt.textContent?.trim());
+    expect(memberOptions).toEqual(["Owner", "Admin", "Member"]);
+
+    // Create Workspace modal stays open and shows exact Supabase error on failure
+    const onClose = vi.fn();
+    render(
+      <WorkspaceOnboardingModal
+        open={true}
+        onClose={onClose}
+        onCreateWorkspace={async () => ({
+          ok: false,
+          error: "Supabase session missing.",
+        })}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Create Workspace" });
+    fireEvent.change(within(dialog).getByLabelText("Workspace Name"), {
+      target: { value: "Bursa Lab" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Workspace" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Supabase session missing.");
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("backfills pre-existing local non-UUID machines into Supabase while respecting remote deletions of synced UUID machines", () => {
