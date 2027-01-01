@@ -74,9 +74,18 @@ jobs:
     name: HIYELX Forge Physics Gate (MuJoCo)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      TMPDIR: /tmp
+      MUJOCO_GL: osmesa
+      PYOPENGL_PLATFORM: osmesa
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
+
+      - name: Install headless OSMesa OpenGL libraries
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends libosmesa6 libgl1
 
       - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@v10.2.0
@@ -99,6 +108,7 @@ jobs:
           tests/unit/design/test_robot_design_and_library.py
           tests/unit/design/test_verified_hub_twins.py
           tests/unit/motion/test_frame_aware_motion.py
+          tests/unit/test_sprint2_proof_packs.py
 
   studio-app:
     name: HIYELX Studio (${{ matrix.os }})

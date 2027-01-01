@@ -10,7 +10,9 @@ after every randomized render.
 from __future__ import annotations
 
 import asyncio
+import os
 import struct
+import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -202,14 +204,30 @@ def _quat_mul_wxyz(
     return (w / norm, x / norm, y / norm, z / norm)
 
 
+def _ensure_safe_gl_environment() -> None:
+    """Fail closed before invoking GLFW on headless Linux where glfwInit() can hang."""
+    if not sys.platform.startswith("linux"):
+        return
+    gl_backend = os.environ.get("MUJOCO_GL", "").strip().lower()
+    if gl_backend in {"osmesa", "egl"}:
+        return
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return
+    raise ForgeCameraRenderError(
+        "Headless Linux detected without DISPLAY/WAYLAND_DISPLAY and without "
+        "MUJOCO_GL=osmesa or MUJOCO_GL=egl; refusing to invoke GLFW offscreen context."
+    )
+
+
 class MuJoCoOffscreenRenderBackend:
-    """Local GPU/EGL/Metal offscreen MuJoCo RGB-D renderer with exact DR restoration."""
+    """Local GPU/EGL/Metal/OSMesa offscreen MuJoCo RGB-D renderer with exact DR restoration."""
 
     def __init__(self, scene_source: ForgeSceneSource) -> None:
         self._source = scene_source
         self._renderer: Any | None = None
         self._cached_model_id: int | None = None
         self._cached_dims: tuple[int, int] | None = None
+        self._cached_thread_id: int | None = None
 
     def _ensure_renderer_locked(self, mj: Any, model: Any, width: int, height: int) -> Any:
         offwidth = int(model.vis.global_.offwidth)
@@ -219,11 +237,14 @@ class MuJoCoOffscreenRenderBackend:
                 f"requested camera resolution {width}x{height} exceeds compiled MJCF "
                 f"offscreen framebuffer {offwidth}x{offheight}"
             )
+        _ensure_safe_gl_environment()
         model_id = id(model)
+        thread_id = threading.get_ident()
         if (
             self._renderer is not None
             and self._cached_model_id == model_id
             and self._cached_dims == (width, height)
+            and self._cached_thread_id == thread_id
         ):
             return self._renderer
 
@@ -232,11 +253,13 @@ class MuJoCoOffscreenRenderBackend:
             self._renderer = mj.Renderer(model, height=height, width=width)
             self._cached_model_id = model_id
             self._cached_dims = (width, height)
+            self._cached_thread_id = thread_id
             return self._renderer
         except Exception as exc:
             self._renderer = None
             self._cached_model_id = None
             self._cached_dims = None
+            self._cached_thread_id = None
             raise ForgeCameraRenderError(
                 f"failed to initialize MuJoCo offscreen GPU renderer ({width}x{height}): {exc}"
             ) from exc
@@ -251,6 +274,7 @@ class MuJoCoOffscreenRenderBackend:
                 self._renderer = None
                 self._cached_model_id = None
                 self._cached_dims = None
+                self._cached_thread_id = None
 
     def close(self) -> None:
         with self._source.render_lock:

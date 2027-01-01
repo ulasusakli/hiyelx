@@ -29,6 +29,9 @@ from hiyelx.simulation import (
     compute_pinhole_intrinsics,
     is_mujoco_available,
 )
+from hiyelx.simulation.forge.camera import (
+    _ensure_safe_gl_environment,  # pyright: ignore[reportPrivateUsage]
+)
 
 
 async def _vendor_neutral_camera_app(camera: Camera) -> tuple[CameraFrame, CameraFrame]:
@@ -63,6 +66,27 @@ def test_forge_camera_config_and_dr_validation() -> None:
         CameraDomainRandomizationSpec(depth_dropout_prob=0.99)
     with pytest.raises(ForgeCameraError):
         CameraDomainRandomizationSpec(rgb_noise_std=-1.0)
+
+
+def test_headless_linux_gl_guard_fails_closed_without_osmesa_or_egl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("hiyelx.simulation.forge.camera.sys.platform", "linux")
+    monkeypatch.delenv("MUJOCO_GL", raising=False)
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    with pytest.raises(ForgeCameraRenderError, match="MUJOCO_GL=osmesa"):
+        _ensure_safe_gl_environment()
+
+    monkeypatch.setenv("MUJOCO_GL", "osmesa")
+    _ensure_safe_gl_environment()
+
+    monkeypatch.setenv("MUJOCO_GL", "egl")
+    _ensure_safe_gl_environment()
+
+    monkeypatch.delenv("MUJOCO_GL", raising=False)
+    monkeypatch.setenv("DISPLAY", ":99")
+    _ensure_safe_gl_environment()
 
 
 def test_mjcf_compiler_emits_design_vision_mounts_explicit_cameras_and_lights(
