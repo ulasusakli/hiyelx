@@ -244,7 +244,7 @@ tasks:
   - CTR-004
   - CTR-005
   milestone: M2
-  status: todo
+  status: done
   priority: P0
   owner: '@ulasusakli'
   exit_criteria: Single reproducible script/CLI proves SO-101 & UR5e 500 Hz Forge DR CI (20 seeds), 50
@@ -263,7 +263,7 @@ tasks:
   - CTR-004
   - CTR-008
   milestone: M2
-  status: todo
+  status: done
   priority: P1
   owner: '@ulasusakli'
   exit_criteria: Repeatable commissioning run archives loop jitter p50/p99, reverse-DAG safe_stop latency,

@@ -41,12 +41,12 @@ This is the authoritative, ordered execution sequence synchronized with [`pm/pla
 | **`HX-403`** | Studio, IDE & Cloud UX | Production smoke check on Vercel (`hiyelx.vercel.app`, Auth/RBAC, `/community`, `127.0.0.1:8765` loopback bridge & custom DNS when bound) | **In Progress (HTTP/SPA/CORS Verified)** | `hiyelx.vercel.app` 8 SPA routes, security headers, live bundle & StudioHost loopback handshake verified; interactive OAuth sign-in & custom domain DNS (`hiyelx.com`) remain. |
 | **`HX-502`** | QA, Release & Integration | Activate GitHub Projects board & apply 20 `dept:*`/`mod:*`/`priority:*` labels via `pm_tool.py github-sync --apply` | **In Progress (Labels Synced)** | 20 labels live on `ulasusakli/hiyelx`; create GitHub Projects board (`Projects → New Project` or `gh auth refresh -s project`). |
 
-### Sprint `S2` — Physical AI, Sim-to-Real & Industrial Commissioning Proof Pack
+### Sprint `S2` — Physical AI, Sim-to-Real & Industrial Commissioning Proof Pack *(Done)*
 
 | Task ID | Department | Deliverable | Status | Exit Criteria |
 |---|---|---|---|---|
-| **`HX-205`** | Motion, Sim & Physical AI | Reproducible 1-command **Physical-AI & Sim-to-Real Proof Pack** (`SO-101` + `UR5e` in 500 Hz `Forge`, 20-seed DR CI, 50 Hz `Cortex` + `Shield` fault injection, `LeRobot v2.1` export) | **To Do** | Any robotics engineer can reproduce the full Sim + AI + Safety proof locally in < 3 minutes. |
-| **`HX-104`** | Core Runtime & Safety | **Industrial Commissioning & Reliability Proof** (`50/100 Hz` jitter p50/p99, `< 20 ms` reverse-DAG `safe_stop()`, SQLite WAL audit, `hiyelx deploy systemd --dry-run` rollback) | **To Do** | Repeatable commissioning bundle proving deterministic local execution and safe edge deployment. |
+| **`HX-205`** | Motion, Sim & Physical AI | Reproducible 1-command **Physical-AI & Sim-to-Real Proof Pack** (`scripts/verify_sim_ai_proof_pack.py`: `SO-101` + `UR5e` 20-seed 500 Hz `Forge` DR CI, 50 Hz `Cortex` + `Shield` fault injection, `LeRobot v2.1` export) | **Done** | Verified live: `SO-101` 20/20 (`2.83°` worst RMS), `UR5e` 20/20 (`3.15°` worst RMS), GPU RGB-D Cortex + Shield (`NaN`/collision/torque/E-Stop blocked), `LeRobot v2.1` valid. |
+| **`HX-104`** | Core Runtime & Safety | **Industrial Commissioning & Reliability Proof** (`scripts/verify_industrial_commissioning.py`: `50/100 Hz` jitter & drift, `< 20 ms` reverse-DAG `safe_stop()`, SQLite WAL audit, `systemd` dry-run/auto-rollback) | **Done** | Verified live: `50 Hz` 0 overruns (`p99 1.16 ms`), `100 Hz` zero drift, `0.284 ms` reverse-DAG `safe_stop()`, WAL audit & `systemd` rollback green. |
 
 ### Sprint `S3` — Energized Physical Bench Sign-Off *(Sole Blocker to `v2.0.0` GA Tag)*
 

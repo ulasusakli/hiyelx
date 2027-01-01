@@ -1,6 +1,6 @@
 # HIYELX Pre-Seed — Engineering Governance & Project Management Brief
 
-> **Auto-generated from `pm/*.yaml`** · Verified `2027-01-01 17:40 UTC` · Track: **v2.0.0 Pre-Seed GA**
+> **Auto-generated from `pm/*.yaml`** · Verified `2027-01-01 17:47 UTC` · Track: **v2.0.0 Pre-Seed GA**
 
 **North Star:** *Change the hardware, not the application.*
 
@@ -8,7 +8,7 @@
 
 | Governance Metric | Current Value | Verification Mechanism |
 |---|---|---|
-| **Pre-Seed GA Readiness (`M0–M2`)** | **47%** (`9/19` deliverables) | `pm/plan.yaml` + CI quality gates |
+| **Pre-Seed GA Readiness (`M0–M2`)** | **58%** (`11/19` deliverables) | `pm/plan.yaml` + CI quality gates |
 | **Cross-Module Contract Alignment** | **90%** (`9/10` verified) | `pm_tool.py check` (DAG + path + test checks) |
 | **Organizational Coverage** | **6 Departments** / **11 Modules** | Bidirectional Git ownership + GitHub labels |
 | **Active Blockers** | **2 gated items** | Explicitly gated on energized SO-101 physical bench proof |
@@ -38,8 +38,8 @@ flowchart LR
 
 | Department | Owned Modules | Progress | GitHub Label | Pre-Seed Pitch Focus |
 |---|---|---|---|---|
-| **Core Runtime & Safety** | HIYELX Kernel, HIYELX Shield, HIYELX Ledger, HIYELX SDK & CLI | `75%` (3/4) | `dept:core-runtime` | Single local-first execution authority with deterministic safety gating and zero ROS 2 boilerplate. |
-| **Motion, Sim & Physical AI** | HIYELX Motion, HIYELX Pulse & Forge, HIYELX Cortex | `50%` (2/4) | `dept:sim-ai` | Built-in 500 Hz MuJoCo Sim-to-Real CI and vendor-neutral Physical-AI execution loop. |
+| **Core Runtime & Safety** | HIYELX Kernel, HIYELX Shield, HIYELX Ledger, HIYELX SDK & CLI | `100%` (4/4) | `dept:core-runtime` | Single local-first execution authority with deterministic safety gating and zero ROS 2 boilerplate. |
+| **Motion, Sim & Physical AI** | HIYELX Motion, HIYELX Pulse & Forge, HIYELX Cortex | `75%` (3/4) | `dept:sim-ai` | Built-in 500 Hz MuJoCo Sim-to-Real CI and vendor-neutral Physical-AI execution loop. |
 | **Hardware, HAL & Hub** | HIYELX Bridge (HAL v2), HIYELX Hub | `50%` (1/2) | `dept:hardware-hub` | True hardware portability proven on real desktop arms (SO-101 & XL430) with signed Hub twins. |
 | **Studio, IDE & Cloud UX** | HIYELX Studio, HIYELX Cloud (v3.0 Target) | `67%` (2/3) | `dept:studio-ux` | Live Vercel-hosted & wheel-bundled 3D developer workbench bridging IDE code and real hardware. |
 | **QA, Release & Cross-Module Integration** | Cross-Cutting | `33%` (1/3) | `dept:qa-release` | Disciplined engineering governance, automated contract gates, and audit-ready release hygiene. |
@@ -64,7 +64,6 @@ Every critical boundary across HIYELX Runtime, Studio (Vercel), and Hub is track
 
 ## 4. Active Pre-Seed GA Critical Path (`P0`)
 
-- **`HX-205` [todo] (S2: Sim & AI Proof)** — Publish reproducible 1-command Physical-AI & Sim-to-Real Proof Pack (Forge 500 Hz + Cortex + Shield + LeRobot v2.1)
 - **`HX-302` [todo] (S3: Hardware Gate)** — Execute energized physical SO-101 & XL430 bench parity sign-off (pytest -m hardware)
 - **`HX-203` [blocked] (S3: Hardware Gate)** — Run calibrated SO-101 HIL RMSE benchmark & publish measured Sim-to-Real report *(Blocker: Waiting on energized physical SO-101 bench trace capture (HX-302).)*
 - **`HX-503` [blocked] (S4: GA & Pre-Seed)** — Tag v2.0.0 GA & verify OIDC PyPI wheel + bundled Studio clean-install release *(Blocker: Requires energized bench sign-off (HX-302) and HIL RMSE proof (HX-203) before tagging v2.0.0.)*

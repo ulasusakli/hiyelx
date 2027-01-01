@@ -4,7 +4,7 @@
     "north_star": "Change the hardware, not the application.",
     "active_release_track": "v2.0.0 Pre-Seed GA",
     "seed_release_track": "v3.0.0 Seed Platform",
-    "generated_at": "2027-01-01 17:40 UTC"
+    "generated_at": "2027-01-01 17:47 UTC"
   },
   "metrics": {
     "total_departments": 6,
@@ -14,12 +14,12 @@
     "contract_alignment_pct": 90,
     "total_tasks": 22,
     "ga_total": 19,
-    "ga_done": 9,
-    "ga_readiness_pct": 47,
+    "ga_done": 11,
+    "ga_readiness_pct": 58,
     "status_counts": {
-      "done": 9,
+      "done": 11,
       "in_progress": 3,
-      "todo": 5,
+      "todo": 3,
       "blocked": 2,
       "deferred": 3
     }
@@ -28,20 +28,20 @@
     "dept-core": {
       "total": 4,
       "active_total": 4,
-      "done": 3,
+      "done": 4,
       "in_progress": 0,
       "blocked": 0,
-      "todo": 1,
-      "progress_pct": 75
+      "todo": 0,
+      "progress_pct": 100
     },
     "dept-ai-sim": {
       "total": 5,
       "active_total": 4,
-      "done": 2,
+      "done": 3,
       "in_progress": 0,
       "blocked": 1,
-      "todo": 1,
-      "progress_pct": 50
+      "todo": 0,
+      "progress_pct": 75
     },
     "dept-hardware": {
       "total": 3,
@@ -1221,7 +1221,7 @@
         "CTR-005"
       ],
       "milestone": "M2",
-      "status": "todo",
+      "status": "done",
       "priority": "P0",
       "owner": "@ulasusakli",
       "exit_criteria": "Single reproducible script/CLI proves SO-101 & UR5e 500 Hz Forge DR CI (20 seeds), 50 Hz Cortex policy with Shield fault blocks, and valid LeRobot v2.1 export.",
@@ -1244,7 +1244,7 @@
         "CTR-008"
       ],
       "milestone": "M2",
-      "status": "todo",
+      "status": "done",
       "priority": "P1",
       "owner": "@ulasusakli",
       "exit_criteria": "Repeatable commissioning run archives loop jitter p50/p99, reverse-DAG safe_stop latency, SQLite WAL audit log, and systemd dry-run/rollback report.",
