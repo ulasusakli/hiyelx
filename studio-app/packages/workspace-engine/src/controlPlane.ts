@@ -63,7 +63,7 @@ export interface RemoteWorkspaceRecord {
   readonly name: string;
   readonly slug: string;
   readonly description: string;
-  readonly defaultSimEngine: "pulse_50hz" | "forge_500hz";
+  readonly defaultPhysicsEngine: "kinematic" | "mujoco";
   readonly defaultMotionProfile: "toppra" | "s_curve" | "smooth";
   readonly createdBy: string | null;
   readonly createdAt: string;
@@ -111,7 +111,7 @@ export interface CreateRemoteWorkspaceInput {
   readonly name: string;
   readonly slug: string;
   readonly description?: string;
-  readonly defaultSimEngine: "pulse_50hz" | "forge_500hz";
+  readonly defaultPhysicsEngine: "kinematic" | "mujoco";
   readonly defaultMotionProfile: "toppra" | "s_curve" | "smooth";
   readonly createdBy: string;
 }
@@ -120,7 +120,7 @@ export interface UpdateRemoteWorkspacePatch {
   readonly name?: string;
   readonly slug?: string;
   readonly description?: string;
-  readonly defaultSimEngine?: "pulse_50hz" | "forge_500hz";
+  readonly defaultPhysicsEngine?: "kinematic" | "mujoco";
   readonly defaultMotionProfile?: "toppra" | "s_curve" | "smooth";
 }
 
@@ -378,7 +378,9 @@ function mapRemoteWorkspaceRow(row: Record<string, unknown>): RemoteWorkspaceRec
     typeof row["slug"] === "string" && row["slug"].trim()
       ? row["slug"].trim()
       : normalizeControlPlaneSlug(name, "workspace");
-  const defaultSimEngine = row["default_sim_engine"] === "forge_500hz" ? "forge_500hz" : "pulse_50hz";
+  const rawEngine = row["default_physics_engine"];
+  const defaultPhysicsEngine: "kinematic" | "mujoco" =
+    rawEngine === "mujoco" ? "mujoco" : "kinematic";
   const rawMotion = row["default_motion_profile"];
   const defaultMotionProfile =
     rawMotion === "s_curve" || rawMotion === "smooth" ? rawMotion : "toppra";
@@ -387,7 +389,7 @@ function mapRemoteWorkspaceRow(row: Record<string, unknown>): RemoteWorkspaceRec
     name,
     slug,
     description: typeof row["description"] === "string" ? row["description"] : "",
-    defaultSimEngine,
+    defaultPhysicsEngine,
     defaultMotionProfile,
     createdBy: typeof row["created_by"] === "string" ? row["created_by"] : null,
     createdAt:
@@ -884,11 +886,11 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
       const headers = this.headers(accessToken);
       const [wsResp, memResp, machResp, teamResp] = await Promise.all([
         fetch(
-          `${this.url}/rest/v1/workspaces?select=id,name,slug,description,default_sim_engine,default_motion_profile,created_by,created_at,updated_at&order=created_at.asc`,
+          `${this.url}/rest/v1/workspaces?select=id,name,slug,description,default_physics_engine,default_motion_profile,created_by,created_at,updated_at&order=created_at.asc`,
           { method: "GET", headers },
         ),
         fetch(
-          `${this.url}/rest/v1/workspace_members?select=workspace_id,user_id,role,created_at,profiles(email,username,display_name)&order=created_at.asc`,
+          `${this.url}/rest/v1/workspace_members?select=workspace_id,user_id,role,joined_at,profile:profiles!workspace_members_user_id_fkey(email,username,display_name)&order=joined_at.asc`,
           { method: "GET", headers },
         ),
         fetch(
@@ -963,7 +965,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
                 typeof row["workspace_id"] === "string" ? row["workspace_id"].trim() : "";
               const userId = typeof row["user_id"] === "string" ? row["user_id"].trim() : "";
               if (!workspaceId || !userId) return null;
-              const profRaw = row["profiles"];
+              const profRaw = row["profile"] ?? row["profiles"];
               const prof =
                 profRaw && typeof profRaw === "object" && !Array.isArray(profRaw)
                   ? (profRaw as Record<string, unknown>)
@@ -986,9 +988,11 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
                 username,
                 displayName,
                 joinedAt:
-                  typeof row["created_at"] === "string"
-                    ? row["created_at"]
-                    : new Date().toISOString(),
+                  typeof row["joined_at"] === "string"
+                    ? row["joined_at"]
+                    : typeof row["created_at"] === "string"
+                      ? row["created_at"]
+                      : new Date().toISOString(),
               };
             })
             .filter((m): m is RemoteWorkspaceMemberRecord => m !== null);
@@ -1006,6 +1010,75 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
             error: extractSupabaseError(memErr, "Failed to load workspace members."),
             requiresMigration0003: true,
           };
+        }
+        // Fallback: plain workspace_members + profiles batch lookup if FK embed name differs
+        const plainMemResp = await fetch(
+          `${this.url}/rest/v1/workspace_members?select=workspace_id,user_id,role,joined_at&order=joined_at.asc`,
+          { method: "GET", headers },
+        ).catch(() => null);
+        if (plainMemResp && plainMemResp.ok) {
+          const plainRows = await safeParseJson(plainMemResp);
+          if (Array.isArray(plainRows)) {
+            const validRows = plainRows.filter(
+              (r): r is Record<string, unknown> => Boolean(r && typeof r === "object"),
+            );
+            const userIds = Array.from(
+              new Set(
+                validRows
+                  .map((r) => (typeof r["user_id"] === "string" ? r["user_id"].trim() : ""))
+                  .filter((id) => isUuid(id)),
+              ),
+            );
+            const profilesById = new Map<string, Record<string, unknown>>();
+            if (userIds.length > 0) {
+              const profResp = await fetch(
+                `${this.url}/rest/v1/profiles?select=id,email,username,display_name&id=in.(${userIds.join(",")})`,
+                { method: "GET", headers },
+              ).catch(() => null);
+              if (profResp && profResp.ok) {
+                const profRows = await safeParseJson(profResp);
+                if (Array.isArray(profRows)) {
+                  for (const pr of profRows) {
+                    if (pr && typeof pr === "object" && typeof (pr as Record<string, unknown>)["id"] === "string") {
+                      profilesById.set(
+                        String((pr as Record<string, unknown>)["id"]).trim(),
+                        pr as Record<string, unknown>,
+                      );
+                    }
+                  }
+                }
+              }
+            }
+            members = validRows
+              .map((row): RemoteWorkspaceMemberRecord | null => {
+                const workspaceId =
+                  typeof row["workspace_id"] === "string" ? row["workspace_id"].trim() : "";
+                const userId = typeof row["user_id"] === "string" ? row["user_id"].trim() : "";
+                if (!workspaceId || !userId) return null;
+                const prof = profilesById.get(userId) ?? {};
+                const email =
+                  typeof prof["email"] === "string" ? prof["email"].trim().toLowerCase() : "";
+                const username =
+                  typeof prof["username"] === "string" ? prof["username"].trim().toLowerCase() : "";
+                const displayName =
+                  typeof prof["display_name"] === "string" && prof["display_name"].trim()
+                    ? prof["display_name"].trim()
+                    : username || email.split("@")[0] || "Workspace Member";
+                return {
+                  workspaceId,
+                  userId,
+                  role: normalizeRemoteRole(row["role"]),
+                  email,
+                  username,
+                  displayName,
+                  joinedAt:
+                    typeof row["joined_at"] === "string"
+                      ? row["joined_at"]
+                      : new Date().toISOString(),
+                };
+              })
+              .filter((m): m is RemoteWorkspaceMemberRecord => m !== null);
+          }
         }
       }
 
@@ -1061,7 +1134,7 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
           name: input.name.trim() || "Workspace",
           slug,
           description: input.description ?? "",
-          default_sim_engine: input.defaultSimEngine,
+          default_physics_engine: input.defaultPhysicsEngine,
           default_motion_profile: input.defaultMotionProfile,
           created_by: input.createdBy,
         }),
@@ -1107,8 +1180,8 @@ export class SupabaseControlPlane implements ControlPlaneRepository {
       payload["slug"] = normalizeControlPlaneSlug(patch.slug, "workspace");
     }
     if (patch.description !== undefined) payload["description"] = patch.description;
-    if (patch.defaultSimEngine !== undefined) {
-      payload["default_sim_engine"] = patch.defaultSimEngine;
+    if (patch.defaultPhysicsEngine !== undefined) {
+      payload["default_physics_engine"] = patch.defaultPhysicsEngine;
     }
     if (patch.defaultMotionProfile !== undefined) {
       payload["default_motion_profile"] = patch.defaultMotionProfile;

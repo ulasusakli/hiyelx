@@ -2580,8 +2580,8 @@ function StudioWorkbench() {
             name: bundle.workspace.name,
             slug: normalizeControlPlaneSlug(bundle.workspace.slug, "workspace"),
             description: bundle.workspace.description,
-            defaultSimEngine:
-              bundle.workspace.defaultPhysicsEngine === "mujoco" ? "forge_500hz" : "pulse_50hz",
+            defaultPhysicsEngine:
+              bundle.workspace.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic",
             defaultMotionProfile: bundle.workspace.defaultMotionProfile,
             createdBy: owner.userId,
           },
@@ -2617,8 +2617,8 @@ function StudioWorkbench() {
             name: next.name,
             slug: next.slug,
             description: next.description,
-            defaultSimEngine:
-              next.defaultPhysicsEngine === "mujoco" ? "forge_500hz" : "pulse_50hz",
+            defaultPhysicsEngine:
+              next.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic",
             defaultMotionProfile: next.defaultMotionProfile,
           },
           token,
@@ -2738,7 +2738,7 @@ function StudioWorkbench() {
     if (controlPlaneRepo.configured && token && isUuid(targetId)) {
       void controlPlaneRepo.updateWorkspace(
         targetId,
-        { defaultSimEngine: normalized === "mujoco" ? "forge_500hz" : "pulse_50hz" },
+        { defaultPhysicsEngine: normalized },
         token,
       );
     }

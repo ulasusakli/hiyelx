@@ -130,7 +130,7 @@ export function buildWorkspacesAndLocationsFromRemoteSnapshot(options: {
       seatLimit: existing?.seatLimit ?? PRESEED_WORKSPACE_SEAT_LIMIT,
       invitePolicy: existing?.invitePolicy ?? "post_seed_locked",
       defaultPhysicsEngine:
-        remoteWs.defaultSimEngine === "forge_500hz" ? "mujoco" : "kinematic",
+        remoteWs.defaultPhysicsEngine === "mujoco" ? "mujoco" : "kinematic",
       defaultMotionProfile: remoteWs.defaultMotionProfile,
       billing: existing?.billing ?? {
         planName: "Pre-Seed Cloud Control Plane",

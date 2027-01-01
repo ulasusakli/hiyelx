@@ -65,13 +65,15 @@ describe("Supabase Control Plane: Workspaces, Workspace Members & Machines CRUD"
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/rest/v1/workspaces")) {
+        expect(url).toContain("default_physics_engine");
+        expect(url).not.toContain("default_sim_engine");
         return jsonResponse([
           {
             id: WS_UUID,
             name: "Ulas Robotics",
             slug: "ulas-lab",
             description: "Main workspace",
-            default_sim_engine: "forge_500hz",
+            default_physics_engine: "mujoco",
             default_motion_profile: "toppra",
             created_by: USER_UUID,
             created_at: "2026-12-27T00:00:00Z",
@@ -80,13 +82,15 @@ describe("Supabase Control Plane: Workspaces, Workspace Members & Machines CRUD"
         ]);
       }
       if (url.includes("/rest/v1/workspace_members")) {
+        expect(url).toContain("joined_at");
+        expect(url).toContain("workspace_members_user_id_fkey");
         return jsonResponse([
           {
             workspace_id: WS_UUID,
             user_id: USER_UUID,
             role: "workspace_owner",
-            created_at: "2026-12-27T00:00:00Z",
-            profiles: {
+            joined_at: "2026-12-27T00:00:00Z",
+            profile: {
               email: "ulas@hiyelx.com",
               username: "ulas",
               display_name: "Ulas Usakli",
@@ -129,7 +133,7 @@ describe("Supabase Control Plane: Workspaces, Workspace Members & Machines CRUD"
     const snap = await cp.fetchControlPlaneSnapshot(FAKE_JWT);
     expect(snap.ok).toBe(true);
     expect(snap.workspaces).toHaveLength(1);
-    expect(snap.workspaces[0]?.defaultSimEngine).toBe("forge_500hz");
+    expect(snap.workspaces[0]?.defaultPhysicsEngine).toBe("mujoco");
     expect(snap.members).toHaveLength(1);
     expect(snap.members[0]?.username).toBe("ulas");
     expect(snap.machines).toHaveLength(1);
@@ -306,7 +310,7 @@ describe("Supabase Control Plane: Workspaces, Workspace Members & Machines CRUD"
           name: "Ulas Workspace",
           slug: "ulas-workspace",
           description: "",
-          defaultSimEngine: "pulse_50hz",
+          defaultPhysicsEngine: "kinematic",
           defaultMotionProfile: "toppra",
           createdBy: USER_UUID,
           createdAt: "2026-12-27T00:00:00Z",
