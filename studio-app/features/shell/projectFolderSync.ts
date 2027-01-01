@@ -15,12 +15,32 @@ export const SYNCED_PROJECT_FILENAMES = [
 ] as const;
 export type SyncedProjectFilename = (typeof SYNCED_PROJECT_FILENAMES)[number];
 
+export type ProjectConflictReason =
+  | "diverged_initial"
+  | "both_modified"
+  | "disk_invalid"
+  | "concurrent_write";
+
 export interface ProjectFileConflict {
   readonly filename: SyncedProjectFilename;
   readonly diskContent: string;
   readonly diskSha256: string;
   readonly diskValid: boolean;
   readonly diskError: string | null;
+  readonly reason?: ProjectConflictReason;
+}
+
+export interface ProjectFileSyncBaselineEntry {
+  readonly diskSha256: string;
+  readonly contentHash: string;
+  readonly syncedAt: string;
+}
+
+export interface ProjectSyncBaseline {
+  readonly machineId: string;
+  readonly projectDirName: string;
+  readonly updatedAt: string;
+  readonly files: Readonly<Partial<Record<SyncedProjectFilename, ProjectFileSyncBaselineEntry>>>;
 }
 
 export interface ProjectFolderSyncState {
@@ -34,6 +54,7 @@ export interface ProjectFolderSyncState {
   readonly diskErrors: Readonly<Record<string, string>>;
   readonly routes: readonly ProjectRouteSummary[];
   readonly scenes: readonly ProjectSceneSummary[];
+  readonly mismatchWarning?: string | null;
 }
 
 export const INITIAL_PROJECT_FOLDER_SYNC_STATE: ProjectFolderSyncState = {
@@ -47,10 +68,23 @@ export const INITIAL_PROJECT_FOLDER_SYNC_STATE: ProjectFolderSyncState = {
   diskErrors: {},
   routes: [],
   scenes: [],
+  mismatchWarning: null,
 };
 
 export type InitialFileDecision =
-  | { readonly kind: "push_to_ide"; readonly filename: SyncedProjectFilename }
+  | {
+      readonly kind: "push_to_ide";
+      readonly filename: SyncedProjectFilename;
+      readonly expectedSha256?: string | null;
+      readonly reason?: "missing_on_disk" | "studio_changed_offline";
+    }
+  | {
+      readonly kind: "pull_from_ide";
+      readonly filename: SyncedProjectFilename;
+      readonly content: string;
+      readonly sha256: string;
+      readonly reason: "ide_changed_offline";
+    }
   | {
       readonly kind: "in_sync";
       readonly filename: SyncedProjectFilename;
@@ -74,17 +108,222 @@ export type DiskPollChange =
       readonly error: string;
     };
 
+const BASELINE_STORAGE_PREFIX = "hiyelx.projectSyncBaseline.v1.";
+const LAST_DIR_STORAGE_PREFIX = "hiyelx.projectSyncLastDir.v1.";
+
 function normalizeComparableText(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }
 
 /**
+ * Deterministic, synchronous, zero-dependency 128-bit fingerprint of normalized text
+ * used to track 3-way online/offline reconciliation baselines across browser reloads.
+ */
+export function computeComparableContentHash(text: string): string {
+  const normalized = normalizeComparableText(text);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const code = normalized.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x27d4eb2d) >>> 0;
+    h3 = Math.imul(h3 ^ (code ^ (i * 31)), 0x165667b1) >>> 0;
+    h4 = Math.imul(h4 ^ ((code << 5) ^ i), 0x85ebca6b) >>> 0;
+  }
+  const hex = (v: number) => v.toString(16).padStart(8, "0");
+  return `v1:${normalized.length}:${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
+}
+
+function baselineStorageKey(machineId: string, projectDirName: string): string {
+  return `${BASELINE_STORAGE_PREFIX}${machineId}::${projectDirName}`;
+}
+
+export function loadLastSyncedProjectDir(machineId: string): string | null {
+  if (typeof window === "undefined" || !window.localStorage || !machineId.trim()) return null;
+  try {
+    const raw = window.localStorage.getItem(`${LAST_DIR_STORAGE_PREFIX}${machineId}`);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadProjectSyncBaseline(
+  machineId: string,
+  projectDirName: string,
+): ProjectSyncBaseline | null {
+  if (
+    typeof window === "undefined" ||
+    !window.localStorage ||
+    !machineId.trim() ||
+    !projectDirName.trim()
+  ) {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(baselineStorageKey(machineId, projectDirName));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rec = parsed as Partial<ProjectSyncBaseline>;
+    if (
+      rec.machineId !== machineId ||
+      rec.projectDirName !== projectDirName ||
+      !rec.files ||
+      typeof rec.files !== "object"
+    ) {
+      return null;
+    }
+    const cleanFiles: Partial<Record<SyncedProjectFilename, ProjectFileSyncBaselineEntry>> = {};
+    for (const name of SYNCED_PROJECT_FILENAMES) {
+      const item = (rec.files as Record<string, unknown>)[name];
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const entry = item as Partial<ProjectFileSyncBaselineEntry>;
+      if (
+        typeof entry.diskSha256 === "string" &&
+        entry.diskSha256.length > 0 &&
+        typeof entry.contentHash === "string" &&
+        entry.contentHash.length > 0
+      ) {
+        cleanFiles[name] = {
+          diskSha256: entry.diskSha256,
+          contentHash: entry.contentHash,
+          syncedAt:
+            typeof entry.syncedAt === "string" && entry.syncedAt.trim()
+              ? entry.syncedAt
+              : new Date().toISOString(),
+        };
+      }
+    }
+    return {
+      machineId,
+      projectDirName,
+      updatedAt:
+        typeof rec.updatedAt === "string" && rec.updatedAt.trim()
+          ? rec.updatedAt
+          : new Date().toISOString(),
+      files: cleanFiles,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveProjectSyncBaseline(baseline: ProjectSyncBaseline): void {
+  if (
+    typeof window === "undefined" ||
+    !window.localStorage ||
+    !baseline.machineId.trim() ||
+    !baseline.projectDirName.trim()
+  ) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(
+      baselineStorageKey(baseline.machineId, baseline.projectDirName),
+      JSON.stringify(baseline),
+    );
+    window.localStorage.setItem(
+      `${LAST_DIR_STORAGE_PREFIX}${baseline.machineId}`,
+      baseline.projectDirName,
+    );
+  } catch {
+    // Ignore storage quota errors in restricted browsers.
+  }
+}
+
+export function upsertProjectSyncBaselineFile(
+  machineId: string,
+  projectDirName: string,
+  filename: SyncedProjectFilename,
+  diskSha256: string,
+  content: string,
+): ProjectSyncBaseline {
+  const existing = loadProjectSyncBaseline(machineId, projectDirName);
+  const now = new Date().toISOString();
+  const next: ProjectSyncBaseline = {
+    machineId,
+    projectDirName,
+    updatedAt: now,
+    files: {
+      ...(existing?.files ?? {}),
+      [filename]: {
+        diskSha256,
+        contentHash: computeComparableContentHash(content),
+        syncedAt: now,
+      },
+    },
+  };
+  saveProjectSyncBaseline(next);
+  return next;
+}
+
+/**
+ * Lists synced project files modified offline in Studio compared to the last persisted
+ * IDE sync baseline for this machine (helps show offline pending sync status cleanly).
+ */
+export function listOfflineModifiedSyncedFiles(
+  baseline: ProjectSyncBaseline | null,
+  studioContents: Readonly<Partial<Record<SyncedProjectFilename, string | null>>>,
+): readonly SyncedProjectFilename[] {
+  if (!baseline) return [];
+  const changed: SyncedProjectFilename[] = [];
+  for (const filename of SYNCED_PROJECT_FILENAMES) {
+    if (filename === "hiyelx.yaml") continue;
+    const baseEntry = baseline.files[filename];
+    const current = studioContents[filename];
+    if (!baseEntry || current === null || current === undefined) continue;
+    if (computeComparableContentHash(current) !== baseEntry.contentHash) {
+      changed.push(filename);
+    }
+  }
+  return changed;
+}
+
+/**
+ * Extracts `robot.id` from a `robot.yaml` document (or `machine.id` from `hiyelx.yaml`)
+ * so Studio can warn if a user attaches a StudioHost running in a different robot's folder.
+ */
+export function extractRobotIdFromYaml(yamlText: string): string | null {
+  try {
+    const raw = parseYaml(yamlText);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const doc = raw as Record<string, unknown>;
+    const robot =
+      doc.robot && typeof doc.robot === "object" && !Array.isArray(doc.robot)
+        ? (doc.robot as Record<string, unknown>)
+        : null;
+    if (robot && typeof robot.id === "string" && robot.id.trim()) {
+      return robot.id.trim();
+    }
+    const machine =
+      doc.machine && typeof doc.machine === "object" && !Array.isArray(doc.machine)
+        ? (doc.machine as Record<string, unknown>)
+        : null;
+    if (machine && typeof machine.id === "string" && machine.id.trim()) {
+      return machine.id.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Reconciles a freshly attached local IDE project folder against Studio's active machine
- * configs without ever silently clobbering existing differing files on disk (ADR 0011).
+ * configs using 3-way merge semantics when a prior sync baseline exists (ADR 0011):
+ * - Missing on disk -> auto-push Studio -> IDE
+ * - Identical -> in_sync
+ * - Baseline exists & ONLY IDE changed offline -> auto-pull IDE -> Studio (if valid on disk)
+ * - Baseline exists & ONLY Studio changed offline -> auto-push Studio -> IDE (CAS expected_sha256)
+ * - Baseline exists & BOTH changed offline (or no baseline yet) -> fail-closed conflict (never wipes!)
  */
 export function reconcileInitialProjectSnapshot(
   snapshot: ProjectFilesSnapshot,
   studioContents: Readonly<Record<SyncedProjectFilename, string | null>>,
+  baseline?: ProjectSyncBaseline | null,
 ): readonly InitialFileDecision[] {
   if (!snapshot.enabled) return [];
 
@@ -108,6 +347,68 @@ export function reconcileInitialProjectSnapshot(
       decisions.push({ kind: "in_sync", filename, sha256: diskSha });
       continue;
     }
+
+    const baseEntry = baseline?.files[filename] ?? null;
+    if (baseEntry && diskSha.length > 0) {
+      const diskUnchanged =
+        diskSha === baseEntry.diskSha256 ||
+        computeComparableContentHash(diskContent) === baseEntry.contentHash;
+      const studioUnchanged =
+        studioText !== null && computeComparableContentHash(studioText) === baseEntry.contentHash;
+
+      // Case 1: Only IDE changed while Studio was offline -> pull IDE updates into Studio!
+      if (studioUnchanged && !diskUnchanged) {
+        if (entry.valid && entry.content !== null) {
+          decisions.push({
+            kind: "pull_from_ide",
+            filename,
+            content: entry.content,
+            sha256: diskSha,
+            reason: "ide_changed_offline",
+          });
+        } else {
+          decisions.push({
+            kind: "conflict",
+            conflict: {
+              filename,
+              diskContent,
+              diskSha256: diskSha,
+              diskValid: entry.valid,
+              diskError: entry.error,
+              reason: "disk_invalid",
+            },
+          });
+        }
+        continue;
+      }
+
+      // Case 2: Only Studio changed while offline -> push offline Studio updates to IDE (CAS guarded)!
+      if (diskUnchanged && !studioUnchanged && studioText !== null) {
+        decisions.push({
+          kind: "push_to_ide",
+          filename,
+          expectedSha256: diskSha,
+          reason: "studio_changed_offline",
+        });
+        continue;
+      }
+
+      // Case 3: Both sides modified offline -> explicit fail-closed conflict (never wipes either side)
+      decisions.push({
+        kind: "conflict",
+        conflict: {
+          filename,
+          diskContent,
+          diskSha256: diskSha,
+          diskValid: entry.valid,
+          diskError: entry.error,
+          reason: "both_modified",
+        },
+      });
+      continue;
+    }
+
+    // No baseline yet (first time attaching an existing IDE folder): fail closed without clobbering
     decisions.push({
       kind: "conflict",
       conflict: {

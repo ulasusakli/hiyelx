@@ -1712,6 +1712,14 @@ if __name__ == "__main__":
               </div>
             </div>
 
+            <p className="rounded-lg border border-blue-200/80 bg-blue-50/60 px-3 py-2 text-[11px] leading-relaxed text-blue-950">
+              <strong className="font-semibold">Already downloaded this machine?</strong> Skip Step
+              02 and run only <strong className="font-semibold">Step 01</strong> inside your
+              existing project folder. HIYELX compares your IDE folder and Studio against the last
+              synced baseline so offline edits in either IDE or Studio merge safely without wiping
+              your work.
+            </p>
+
             {/* Live Bidirectional Studio <-> IDE Project Folder Sync Status (ADR 0011 Phase A) */}
             {projectSync?.enabled && (
               <div
@@ -1757,8 +1765,12 @@ if __name__ == "__main__":
                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950"
                   >
                     <span className="font-medium">
-                      <code className="font-mono font-semibold">{conflict.filename}</code> differs
-                      between Studio and your local workspace.
+                      <code className="font-mono font-semibold">{conflict.filename}</code>{" "}
+                      {conflict.reason === "both_modified"
+                        ? "was edited in both Studio (offline) and your local IDE."
+                        : conflict.reason === "disk_invalid"
+                          ? "has a syntax/schema error on disk."
+                          : "differs between Studio and your local workspace."}
                     </span>
                     {onResolveProjectConflict && (
                       <div className="flex items-center gap-1.5">

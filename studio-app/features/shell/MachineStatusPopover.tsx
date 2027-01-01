@@ -24,6 +24,7 @@ import {
   resolveEffectiveHostState,
   type HostConnectionHealth,
 } from "./hostHealth.ts";
+import type { ProjectFolderSyncState, SyncedProjectFilename } from "./projectFolderSync.ts";
 
 export interface MachineStatusPopoverProps {
   readonly machine: MachineFleetRecord;
@@ -36,6 +37,9 @@ export interface MachineStatusPopoverProps {
   readonly resourceCount: number;
   readonly frameCount: number;
   readonly liveExternalState: LiveMachineState | null;
+  readonly projectSync?: ProjectFolderSyncState | null;
+  readonly lastSyncedProjectDir?: string | null;
+  readonly offlinePendingFiles?: readonly SyncedProjectFilename[];
   readonly onPingHost?: () => Promise<{
     readonly ok: boolean;
     readonly latencyMs?: number;
@@ -92,6 +96,9 @@ export function MachineStatusPopover({
   resourceCount,
   frameCount,
   liveExternalState,
+  projectSync = null,
+  lastSyncedProjectDir = null,
+  offlinePendingFiles = [],
   onPingHost,
   onReconnectHost,
   onOpenSetupInstructions,
@@ -431,9 +438,45 @@ export function MachineStatusPopover({
                     <span className="shrink-0 tabular-nums">rev {liveExternalState.revision}</span>
                   )}
                 </div>
+                {projectSync?.enabled && (
+                  <div className="flex items-center justify-between gap-2 border-t border-current/10 pt-1.5 text-[10px]">
+                    <span className="truncate">
+                      IDE Folder:{" "}
+                      <strong>./{projectSync.projectDirName ?? "workspace"}/</strong>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.2 font-semibold ${
+                        projectSync.conflicts.length > 0
+                          ? "bg-amber-200/90 text-amber-950"
+                          : "bg-emerald-600/15 text-emerald-800"
+                      }`}
+                    >
+                      {projectSync.conflicts.length > 0
+                        ? `${projectSync.conflicts.length} conflict${projectSync.conflicts.length === 1 ? "" : "s"}`
+                        : "2-Way Synced"}
+                    </span>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="space-y-2.5 rounded-xl border border-[#e2e5e9] bg-[#fafafa] p-3">
+                {offlinePendingFiles.length > 0 && lastSyncedProjectDir && (
+                  <div
+                    role="status"
+                    aria-label="Offline edits pending IDE sync"
+                    className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-[10.5px] text-amber-950"
+                  >
+                    <p className="font-semibold">
+                      {offlinePendingFiles.length} offline edit
+                      {offlinePendingFiles.length === 1 ? "" : "s"} tracked for{" "}
+                      <span className="font-mono">{lastSyncedProjectDir}/</span>
+                    </p>
+                    <p className="mt-0.5 font-mono text-[9.5px] text-amber-800">
+                      {offlinePendingFiles.join(", ")} — reconciles automatically on reconnect
+                      without overwriting IDE edits.
+                    </p>
+                  </div>
+                )}
                 {/* 1-Click Reconnect when previous session URL is available */}
                 {lastLaunchUrl && reconnectHostLabel && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-2">

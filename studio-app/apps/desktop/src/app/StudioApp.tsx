@@ -219,8 +219,13 @@ import {
 import {
   INITIAL_PROJECT_FOLDER_SYNC_STATE,
   diffIncomingDiskSnapshot,
+  extractRobotIdFromYaml,
+  listOfflineModifiedSyncedFiles,
+  loadLastSyncedProjectDir,
+  loadProjectSyncBaseline,
   reconcileHiyelxV3IntoRobotYaml,
   reconcileInitialProjectSnapshot,
+  upsertProjectSyncBaselineFile,
   type ProjectFileConflict,
   type ProjectFolderSyncState,
   type SyncedProjectFilename,
@@ -695,6 +700,13 @@ function StudioWorkbench() {
     {},
   );
   const projectSyncReadyRef = useRef(false);
+  const [projectSyncInitCompleted, setProjectSyncInitCompleted] = useState(false);
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+  const manifestRef = useRef(manifest);
+  manifestRef.current = manifest;
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const workingRobotYamlRef = useRef(workingRobotYaml);
   workingRobotYamlRef.current = workingRobotYaml;
   const sharedSceneRef = useRef(sharedScene);
@@ -734,6 +746,70 @@ function StudioWorkbench() {
       ctx.legacyPoseKeys,
     );
     return serializePosesYaml(poses);
+  }
+
+  /**
+   * Atomically applies a validated `robot.yaml` pulled from the local IDE folder into
+   * working state, saved state, Builder graph, active ref (for chained poses.yaml pulls),
+   * and persisted `projects[]` storage so reloads & machine switches never lose IDE edits.
+   */
+  function applyIncomingRobotYamlFromIde(nextYaml: string): boolean {
+    const parsed = validateRobotConfigYaml(nextYaml);
+    if (!parsed.ok) return false;
+    effectiveRobotConfigRef.current = parsed.config;
+    workingRobotYamlRef.current = nextYaml;
+    const reconciled = reconcileGraphFromComponents(
+      graphRef.current,
+      layoutRef.current.positions,
+      parsed.config.components,
+    );
+    const nextGraphYaml = serializeRobotGraphYaml(reconciled.graph);
+    const nextLayout: CanvasLayoutDocument = {
+      schema_version: "1",
+      positions: reconciled.positions,
+    };
+    handleYamlChange(nextYaml);
+    setSavedRobotYaml(nextYaml);
+    setSavedGraphYaml(nextGraphYaml);
+    setSavedConfigRevision((prev) => prev + 1);
+    const targetProjectId = activeProjectIdRef.current;
+    setProjects((prev) =>
+      prev.map((item) =>
+        item.id === targetProjectId
+          ? {
+              ...item,
+              manifest: {
+                ...manifestRef.current,
+                project: {
+                  ...manifestRef.current.project,
+                  name: parsed.config.robot.name || manifestRef.current.project.name,
+                },
+              },
+              robotYaml: nextYaml,
+              graphYaml: nextGraphYaml,
+              layout: nextLayout,
+              updatedAt: new Date().toISOString(),
+            }
+          : item,
+      ),
+    );
+    return true;
+  }
+
+  function recordProjectSyncBaseline(
+    projectDirName: string | null | undefined,
+    filename: SyncedProjectFilename,
+    sha256: string | null | undefined,
+    content: string | null | undefined,
+  ): void {
+    if (!projectDirName || !sha256 || content === null || content === undefined) return;
+    upsertProjectSyncBaselineFile(
+      activeMachineIdRef.current,
+      projectDirName,
+      filename,
+      sha256,
+      content,
+    );
   }
 
   const activeDiagnosticLogs = diagnosticLogsByMachine[activeMachineId] ?? [];
@@ -810,10 +886,17 @@ function StudioWorkbench() {
 
   // Single authoritative, ordered, debounced StudioHost sync pipeline:
   //   1. sync_config (canonical activeMachineId) -> 2. sync_environment -> 3. sync_named_poses
-  // Runs immediately (0ms) on fresh connect or machine switch; debounced (120ms) on rapid YAML edits.
+  // Waits until initial IDE project folder reconciliation (`projectSyncInitCompleted`) finishes so
+  // Studio NEVER overwrites disk-backed StudioHost state with stale browser state on reconnect.
   useEffect(() => {
     const client = apiClientRef.current;
-    if (!client || !connectedOrigin || !validation.ok || !dagValidation.ok) {
+    if (
+      !client ||
+      !connectedOrigin ||
+      !projectSyncInitCompleted ||
+      !validation.ok ||
+      !dagValidation.ok
+    ) {
       if (!connectedOrigin) {
         hostSyncTrackerRef.current = { configKey: null, envKey: null, posesKey: null };
         lastSyncedMachineIdRef.current = null;
@@ -874,6 +957,7 @@ function StudioWorkbench() {
     customDesigns,
     dagValidation.ok,
     manifest.project.name,
+    projectSyncInitCompleted,
     sharedScene,
     validation,
     workingRobotYaml,
@@ -965,14 +1049,18 @@ function StudioWorkbench() {
     };
   }, [connectedOrigin, activeCapabilityToken]);
 
-  // ADR 0011 Phase A+B: Local-First Bidirectional Studio <-> IDE Project Folder Sync
-  // Reconciles `robot.yaml`, `environment.yaml`, and `poses.yaml` on connect (auto-pushing missing
-  // files, never silently clobbering existing differing files) and polls disk every 1.2s for IDE
-  // config edits plus discovered `routes/*.yaml` and `scenes/*.py`.
+  // ADR 0011 Phase A+B + 3-Way Online/Offline Reconciliation:
+  // Reconciles `robot.yaml`, `environment.yaml`, `poses.yaml`, and `hiyelx.yaml` on connect using
+  // the persisted per-(machine, folder) baseline:
+  // - Only IDE changed offline -> auto-pulls IDE -> Studio (and persists to localStorage!)
+  // - Only Studio changed offline -> auto-pushes Studio -> IDE (CAS expected_sha256 guarded!)
+  // - Both changed offline (or first-time differing folder) -> fail-closed conflict banner (NEVER wipes!)
+  // Also polls disk every 1.2s for live IDE edits plus discovered `routes/*.yaml` and `scenes/*.py`.
   useEffect(() => {
     const client = apiClientRef.current;
     if (!client || !connectedOrigin) {
       projectSyncReadyRef.current = false;
+      setProjectSyncInitCompleted(false);
       knownProjectShaRef.current = {};
       lastSyncedProjectContentRef.current = {};
       setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
@@ -983,6 +1071,7 @@ function StudioWorkbench() {
     let cancelled = false;
     let pollInFlight = false;
     projectSyncReadyRef.current = false;
+    setProjectSyncInitCompleted(false);
     knownProjectShaRef.current = {};
     lastSyncedProjectContentRef.current = {};
 
@@ -995,6 +1084,7 @@ function StudioWorkbench() {
         if (!cancelled) {
           setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
           setProjectRunStatus(null);
+          setProjectSyncInitCompleted(true);
         }
         return;
       }
@@ -1002,8 +1092,14 @@ function StudioWorkbench() {
       if (!snapshot.enabled) {
         setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
         setProjectRunStatus(null);
+        setProjectSyncInitCompleted(true);
         return;
       }
+
+      const dirName = snapshot.project_dir_name;
+      const persistedBaseline = dirName
+        ? loadProjectSyncBaseline(activeMachineIdRef.current, dirName)
+        : null;
 
       const currentRobotYaml = workingRobotYamlRef.current;
       const currentRobotValid = validateRobotConfigYaml(currentRobotYaml).ok;
@@ -1019,9 +1115,31 @@ function StudioWorkbench() {
         "hiyelx.yaml": currentHiyelxYaml,
       };
 
-      const decisions = reconcileInitialProjectSnapshot(snapshot, studioContents);
+      // Guard against accidentally attaching StudioHost running in a different robot's folder
+      let mismatchWarning: string | null = null;
+      const diskRobotEntry = snapshot.files["robot.yaml"];
+      if (!persistedBaseline && diskRobotEntry?.exists && diskRobotEntry.content) {
+        const diskRobotId = extractRobotIdFromYaml(diskRobotEntry.content);
+        const studioRobotId = extractRobotIdFromYaml(currentRobotYaml);
+        if (
+          diskRobotId &&
+          studioRobotId &&
+          diskRobotId.toLowerCase() !== studioRobotId.toLowerCase()
+        ) {
+          mismatchWarning = `Connected folder "${dirName ?? "project"}/" contains robot.id="${diskRobotId}", while active Studio machine has robot.id="${studioRobotId}". Choose whether to load IDE files into Studio or verify the folder.`;
+        }
+      }
+
+      const decisions = reconcileInitialProjectSnapshot(
+        snapshot,
+        studioContents,
+        mismatchWarning ? null : persistedBaseline,
+      );
       const conflicts: ProjectFileConflict[] = [];
-      let pushedAnyFile: string | null = null;
+      const initDiskErrors: Record<string, string> = {};
+      const pulledFiles: SyncedProjectFilename[] = [];
+      const pushedFiles: string[] = [];
+      let robotChangedByReconcile: "pulled" | "pushed" | null = null;
       let latestSnapshot = snapshot;
 
       for (const decision of decisions) {
@@ -1030,6 +1148,118 @@ function StudioWorkbench() {
           knownProjectShaRef.current[decision.filename] = decision.sha256;
           lastSyncedProjectContentRef.current[decision.filename] =
             studioContents[decision.filename];
+          recordProjectSyncBaseline(
+            dirName,
+            decision.filename,
+            decision.sha256,
+            studioContents[decision.filename],
+          );
+        } else if (decision.kind === "pull_from_ide") {
+          if (decision.filename === "robot.yaml") {
+            const parsed = validateRobotConfigYaml(decision.content);
+            if (!parsed.ok) {
+              initDiskErrors["robot.yaml"] =
+                parsed.diagnostics[0]?.message ?? "IDE robot.yaml has validation errors.";
+              conflicts.push({
+                filename: "robot.yaml",
+                diskContent: decision.content,
+                diskSha256: decision.sha256,
+                diskValid: false,
+                diskError: initDiskErrors["robot.yaml"],
+                reason: "disk_invalid",
+              });
+              continue;
+            }
+            applyIncomingRobotYamlFromIde(decision.content);
+            knownProjectShaRef.current["robot.yaml"] = decision.sha256;
+            lastSyncedProjectContentRef.current["robot.yaml"] = decision.content;
+            recordProjectSyncBaseline(dirName, "robot.yaml", decision.sha256, decision.content);
+            robotChangedByReconcile = "pulled";
+            pulledFiles.push("robot.yaml");
+          } else if (decision.filename === "environment.yaml") {
+            const parsedEnv = parseEnvironmentYaml(decision.content);
+            if (!parsedEnv.ok) {
+              initDiskErrors["environment.yaml"] = parsedEnv.error;
+              conflicts.push({
+                filename: "environment.yaml",
+                diskContent: decision.content,
+                diskSha256: decision.sha256,
+                diskValid: false,
+                diskError: parsedEnv.error,
+                reason: "disk_invalid",
+              });
+              continue;
+            }
+            const normalizedEnv = serializeEnvironmentYaml(parsedEnv.scene);
+            setSharedScene(parsedEnv.scene);
+            knownProjectShaRef.current["environment.yaml"] = decision.sha256;
+            lastSyncedProjectContentRef.current["environment.yaml"] = normalizedEnv;
+            recordProjectSyncBaseline(dirName, "environment.yaml", decision.sha256, normalizedEnv);
+            pulledFiles.push("environment.yaml");
+          } else if (decision.filename === "poses.yaml") {
+            const ctx = resolveActivePoseChainContext();
+            if (!ctx) {
+              conflicts.push({
+                filename: "poses.yaml",
+                diskContent: decision.content,
+                diskSha256: decision.sha256,
+                diskValid: true,
+                diskError: null,
+                reason: "diverged_initial",
+              });
+              continue;
+            }
+            const parsedPoses = parsePosesYaml(decision.content, ctx.chain, ctx.archetype);
+            if (!parsedPoses.ok) {
+              initDiskErrors["poses.yaml"] = parsedPoses.error;
+              conflicts.push({
+                filename: "poses.yaml",
+                diskContent: decision.content,
+                diskSha256: decision.sha256,
+                diskValid: false,
+                diskError: parsedPoses.error,
+                reason: "disk_invalid",
+              });
+              continue;
+            }
+            const normalizedPoses = serializePosesYaml(parsedPoses.poses);
+            persistSavedPoses(activeMachineIdRef.current, parsedPoses.poses);
+            setPosesExternalRevision((prev) => prev + 1);
+            knownProjectShaRef.current["poses.yaml"] = decision.sha256;
+            lastSyncedProjectContentRef.current["poses.yaml"] = normalizedPoses;
+            recordProjectSyncBaseline(dirName, "poses.yaml", decision.sha256, normalizedPoses);
+            pulledFiles.push("poses.yaml");
+          } else if (decision.filename === "hiyelx.yaml") {
+            if (robotChangedByReconcile === "pulled") {
+              // robot.yaml was just pulled from IDE; let compiled v3 catch up cleanly without conflict
+              knownProjectShaRef.current["hiyelx.yaml"] = decision.sha256;
+              lastSyncedProjectContentRef.current["hiyelx.yaml"] = decision.content;
+              recordProjectSyncBaseline(dirName, "hiyelx.yaml", decision.sha256, decision.content);
+              continue;
+            }
+            const projected = reconcileHiyelxV3IntoRobotYaml(
+              decision.content,
+              workingRobotYamlRef.current,
+            );
+            if (!projected.ok) {
+              initDiskErrors["hiyelx.yaml"] = projected.error;
+              conflicts.push({
+                filename: "hiyelx.yaml",
+                diskContent: decision.content,
+                diskSha256: decision.sha256,
+                diskValid: false,
+                diskError: projected.error,
+                reason: "disk_invalid",
+              });
+              continue;
+            }
+            suppressNextHiyelxPushRef.current = true;
+            applyIncomingRobotYamlFromIde(projected.robotYaml);
+            knownProjectShaRef.current["hiyelx.yaml"] = decision.sha256;
+            lastSyncedProjectContentRef.current["hiyelx.yaml"] = decision.content;
+            recordProjectSyncBaseline(dirName, "hiyelx.yaml", decision.sha256, decision.content);
+            pulledFiles.push("hiyelx.yaml");
+          }
         } else if (decision.kind === "push_to_ide") {
           const content = studioContents[decision.filename];
           if (content === null) continue;
@@ -1037,46 +1267,72 @@ function StudioWorkbench() {
             const writeSnap = await client.writeProjectFile({
               filename: decision.filename,
               content,
-              expected_sha256: null,
+              expected_sha256: decision.expectedSha256 ?? null,
               overwrite: true,
             });
             if (cancelled) return;
             latestSnapshot = writeSnap;
-            knownProjectShaRef.current[decision.filename] =
+            const nextSha =
               writeSnap.written_file?.sha256 ?? writeSnap.files[decision.filename]?.sha256 ?? null;
+            knownProjectShaRef.current[decision.filename] = nextSha;
             lastSyncedProjectContentRef.current[decision.filename] = content;
-            pushedAnyFile = decision.filename;
-          } catch {
-            // Leave file unsynced if disk write was rejected; steady-state retry or manual action remains available.
+            recordProjectSyncBaseline(dirName, decision.filename, nextSha, content);
+            if (decision.filename === "robot.yaml") robotChangedByReconcile = "pushed";
+            pushedFiles.push(decision.filename);
+          } catch (err) {
+            if (cancelled) return;
+            if (err instanceof StudioApiError && err.status === 409) {
+              const diskEntry = latestSnapshot.files[decision.filename];
+              conflicts.push({
+                filename: decision.filename,
+                diskContent: diskEntry?.content ?? "",
+                diskSha256: diskEntry?.sha256 ?? "",
+                diskValid: diskEntry?.valid ?? false,
+                diskError: diskEntry?.error ?? null,
+                reason: "concurrent_write",
+              });
+            }
           }
         } else if (decision.kind === "conflict") {
+          // If robot.yaml was just pulled from IDE, avoid a spurious derived hiyelx.yaml conflict
+          if (
+            decision.conflict.filename === "hiyelx.yaml" &&
+            robotChangedByReconcile === "pulled" &&
+            decision.conflict.reason !== "both_modified"
+          ) {
+            knownProjectShaRef.current["hiyelx.yaml"] = decision.conflict.diskSha256;
+            lastSyncedProjectContentRef.current["hiyelx.yaml"] = decision.conflict.diskContent;
+            continue;
+          }
           conflicts.push(decision.conflict);
         }
       }
 
       // Push Studio-authored local routes/*.yaml & scenes/*.py that do not yet exist on disk
       // (never silently overwrites existing files on disk — overwrite: false).
-      const existingRoutePaths = new Set(latestSnapshot.routes.map((r) => r.path));
-      const existingScenePaths = new Set(latestSnapshot.scenes.map((s) => s.file));
-      for (const localFile of Object.values(workspaceCustomFilesRef.current)) {
-        if (cancelled) return;
-        if (
-          (localFile.kind === "route" && existingRoutePaths.has(localFile.path)) ||
-          (localFile.kind === "scene" && existingScenePaths.has(localFile.path))
-        ) {
-          continue;
-        }
-        try {
-          const writeSnap = await client.writeProjectFile({
-            filename: localFile.path,
-            content: localFile.content,
-            overwrite: false,
-          });
+      if (!mismatchWarning) {
+        const existingRoutePaths = new Set(latestSnapshot.routes.map((r) => r.path));
+        const existingScenePaths = new Set(latestSnapshot.scenes.map((s) => s.file));
+        for (const localFile of Object.values(workspaceCustomFilesRef.current)) {
           if (cancelled) return;
-          latestSnapshot = writeSnap;
-          pushedAnyFile = localFile.path;
-        } catch {
-          // Ignore file_exists or validation rejection cleanly without blocking sync init.
+          if (
+            (localFile.kind === "route" && existingRoutePaths.has(localFile.path)) ||
+            (localFile.kind === "scene" && existingScenePaths.has(localFile.path))
+          ) {
+            continue;
+          }
+          try {
+            const writeSnap = await client.writeProjectFile({
+              filename: localFile.path,
+              content: localFile.content,
+              overwrite: false,
+            });
+            if (cancelled) return;
+            latestSnapshot = writeSnap;
+            pushedFiles.push(localFile.path);
+          } catch {
+            // Ignore file_exists or validation rejection cleanly without blocking sync init.
+          }
         }
       }
 
@@ -1089,18 +1345,44 @@ function StudioWorkbench() {
 
       if (cancelled) return;
       projectSyncReadyRef.current = true;
+      setProjectSyncInitCompleted(true);
+
+      const lastSyncedFile =
+        pulledFiles[pulledFiles.length - 1] ?? pushedFiles[pushedFiles.length - 1] ?? null;
+      const lastDirection: "ide_to_studio" | "studio_to_ide" | null =
+        pulledFiles.length > 0
+          ? "ide_to_studio"
+          : pushedFiles.length > 0
+            ? "studio_to_ide"
+            : null;
+
       setProjectSyncState({
         enabled: true,
         projectDirName: latestSnapshot.project_dir_name,
         status: conflicts.length > 0 ? "conflict" : "synced",
-        lastDirection: pushedAnyFile ? "studio_to_ide" : null,
-        lastSyncedFile: pushedAnyFile,
-        lastSyncedAt: pushedAnyFile ? new Date().toISOString() : null,
+        lastDirection,
+        lastSyncedFile,
+        lastSyncedAt: lastSyncedFile ? new Date().toISOString() : null,
         conflicts,
-        diskErrors: {},
+        diskErrors: initDiskErrors,
         routes: latestSnapshot.routes,
         scenes: latestSnapshot.scenes,
+        mismatchWarning,
       });
+
+      if (conflicts.length > 0) {
+        flashSaveToast(
+          `Sync review needed (${conflicts.length} file${conflicts.length === 1 ? "" : "s"}) in ${dirName ?? "IDE"}/`,
+        );
+      } else if (pulledFiles.length > 0 && pushedFiles.length > 0) {
+        flashSaveToast(
+          `Synced IDE ↔ Studio (${pulledFiles.length} pulled, ${pushedFiles.length} pushed)`,
+        );
+      } else if (pulledFiles.length > 0) {
+        flashSaveToast(`Pulled IDE updates → Studio (${pulledFiles.join(", ")})`);
+      } else if (pushedFiles.length > 0) {
+        flashSaveToast(`Synced Studio → ${dirName ?? "IDE"}/ (${pushedFiles.join(", ")})`);
+      }
     };
 
     const pollDiskForIdeEdits = async () => {
@@ -1110,6 +1392,7 @@ function StudioWorkbench() {
       try {
         const snap = await client.fetchProjectFiles();
         if (cancelled || !snap.enabled) return;
+        const dirName = snap.project_dir_name;
         const conflictedNames = new Set(
           projectSyncStateRef.current.conflicts.map((c) => c.filename),
         );
@@ -1144,9 +1427,8 @@ function StudioWorkbench() {
             }
             knownProjectShaRef.current["robot.yaml"] = change.sha256;
             lastSyncedProjectContentRef.current["robot.yaml"] = change.content;
-            handleYamlChange(change.content);
-            setSavedRobotYaml(change.content);
-            setSavedConfigRevision((prev) => prev + 1);
+            applyIncomingRobotYamlFromIde(change.content);
+            recordProjectSyncBaseline(dirName, "robot.yaml", change.sha256, change.content);
             appliedFile = "robot.yaml";
           } else if (change.filename === "environment.yaml") {
             const parsedEnv = parseEnvironmentYaml(change.content);
@@ -1154,11 +1436,11 @@ function StudioWorkbench() {
               nextDiskErrors["environment.yaml"] = parsedEnv.error;
               continue;
             }
+            const normalizedEnv = serializeEnvironmentYaml(parsedEnv.scene);
             knownProjectShaRef.current["environment.yaml"] = change.sha256;
-            lastSyncedProjectContentRef.current["environment.yaml"] = serializeEnvironmentYaml(
-              parsedEnv.scene,
-            );
+            lastSyncedProjectContentRef.current["environment.yaml"] = normalizedEnv;
             setSharedScene(parsedEnv.scene);
+            recordProjectSyncBaseline(dirName, "environment.yaml", change.sha256, normalizedEnv);
             appliedFile = "environment.yaml";
           } else if (change.filename === "poses.yaml") {
             const ctx = resolveActivePoseChainContext();
@@ -1168,12 +1450,12 @@ function StudioWorkbench() {
               nextDiskErrors["poses.yaml"] = parsedPoses.error;
               continue;
             }
+            const normalizedPoses = serializePosesYaml(parsedPoses.poses);
             knownProjectShaRef.current["poses.yaml"] = change.sha256;
-            lastSyncedProjectContentRef.current["poses.yaml"] = serializePosesYaml(
-              parsedPoses.poses,
-            );
+            lastSyncedProjectContentRef.current["poses.yaml"] = normalizedPoses;
             persistSavedPoses(activeMachineIdRef.current, parsedPoses.poses);
             setPosesExternalRevision((prev) => prev + 1);
+            recordProjectSyncBaseline(dirName, "poses.yaml", change.sha256, normalizedPoses);
             void client
               .sendMachineCommand({
                 action: "sync_named_poses",
@@ -1193,9 +1475,8 @@ function StudioWorkbench() {
             knownProjectShaRef.current["hiyelx.yaml"] = change.sha256;
             lastSyncedProjectContentRef.current["hiyelx.yaml"] = change.content;
             suppressNextHiyelxPushRef.current = true;
-            handleYamlChange(projected.robotYaml);
-            setSavedRobotYaml(projected.robotYaml);
-            setSavedConfigRevision((prev) => prev + 1);
+            applyIncomingRobotYamlFromIde(projected.robotYaml);
+            recordProjectSyncBaseline(dirName, "hiyelx.yaml", change.sha256, change.content);
             appliedFile = "hiyelx.yaml";
           }
         }
@@ -1315,17 +1596,21 @@ function StudioWorkbench() {
         for (const item of candidates) {
           if (cancelled) return;
           try {
+            // Strictly fail-closed CAS: NEVER omit expected_sha256 (null means "must not exist on disk yet")
+            // so Studio can never silently overwrite an unacknowledged IDE file on disk!
             const expectedSha = knownProjectShaRef.current[item.filename];
             const res = await client.writeProjectFile({
               filename: item.filename,
               content: item.content,
-              ...(expectedSha !== undefined ? { expected_sha256: expectedSha } : {}),
+              expected_sha256: expectedSha ?? null,
               overwrite: true,
             });
             if (cancelled) return;
-            knownProjectShaRef.current[item.filename] =
+            const nextSha =
               res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+            knownProjectShaRef.current[item.filename] = nextSha;
             lastSyncedProjectContentRef.current[item.filename] = item.content;
+            recordProjectSyncBaseline(res.project_dir_name, item.filename, nextSha, item.content);
             setProjectSyncState((prev) => {
               const nextErrors = { ...prev.diskErrors };
               delete nextErrors[item.filename];
@@ -1358,6 +1643,7 @@ function StudioWorkbench() {
                         diskSha256: diskEntry.sha256 ?? "",
                         diskValid: diskEntry.valid,
                         diskError: diskEntry.error,
+                        reason: "concurrent_write",
                       },
                     ],
                   }));
@@ -3699,16 +3985,21 @@ function StudioWorkbench() {
         toFlush.push({ filename: "hiyelx.yaml", content: compiledYamlV3Ref.current });
       }
       let flushedAny = false;
+      const conflicted = new Set(projectSyncStateRef.current.conflicts.map((c) => c.filename));
       for (const item of toFlush) {
+        if (conflicted.has(item.filename)) continue;
         try {
+          const expectedSha = knownProjectShaRef.current[item.filename];
           const res = await client.writeProjectFile({
             filename: item.filename,
             content: item.content,
+            expected_sha256: expectedSha ?? null,
             overwrite: true,
           });
-          knownProjectShaRef.current[item.filename] =
-            res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+          const nextSha = res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+          knownProjectShaRef.current[item.filename] = nextSha;
           lastSyncedProjectContentRef.current[item.filename] = item.content;
+          recordProjectSyncBaseline(res.project_dir_name, item.filename, nextSha, item.content);
           flushedAny = true;
           setProjectSyncState((prev) => ({
             ...prev,
@@ -4018,6 +4309,7 @@ function StudioWorkbench() {
     setStreamStatus("disconnected");
     setHostHealth(INITIAL_HOST_HEALTH);
     projectSyncReadyRef.current = false;
+    setProjectSyncInitCompleted(false);
     knownProjectShaRef.current = {};
     lastSyncedProjectContentRef.current = {};
     setProjectSyncState(INITIAL_PROJECT_FOLDER_SYNC_STATE);
@@ -4030,6 +4322,7 @@ function StudioWorkbench() {
     const client = apiClientRef.current;
     const conflict = projectSyncStateRef.current.conflicts.find((c) => c.filename === filename);
     if (!client || !conflict) return;
+    const dirName = projectSyncStateRef.current.projectDirName;
 
     if (resolution === "load_from_ide") {
       if (filename === "robot.yaml") {
@@ -4047,9 +4340,8 @@ function StudioWorkbench() {
         }
         knownProjectShaRef.current["robot.yaml"] = conflict.diskSha256;
         lastSyncedProjectContentRef.current["robot.yaml"] = conflict.diskContent;
-        handleYamlChange(conflict.diskContent);
-        setSavedRobotYaml(conflict.diskContent);
-        setSavedConfigRevision((prev) => prev + 1);
+        applyIncomingRobotYamlFromIde(conflict.diskContent);
+        recordProjectSyncBaseline(dirName, "robot.yaml", conflict.diskSha256, conflict.diskContent);
       } else if (filename === "environment.yaml") {
         const parsedEnv = parseEnvironmentYaml(conflict.diskContent);
         if (!parsedEnv.ok) {
@@ -4062,11 +4354,11 @@ function StudioWorkbench() {
           }));
           return;
         }
+        const normalizedEnv = serializeEnvironmentYaml(parsedEnv.scene);
         knownProjectShaRef.current["environment.yaml"] = conflict.diskSha256;
-        lastSyncedProjectContentRef.current["environment.yaml"] = serializeEnvironmentYaml(
-          parsedEnv.scene,
-        );
+        lastSyncedProjectContentRef.current["environment.yaml"] = normalizedEnv;
         setSharedScene(parsedEnv.scene);
+        recordProjectSyncBaseline(dirName, "environment.yaml", conflict.diskSha256, normalizedEnv);
       } else if (filename === "poses.yaml") {
         const ctx = resolveActivePoseChainContext();
         if (!ctx) return;
@@ -4081,10 +4373,12 @@ function StudioWorkbench() {
           }));
           return;
         }
+        const normalizedPoses = serializePosesYaml(parsedPoses.poses);
         knownProjectShaRef.current["poses.yaml"] = conflict.diskSha256;
-        lastSyncedProjectContentRef.current["poses.yaml"] = serializePosesYaml(parsedPoses.poses);
+        lastSyncedProjectContentRef.current["poses.yaml"] = normalizedPoses;
         persistSavedPoses(activeMachineIdRef.current, parsedPoses.poses);
         setPosesExternalRevision((prev) => prev + 1);
+        recordProjectSyncBaseline(dirName, "poses.yaml", conflict.diskSha256, normalizedPoses);
         void client
           .sendMachineCommand({
             action: "sync_named_poses",
@@ -4109,9 +4403,8 @@ function StudioWorkbench() {
         knownProjectShaRef.current["hiyelx.yaml"] = conflict.diskSha256;
         lastSyncedProjectContentRef.current["hiyelx.yaml"] = conflict.diskContent;
         suppressNextHiyelxPushRef.current = true;
-        handleYamlChange(projected.robotYaml);
-        setSavedRobotYaml(projected.robotYaml);
-        setSavedConfigRevision((prev) => prev + 1);
+        applyIncomingRobotYamlFromIde(projected.robotYaml);
+        recordProjectSyncBaseline(dirName, "hiyelx.yaml", conflict.diskSha256, conflict.diskContent);
       }
       setProjectSyncState((prev) => {
         const remaining = prev.conflicts.filter((c) => c.filename !== filename);
@@ -4125,6 +4418,7 @@ function StudioWorkbench() {
           lastSyncedAt: new Date().toISOString(),
           conflicts: remaining,
           diskErrors: nextErrors,
+          mismatchWarning: remaining.length === 0 ? null : prev.mismatchWarning ?? null,
         };
       });
       return;
@@ -4145,9 +4439,10 @@ function StudioWorkbench() {
         content,
         overwrite: true,
       });
-      knownProjectShaRef.current[filename] =
-        res.written_file?.sha256 ?? res.files[filename]?.sha256 ?? null;
+      const nextSha = res.written_file?.sha256 ?? res.files[filename]?.sha256 ?? null;
+      knownProjectShaRef.current[filename] = nextSha;
       lastSyncedProjectContentRef.current[filename] = content;
+      recordProjectSyncBaseline(res.project_dir_name ?? dirName, filename, nextSha, content);
       setProjectSyncState((prev) => {
         const remaining = prev.conflicts.filter((c) => c.filename !== filename);
         const nextErrors = { ...prev.diskErrors };
@@ -4160,6 +4455,7 @@ function StudioWorkbench() {
           lastSyncedAt: new Date().toISOString(),
           conflicts: remaining,
           diskErrors: nextErrors,
+          mismatchWarning: remaining.length === 0 ? null : prev.mismatchWarning ?? null,
         };
       });
     } catch (err) {
@@ -4171,6 +4467,52 @@ function StudioWorkbench() {
         },
       }));
     }
+  }
+
+  async function handleResolveAllProjectConflicts(
+    resolution: "load_from_ide" | "push_to_ide",
+  ): Promise<void> {
+    // Always resolve robot.yaml before poses.yaml and hiyelx.yaml so kinematic chains match cleanly
+    const order: readonly SyncedProjectFilename[] = [
+      "robot.yaml",
+      "environment.yaml",
+      "poses.yaml",
+      "hiyelx.yaml",
+    ];
+    const activeNames = new Set(projectSyncStateRef.current.conflicts.map((c) => c.filename));
+    for (const filename of order) {
+      if (!activeNames.has(filename)) continue;
+      // When pulling all from IDE and robot.yaml was pulled, skip redundant hiyelx.yaml conflict
+      if (
+        resolution === "load_from_ide" &&
+        filename === "hiyelx.yaml" &&
+        activeNames.has("robot.yaml")
+      ) {
+        const hiyelxConflict = projectSyncStateRef.current.conflicts.find(
+          (c) => c.filename === "hiyelx.yaml",
+        );
+        if (hiyelxConflict) {
+          knownProjectShaRef.current["hiyelx.yaml"] = hiyelxConflict.diskSha256;
+          lastSyncedProjectContentRef.current["hiyelx.yaml"] = hiyelxConflict.diskContent;
+          setProjectSyncState((prev) => {
+            const remaining = prev.conflicts.filter((c) => c.filename !== "hiyelx.yaml");
+            return {
+              ...prev,
+              status: remaining.length > 0 ? "conflict" : "synced",
+              conflicts: remaining,
+              mismatchWarning: remaining.length === 0 ? null : prev.mismatchWarning ?? null,
+            };
+          });
+        }
+        continue;
+      }
+      await handleResolveProjectConflict(filename, resolution);
+    }
+    flashSaveToast(
+      resolution === "load_from_ide"
+        ? "Loaded all IDE files → Studio."
+        : "Pushed all Studio files → IDE.",
+    );
   }
 
   async function handleReadProjectFile(filename: string): Promise<{
@@ -4394,9 +4736,10 @@ function StudioWorkbench() {
           content: item.content,
           overwrite: true,
         });
-        knownProjectShaRef.current[item.filename] =
-          res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+        const nextSha = res.written_file?.sha256 ?? res.files[item.filename]?.sha256 ?? null;
+        knownProjectShaRef.current[item.filename] = nextSha;
         lastSyncedProjectContentRef.current[item.filename] = item.content;
+        recordProjectSyncBaseline(res.project_dir_name, item.filename, nextSha, item.content);
         lastSnap = res;
         lastName = item.filename;
         syncedCount += 1;
@@ -4782,6 +5125,21 @@ function StudioWorkbench() {
   const headerFrameCount = effectiveRobotConfig
     ? resolveMachineFrameTree(effectiveRobotConfig).nodes.length
     : 0;
+  const lastSyncedProjectDir =
+    projectSyncState.enabled && projectSyncState.projectDirName
+      ? projectSyncState.projectDirName
+      : loadLastSyncedProjectDir(activeMachineId);
+  const offlinePendingSyncFiles: readonly SyncedProjectFilename[] =
+    !connectedOrigin && lastSyncedProjectDir
+      ? listOfflineModifiedSyncedFiles(
+          loadProjectSyncBaseline(activeMachineId, lastSyncedProjectDir),
+          {
+            "robot.yaml": validation.ok ? workingRobotYaml : null,
+            "environment.yaml": serializeEnvironmentYaml(sharedScene),
+            "poses.yaml": readCurrentPosesYamlForActiveMachine(),
+          },
+        )
+      : [];
 
   return (
     <div className="flex h-screen flex-col bg-[#f4f5f6] text-[#111317]">
@@ -4846,6 +5204,9 @@ function StudioWorkbench() {
                 resourceCount={headerResourceCount}
                 frameCount={headerFrameCount}
                 liveExternalState={liveExternalState}
+                projectSync={projectSyncState}
+                lastSyncedProjectDir={lastSyncedProjectDir}
+                offlinePendingFiles={offlinePendingSyncFiles}
                 onPingHost={handlePingLiveHost}
                 onReconnectHost={handleReconnectLastHost}
                 onOpenSetupInstructions={handleOpenPythonConnect}
@@ -5140,6 +5501,119 @@ function StudioWorkbench() {
           </div>
         </div>
       )}
+
+      {/* Global IDE <-> Studio Reconciliation Strip (visible across Configure, Connect, Operate & Observe) */}
+      {!inFleetConsole &&
+        projectSyncState.enabled &&
+        (projectSyncState.conflicts.length > 0 ||
+          Object.keys(projectSyncState.diskErrors).length > 0 ||
+          Boolean(projectSyncState.mismatchWarning)) && (
+          <div
+            role="region"
+            aria-label="Global IDE project sync reconciliation"
+            className="shrink-0 space-y-2 border-b border-amber-300 bg-amber-50/95 px-5 py-2.5 text-[11px] text-amber-950"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+                <strong className="font-semibold">
+                  IDE ↔ Studio Sync Review ({projectSyncState.projectDirName ?? "workspace"}/)
+                </strong>
+                <span className="text-amber-900/80">
+                  No files were overwritten automatically. Choose which side to keep.
+                </span>
+              </div>
+              {projectSyncState.conflicts.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={projectSyncState.conflicts.some((c) => !c.diskValid)}
+                    onClick={() => {
+                      void handleResolveAllProjectConflicts("load_from_ide");
+                    }}
+                    className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-amber-950 transition hover:bg-amber-100 disabled:opacity-45"
+                  >
+                    Load All IDE → Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleResolveAllProjectConflicts("push_to_ide");
+                    }}
+                    className="rounded-md bg-[#111317] px-2.5 py-1 text-[10.5px] font-semibold text-white transition hover:bg-slate-800"
+                  >
+                    Push All Studio → IDE
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {projectSyncState.mismatchWarning && (
+              <p
+                role="alert"
+                className="rounded-md border border-rose-300 bg-rose-50 px-3 py-1.5 text-[10.5px] font-medium text-rose-900"
+              >
+                {projectSyncState.mismatchWarning}
+              </p>
+            )}
+
+            {projectSyncState.conflicts.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {projectSyncState.conflicts.map((conflict) => (
+                  <div
+                    key={conflict.filename}
+                    aria-label={`Global sync conflict for ${conflict.filename}`}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300/90 bg-white px-2.5 py-1.5"
+                  >
+                    <span className="font-mono text-[10.5px] font-semibold text-[#111317]">
+                      {conflict.filename}
+                    </span>
+                    <span className="text-[10px] text-amber-900/80">
+                      {conflict.reason === "both_modified"
+                        ? "modified on both IDE & Studio offline"
+                        : conflict.reason === "disk_invalid"
+                          ? "invalid syntax in IDE"
+                          : conflict.reason === "concurrent_write"
+                            ? "changed on disk during write"
+                            : "differs from existing IDE file"}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={!conflict.diskValid}
+                        onClick={() => {
+                          void handleResolveProjectConflict(conflict.filename, "load_from_ide");
+                        }}
+                        className="rounded border border-[#d6dae0] bg-[#fafafa] px-2 py-0.5 text-[10px] font-semibold text-[#111317] transition hover:border-[#111317] disabled:opacity-40"
+                      >
+                        Load IDE → Studio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void handleResolveProjectConflict(conflict.filename, "push_to_ide");
+                        }}
+                        className="rounded bg-[#111317] px-2 py-0.5 text-[10px] font-semibold text-white transition hover:bg-slate-800"
+                      >
+                        Push Studio → IDE
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {Object.entries(projectSyncState.diskErrors).map(([fname, errMsg]) => (
+              <p
+                key={fname}
+                role="alert"
+                className="rounded-md border border-rose-200 bg-rose-50 px-3 py-1 font-mono text-[10px] text-rose-800"
+              >
+                IDE syntax warning ({fname}): {errMsg}
+              </p>
+            ))}
+          </div>
+        )}
 
       {/* Unsaved-Draft Preview Coherence Strip across Connect, Operate & Observe */}
       {!inFleetConsole && activeSection !== "configure" && isDirty && (
