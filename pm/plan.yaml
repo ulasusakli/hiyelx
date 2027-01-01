@@ -208,7 +208,7 @@ tasks:
   - CTR-006
   - CTR-010
   milestone: M2
-  status: todo
+  status: in_progress
   priority: P1
   owner: '@ulasusakli'
   exit_criteria: Sign-in/Register, /w/<workspace>, /community, and app.hiyelx.com <-> local StudioHost

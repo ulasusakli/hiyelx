@@ -217,7 +217,41 @@ def test_onnx_policy_adapter_modes_stub_ort_and_missing_extra_hint(
     with pytest.raises(ImportError, match=r"hiyelx\[onnx\]"):
         ort_session.run_inference((0.1, 0.2, -0.1), obs.camera_frame_map, real_cfg)
 
-    # 3. Stub onnxruntime exercises real NCHW image encoding + 3D (1, T, D) output decoding
+
+def test_onnx_policy_adapter_stub_ort_nchw_encoding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("numpy", reason="NCHW tensor encoding test requires optional numpy")
+    joints = ("j1", "j2", "j3")
+    obs = PolicyObservation(
+        timestamp_s=0.04,
+        joint_names=joints,
+        joint_positions_rad=(0.1, 0.2, -0.1),
+        joint_velocities_rad_s=(0.0, 0.0, 0.0),
+        joint_torques_nm=(0.0, 0.0, 0.0),
+        camera_frames=(
+            (
+                "wrist",
+                CameraFrame(
+                    width=4,
+                    height=2,
+                    pixel_format="rgb8",
+                    data=b"\xff\x80\x00" * 8,
+                    timestamp_monotonic_s=1.0,
+                ),
+            ),
+        ),
+    )
+    model_file = tmp_path / "stub_model.onnx"
+    model_file.write_bytes(b"ONNX")
+    real_cfg = OnnxPolicyConfig(
+        model_path=model_file,
+        joint_names=joints,
+        image_input_names=(("wrist", "observation.images.wrist"),),
+    )
+
+    # Stub onnxruntime exercises real NCHW image encoding + 3D (1, T, D) output decoding
     captured_feeds: list[dict[str, Any]] = []
 
     class _StubOut:
@@ -245,7 +279,6 @@ def test_onnx_policy_adapter_modes_stub_ort_and_missing_extra_hint(
 
     stub_ort = ModuleType("onnxruntime")
     stub_ort.InferenceSession = _StubOrtSession  # type: ignore[attr-defined]
-    monkeypatch.setattr(builtins, "__import__", real_import)
     monkeypatch.setitem(sys.modules, "onnxruntime", stub_ort)
 
     ort_adapter = OnnxPolicyAdapter(real_cfg)

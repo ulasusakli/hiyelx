@@ -38,7 +38,7 @@ This is the authoritative, ordered execution sequence synchronized with [`pm/pla
 |---|---|---|---|---|
 | **`HX-103`** | Core Runtime & Safety | Finalize Studio-to-IDE Connect SDK self-healing & live `api-key.json` contract (`src/hiyelx/client.py`) | **Done** | Ruff, Pyright, Pytest, and `verify_clean_install.py` green with zero regression. |
 | **`HX-402`** | Studio, IDE & Cloud UX | Finalize `PythonConnectPanel.tsx`, `project-folder-sync.test.tsx` & Vercel `build:cloud` parity | **Done** | `pnpm typecheck`, `pnpm test` (`165` tests), `pnpm build`, and `pnpm build:cloud` green. |
-| **`HX-403`** | Studio, IDE & Cloud UX | Production smoke check on Vercel (`hiyelx.com`, Auth/RBAC, `/community`, `app.hiyelx.com` ↔ `127.0.0.1:8765`) | **To Do** | End-to-end hosted auth/workspace + local StudioHost loopback handshake verified. |
+| **`HX-403`** | Studio, IDE & Cloud UX | Production smoke check on Vercel (`hiyelx.vercel.app`, Auth/RBAC, `/community`, `127.0.0.1:8765` loopback bridge & custom DNS when bound) | **In Progress (HTTP/SPA/CORS Verified)** | `hiyelx.vercel.app` 8 SPA routes, security headers, live bundle & StudioHost loopback handshake verified; interactive OAuth sign-in & custom domain DNS (`hiyelx.com`) remain. |
 | **`HX-502`** | QA, Release & Integration | Activate GitHub Projects board & apply 20 `dept:*`/`mod:*`/`priority:*` labels via `pm_tool.py github-sync --apply` | **In Progress (Labels Synced)** | 20 labels live on `ulasusakli/hiyelx`; create GitHub Projects board (`Projects → New Project` or `gh auth refresh -s project`). |
 
 ### Sprint `S2` — Physical AI, Sim-to-Real & Industrial Commissioning Proof Pack

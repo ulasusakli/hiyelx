@@ -1,6 +1,6 @@
 # HIYELX Pre-Seed — Engineering Governance & Project Management Brief
 
-> **Auto-generated from `pm/*.yaml`** · Verified `2027-01-01 17:36 UTC` · Track: **v2.0.0 Pre-Seed GA**
+> **Auto-generated from `pm/*.yaml`** · Verified `2027-01-01 17:40 UTC` · Track: **v2.0.0 Pre-Seed GA**
 
 **North Star:** *Change the hardware, not the application.*
 
