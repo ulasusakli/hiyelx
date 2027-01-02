@@ -1767,8 +1767,16 @@ function SimulationStageWorkspace({
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
 
   const liveFrameTree = useMemo(
-    () => resolveMachineFrameTree(robotConfig, chain, activeJoints),
-    [robotConfig, chain, activeJoints],
+    () =>
+      resolveMachineFrameTree(
+        robotConfig,
+        chain,
+        activeJoints,
+        chain.archetype === "mobile_manipulator" || chain.archetype === "amr_diff"
+          ? activeBasePose2D
+          : null,
+      ),
+    [robotConfig, chain, activeJoints, activeBasePose2D],
   );
 
   return (
@@ -1817,87 +1825,88 @@ function SimulationStageWorkspace({
           fetchMeshBuffer={fetchLibraryMesh}
         />
 
-        {/* Floating Top-Left Machine Context Pill + Motion Back-Link */}
-        <div className="pointer-events-none absolute top-3.5 left-3.5 z-10 flex flex-wrap items-center gap-2">
-          <div className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-xs backdrop-blur-xl">
-            <span className="max-w-[180px] truncate text-[11.5px] font-semibold text-slate-950">
-              {robotConfig?.robot.name ?? chain.label}
-            </span>
-            <span className="text-slate-300">·</span>
-            <span className="text-[11px] font-medium text-slate-600">
-              {ENGINE_LABELS[physicsEngine]}
-            </span>
-            <span className="text-slate-300">·</span>
-            <span className="font-mono text-[10.5px] text-slate-500">
-              {chain.joints.length}-DOF · {CAMERA_LABELS[camera].full}
-            </span>
-          </div>
+        {/* Floating Top-Left Machine Context Pill + Stacked World Tree (zero overlap even on wrap) */}
+        <div className="pointer-events-none absolute top-3.5 left-3.5 z-10 flex max-w-[calc(100%-400px)] flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-slate-200/80 bg-white/92 px-3 py-1.5 shadow-xs backdrop-blur-xl">
+              <span className="max-w-[180px] truncate text-[11.5px] font-semibold text-slate-950">
+                {robotConfig?.robot.name ?? chain.label}
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className="text-[11px] font-medium text-slate-600">
+                {ENGINE_LABELS[physicsEngine]}
+              </span>
+              <span className="text-slate-300">·</span>
+              <span className="font-mono text-[10.5px] text-slate-500">
+                {chain.joints.length}-DOF · {CAMERA_LABELS[camera].full}
+              </span>
+            </div>
 
-          {onOpenMotion && (
-            <button
-              type="button"
-              onClick={onOpenMotion}
-              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/92 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-xl transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Edit Motion Plan
-            </button>
-          )}
-
-          <StageViewportToolbar
-            compact
-            cameraPreset={camera}
-            onSelectCameraPreset={setCamera}
-            stageTheme={stageTheme}
-            onToggleStageTheme={toggleStageTheme}
-            themeAriaLabel="Toggle 3D forge stage theme"
-            ariaLabel="Forge 3D viewport camera and theme controls"
-          />
-
-          {motionHandoff && scenarioId === "motion_handoff" && (
-            <span className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/95 px-3 py-1 font-mono text-[10.5px] font-semibold text-emerald-700 shadow-xs backdrop-blur-xl">
-              <Workflow className="h-3 w-3" aria-hidden="true" />
-              Motion Plan Active · {motionHandoff.trajectory.points.length} pts @ 50 Hz
-              {motionHandoff.signature ? ` · sig:${motionHandoff.signature.slice(0, 8)}` : ""}
-            </span>
-          )}
-
-          {liveExternalState &&
-            liveExternalState.last_source === "python_sdk" &&
-            liveExternalState.command_revision > 0 && (
-              <span
-                role="status"
-                aria-label="Live Python SDK status"
-                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/95 px-3 py-1 font-mono text-[10.5px] font-semibold text-blue-700 shadow-xs backdrop-blur-xl"
+            {onOpenMotion && (
+              <button
+                type="button"
+                onClick={onOpenMotion}
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white/92 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 shadow-xs backdrop-blur-xl transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-blue-500" aria-hidden="true" />
-                Python SDK Live
-                {liveExternalState.last_command ? ` · ${liveExternalState.last_command}` : ""}
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                Edit Motion Plan
+              </button>
+            )}
+
+            <StageViewportToolbar
+              compact
+              cameraPreset={camera}
+              onSelectCameraPreset={setCamera}
+              stageTheme={stageTheme}
+              onToggleStageTheme={toggleStageTheme}
+              themeAriaLabel="Toggle 3D forge stage theme"
+              ariaLabel="Forge 3D viewport camera and theme controls"
+            />
+
+            {motionHandoff && scenarioId === "motion_handoff" && (
+              <span className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50/95 px-3 py-1 font-mono text-[10.5px] font-semibold text-emerald-700 shadow-xs backdrop-blur-xl">
+                <Workflow className="h-3 w-3" aria-hidden="true" />
+                Motion Plan Active · {motionHandoff.trajectory.points.length} pts @ 50 Hz
+                {motionHandoff.signature ? ` · sig:${motionHandoff.signature.slice(0, 8)}` : ""}
               </span>
             )}
-        </div>
 
-        {/* Floating World Frame & Object Tree Overlay (World -> Arm -> Gripper / Objects) */}
-        {(liveFrameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
-          <div className="pointer-events-none absolute top-16 left-4 z-10">
-            <WorldFrameTreeOverlay
-              branches={liveFrameTree.worldTree}
-              worldObjects={liveWorldObjects}
-              hiddenIds={hiddenFrameIds}
-              selectedId={selectedFrameId}
-              onToggleVisibility={(id) =>
-                setHiddenFrameIds((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                })
-              }
-              onSelectFrame={setSelectedFrameId}
-              {...(onEditComponentFrame ? { onEditFrame: onEditComponentFrame } : {})}
-            />
+            {liveExternalState &&
+              liveExternalState.last_source === "python_sdk" &&
+              liveExternalState.command_revision > 0 && (
+                <span
+                  role="status"
+                  aria-label="Live Python SDK status"
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50/95 px-3 py-1 font-mono text-[10.5px] font-semibold text-blue-700 shadow-xs backdrop-blur-xl"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+                  Python SDK Live
+                  {liveExternalState.last_command ? ` · ${liveExternalState.last_command}` : ""}
+                </span>
+              )}
           </div>
-        )}
+
+          {(liveFrameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
+            <div className="self-start">
+              <WorldFrameTreeOverlay
+                branches={liveFrameTree.worldTree}
+                worldObjects={liveWorldObjects}
+                hiddenIds={hiddenFrameIds}
+                selectedId={selectedFrameId}
+                onToggleVisibility={(id) =>
+                  setHiddenFrameIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    return next;
+                  })
+                }
+                onSelectFrame={setSelectedFrameId}
+                {...(onEditComponentFrame ? { onEditFrame: onEditComponentFrame } : {})}
+              />
+            </div>
+          )}
+        </div>
 
         {/* Unified Top-Right Safety Status, Read-Only Lock, Safe Stop & Inspector Bar */}
         <div

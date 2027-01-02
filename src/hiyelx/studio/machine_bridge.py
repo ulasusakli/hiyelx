@@ -40,7 +40,16 @@ _MAX_GRASPABLE_WORLD_OBJECT_M: Final[float] = 0.25
 _GRASP_TARGET_MARGIN_M: Final[float] = 0.05
 _MAX_ENV_OBSTACLES: Final[int] = 64
 _MAX_RECORDED_RUNS: Final[int] = 20
-_MAX_RECORDED_FRAMES_PER_RUN: Final[int] = 200
+_MAX_RECORDED_FRAMES_PER_RUN: Final[int] = 400
+_CRITICAL_RUN_EVENT_TYPES: Final[frozenset[str]] = frozenset(
+    {
+        "program_start",
+        "program_step",
+        "program_finish",
+        "safe_stop",
+        "motion_collision",
+    }
+)
 _RUN_UUID4_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
 )
@@ -220,6 +229,49 @@ def _resolve_source(payload: Mapping[str, object], *, default: str = "python_sdk
 
 def _parse_iso_utc(raw: str) -> datetime:
     return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+
+def _world_to_base_local(
+    tx: float,
+    ty: float,
+    tz: float,
+    yaw: float,
+    base_pose_2d: Mapping[str, float],
+) -> tuple[float, float, float, float]:
+    """Transform a world-frame SE(3) target into the robot's mobile-base-local frame."""
+    bx = float(base_pose_2d.get("x", 0.0))
+    by = float(base_pose_2d.get("y", 0.0))
+    bt = float(base_pose_2d.get("theta", 0.0))
+    if abs(bx) <= 1e-6 and abs(by) <= 1e-6 and abs(bt) <= 1e-6:
+        return tx, ty, tz, yaw
+    dx = tx - bx
+    dy = ty - by
+    c = math.cos(-bt)
+    s = math.sin(-bt)
+    return c * dx - s * dy, s * dx + c * dy, tz, yaw - bt
+
+
+def _obstacle_to_base_local(
+    obs: ObstacleGeometry,
+    base_pose_2d: Mapping[str, float],
+) -> ObstacleGeometry:
+    """Transform a world-frame obstacle into the robot's mobile-base-local frame."""
+    bx = float(base_pose_2d.get("x", 0.0))
+    by = float(base_pose_2d.get("y", 0.0))
+    bt = float(base_pose_2d.get("theta", 0.0))
+    if abs(bx) <= 1e-6 and abs(by) <= 1e-6 and abs(bt) <= 1e-6:
+        return obs
+    ox, oy, oz = obs.position
+    lx, ly, lz, lyaw = _world_to_base_local(ox, oy, oz, obs.orientation_rpy[2], base_pose_2d)
+    return ObstacleGeometry(
+        name=obs.name,
+        shape=obs.shape,
+        position=(round(lx, 6), round(ly, 6), round(lz, 6)),
+        radius_m=obs.radius_m,
+        size_xyz_m=obs.size_xyz_m,
+        orientation_rpy=(obs.orientation_rpy[0], obs.orientation_rpy[1], round(lyaw, 6)),
+        frame_id=obs.frame_id,
+    )
 
 
 def _env_obstacle_to_geometry(obs: Mapping[str, object]) -> ObstacleGeometry:
@@ -533,8 +585,13 @@ class LiveMachineControlStore:
 
         with self._lock:
             switched_machine = machine_id != self._machine_id
+            prev_machine_id = self._machine_id
             self._machine_id = machine_id
             self._machine_name = machine_name
+            if machine_id != "local-machine" and prev_machine_id == "local-machine":
+                for recorded in self._recorded_runs:
+                    if recorded.machine_id == "local-machine":
+                        recorded.machine_id = machine_id
             self._resources = parsed_resources
             if parsed_robot_config is not None:
                 self._robot_config = parsed_robot_config
@@ -651,7 +708,7 @@ class LiveMachineControlStore:
         tx = _require_finite_number(payload.get("x"))
         ty = _require_finite_number(payload.get("y"))
         tz = _require_finite_number(payload.get("z"))
-        if abs(tx) > 5.0 or abs(ty) > 5.0 or abs(tz) > 5.0:
+        if max(abs(tx), abs(ty), abs(tz)) > _MAX_WORLD_COORD_M:
             raise MachineBridgeError("invalid_request")
 
         raw_roll = payload.get("roll")
@@ -668,6 +725,7 @@ class LiveMachineControlStore:
 
         with self._lock:
             config = self._robot_config
+            base_pose_snapshot = dict(self._base_pose_2d)
             if config is not None:
                 base_chain = chain_from_robot_config(config)
                 try:
@@ -699,7 +757,8 @@ class LiveMachineControlStore:
                 for j in effective_chain.joints
             }
             solver = HIYELXSolver(effective_chain)
-            target_pose = Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw)
+            ltx, lty, ltz, lyaw = _world_to_base_local(tx, ty, tz, yaw, base_pose_snapshot)
+            target_pose = Pose(x=ltx, y=lty, z=ltz, roll=roll, pitch=pitch, yaw=lyaw)
             ik_result = solver.solve_ik(
                 target_pose,
                 initial_joints=seed_joints,
@@ -713,9 +772,13 @@ class LiveMachineControlStore:
 
             solved_map = ik_result.joint_target.as_dict()
             env_obs = tuple(
-                _env_obstacle_to_geometry(obs) for obs in self._environment_obstacles
+                _obstacle_to_base_local(_env_obstacle_to_geometry(obs), base_pose_snapshot)
+                for obs in self._environment_obstacles
             )
-            all_static_obs = (*frame_obstacles, *env_obs)
+            local_frame_obs = tuple(
+                _obstacle_to_base_local(obs, base_pose_snapshot) for obs in frame_obstacles
+            )
+            all_static_obs = (*local_frame_obs, *env_obs)
             if all_static_obs or attached_geoms:
                 checker = CollisionChecker(solver)
                 world = WorldState(obstacles=all_static_obs, attached_geometries=attached_geoms)
@@ -1198,7 +1261,7 @@ class LiveMachineControlStore:
                 return
             now_ts = _parse_iso_utc(_utc_now_iso()).timestamp()
             immediate = action in {"set_gripper", "set_world_object", "remove_world_object", "zero"}
-            if not immediate and (now_ts - run.last_motion_frame_ts) < 0.08:
+            if not immediate and (now_ts - run.last_motion_frame_ts) < 0.12:
                 return
             run.last_motion_frame_ts = now_ts
             cmd = self._last_command or action
@@ -1221,8 +1284,28 @@ class LiveMachineControlStore:
         fault_code: str | None = None,
         resource_identity: str | None = None,
     ) -> None:
+        is_critical = (
+            event_type in _CRITICAL_RUN_EVENT_TYPES
+            or fault_code is not None
+            or severity == "error"
+        )
         if len(run.frames) >= _MAX_RECORDED_FRAMES_PER_RUN:
-            return
+            if not is_critical:
+                return
+            # Evict one intermediate streamed motion frame so program_step / program_finish /
+            # faults are NEVER dropped on long IDE runs.
+            evict_idx = next(
+                (
+                    idx
+                    for idx in range(1, len(run.frames))
+                    if run.frames[idx].event_type.startswith("motion.")
+                    and run.frames[idx].fault_code is None
+                ),
+                None,
+            )
+            if evict_idx is None:
+                return
+            del run.frames[evict_idx]
         now_iso = _utc_now_iso()
         offset_ms = round(
             max(0.0, (_parse_iso_utc(now_iso) - _parse_iso_utc(run.started_at)).total_seconds())
@@ -1239,9 +1322,10 @@ class LiveMachineControlStore:
         if fault_code is not None:
             run.fault_count += 1
         joints_snap, gripper_snap, base_snap, world_snap = self._capture_3d_state_locked()
+        next_seq = (run.frames[-1].sequence + 1) if run.frames else 0
         run.frames.append(
             ReplayTimelineFrame(
-                sequence=len(run.frames),
+                sequence=next_seq,
                 offset_ms=offset_ms,
                 recorded_at=now_iso,
                 resource_identity=resource_identity or self._machine_id,
@@ -1442,7 +1526,7 @@ class LiveMachineControlStore:
         tx = _require_finite_number(payload.get("x"))
         ty = _require_finite_number(payload.get("y"))
         tz = _require_finite_number(payload.get("z"))
-        if abs(tx) > 5.0 or abs(ty) > 5.0 or abs(tz) > 5.0:
+        if max(abs(tx), abs(ty), abs(tz)) > _MAX_WORLD_COORD_M:
             raise MachineBridgeError("invalid_request")
 
         raw_roll = payload.get("roll")
@@ -1472,6 +1556,7 @@ class LiveMachineControlStore:
             machine_id = self._machine_id
             synced_joint_names = list(self._joint_names)
             current_joints_snapshot = dict(self._joint_positions_rad)
+            base_pose_snapshot = dict(self._base_pose_2d)
             world_objects_snapshot = [dict(obj) for obj in self._world_objects.values()]
             env_obstacles_snapshot = [dict(obs) for obs in self._environment_obstacles]
 
@@ -1506,8 +1591,9 @@ class LiveMachineControlStore:
             for j in effective_chain.joints
         }
         solver = HIYELXSolver(effective_chain)
-        start_tip = solver.solve_fk(seed_joints)
-        target_pose = Pose(x=tx, y=ty, z=tz, roll=roll, pitch=pitch, yaw=yaw)
+        start_tip_local = solver.solve_fk(seed_joints)
+        ltx, lty, ltz, lyaw = _world_to_base_local(tx, ty, tz, yaw, base_pose_snapshot)
+        target_pose = Pose(x=ltx, y=lty, z=ltz, roll=roll, pitch=pitch, yaw=lyaw)
         ik_result = solver.solve_ik(
             target_pose,
             initial_joints=seed_joints,
@@ -1522,37 +1608,51 @@ class LiveMachineControlStore:
         # Include robot frame obstacles, synced Working Environment obstacles/keep-out zones
         # (never exempt), and static world_objects (exempting only a small dynamic workpiece
         # that either the goal `(tx, ty, tz)` or start tip directly contacts).
-        world_obstacles: list[ObstacleGeometry] = list(frame_obstacles)
+        bx = base_pose_snapshot.get("x", 0.0)
+        by = base_pose_snapshot.get("y", 0.0)
+        bt = base_pose_snapshot.get("theta", 0.0)
+        start_tip_world_x = bx + math.cos(bt) * start_tip_local.x - math.sin(bt) * start_tip_local.y
+        start_tip_world_y = by + math.sin(bt) * start_tip_local.x + math.cos(bt) * start_tip_local.y
+        start_tip_world_z = start_tip_local.z
+
+        world_obstacles: list[ObstacleGeometry] = [
+            _obstacle_to_base_local(obs, base_pose_snapshot) for obs in frame_obstacles
+        ]
         for env_obs in env_obstacles_snapshot:
-            world_obstacles.append(_env_obstacle_to_geometry(env_obs))
+            world_obstacles.append(
+                _obstacle_to_base_local(_env_obstacle_to_geometry(env_obs), base_pose_snapshot)
+            )
         for obj in world_objects_snapshot:
             if obj.get("parent") != "world":
                 continue
             pos = cast(list[float], obj["position_m"])
             size = cast(list[float], obj["size_m"])
             if _is_grasp_target_world_object(tx, ty, tz, pos, size) or (
-                _is_grasp_target_world_object(start_tip.x, start_tip.y, start_tip.z, pos, size)
+                _is_grasp_target_world_object(
+                    start_tip_world_x,
+                    start_tip_world_y,
+                    start_tip_world_z,
+                    pos,
+                    size,
+                )
             ):
                 continue
             shape_val = str(obj.get("shape", "box"))
             if shape_val == "sphere":
-                world_obstacles.append(
-                    ObstacleGeometry(
-                        name=str(obj["id"]),
-                        shape="sphere",
-                        position=(pos[0], pos[1], pos[2]),
-                        radius_m=max(0.01, size[0] * 0.5),
-                    )
+                raw_geom = ObstacleGeometry(
+                    name=str(obj["id"]),
+                    shape="sphere",
+                    position=(pos[0], pos[1], pos[2]),
+                    radius_m=max(0.01, size[0] * 0.5),
                 )
             else:
-                world_obstacles.append(
-                    ObstacleGeometry(
-                        name=str(obj["id"]),
-                        shape="box",
-                        position=(pos[0], pos[1], pos[2]),
-                        size_xyz_m=(size[0], size[1], size[2]),
-                    )
+                raw_geom = ObstacleGeometry(
+                    name=str(obj["id"]),
+                    shape="box",
+                    position=(pos[0], pos[1], pos[2]),
+                    size_xyz_m=(size[0], size[1], size[2]),
                 )
+            world_obstacles.append(_obstacle_to_base_local(raw_geom, base_pose_snapshot))
 
         ws = WorldState(
             obstacles=tuple(world_obstacles),

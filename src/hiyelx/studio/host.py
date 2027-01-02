@@ -70,7 +70,7 @@ MAX_HEADER_LINE_BYTES = 4_096
 MAX_REQUEST_HEAD_BYTES = 16_384
 MAX_HEADER_FIELDS = 64
 MAX_API_RESPONSE_BYTES = 32_768
-MAX_REPLAY_RESPONSE_BYTES = 131_072
+MAX_REPLAY_RESPONSE_BYTES = 2_097_152
 MAX_STATIC_RESPONSE_BYTES = 65_536
 MAX_WEB_APP_ASSET_BYTES = 8_388_608
 MAX_LIBRARY_IMPORT_REQUEST_BYTES = 24 * 1024 * 1024
@@ -1453,16 +1453,26 @@ class StudioHost:
 
     async def _history_runs_response(self) -> _Response:
         try:
-            persisted_runs = await self._list_history_runs()
-            if (
-                type(persisted_runs) is not tuple
-                or len(persisted_runs) > 100
-                or any(
-                    not isinstance(cast(object, item), ReplayRunSummary)
-                    for item in persisted_runs
-                )
-            ):
-                raise ValueError
+            persisted_runs: tuple[ReplayRunSummary, ...] = ()
+            try:
+                raw_persisted = await self._list_history_runs()
+                if (
+                    type(raw_persisted) is tuple
+                    and len(raw_persisted) <= 100
+                    and all(
+                        isinstance(cast(object, item), ReplayRunSummary)
+                        for item in raw_persisted
+                    )
+                ):
+                    persisted_runs = raw_persisted
+                elif not self._machine_control.list_replay_runs():
+                    raise ValueError
+            except StudioApplicationError:
+                if not self._machine_control.list_replay_runs():
+                    raise
+            except Exception:
+                if not self._machine_control.list_replay_runs():
+                    raise
             live_runs = self._machine_control.list_replay_runs()
             merged: list[ReplayRunSummary] = []
             seen_ids: set[str] = set()
@@ -1477,7 +1487,8 @@ class StudioHost:
                 {
                     "runs": [item.to_document() for item in merged],
                     "schema_version": STUDIO_SCHEMA_VERSION,
-                }
+                },
+                max_bytes=MAX_REPLAY_RESPONSE_BYTES,
             )
         except StudioApplicationError as error:
             return _application_error_response(error)

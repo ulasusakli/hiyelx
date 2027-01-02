@@ -213,6 +213,63 @@ export interface KinematicsLabViewProps {
   readonly onSendToSimulation?: (handoff: SharedMotionHandoff) => void;
 }
 
+function baseLocalToWorldPose(
+  fk: {
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    readonly roll: number;
+    readonly pitch: number;
+    readonly yaw: number;
+  },
+  base: Pose2D,
+  isMobileManipulator: boolean,
+): {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly roll: number;
+  readonly pitch: number;
+  readonly yaw: number;
+} {
+  if (!isMobileManipulator) return fk;
+  const c = Math.cos(base.theta);
+  const s = Math.sin(base.theta);
+  return {
+    ...fk,
+    x: base.x + c * fk.x - s * fk.y,
+    y: base.y + s * fk.x + c * fk.y,
+    yaw: fk.yaw + base.theta,
+  };
+}
+
+function worldToBaseLocalTarget(
+  pos: { readonly x: number; readonly y: number; readonly z: number },
+  rpy: { readonly roll: number; readonly pitch: number; readonly yaw: number },
+  base: Pose2D,
+  isMobileManipulator: boolean,
+): {
+  readonly pos: { readonly x: number; readonly y: number; readonly z: number };
+  readonly rpy: { readonly roll: number; readonly pitch: number; readonly yaw: number };
+} {
+  if (!isMobileManipulator) return { pos, rpy };
+  const dx = pos.x - base.x;
+  const dy = pos.y - base.y;
+  const c = Math.cos(-base.theta);
+  const s = Math.sin(-base.theta);
+  return {
+    pos: {
+      x: c * dx - s * dy,
+      y: s * dx + c * dy,
+      z: pos.z,
+    },
+    rpy: {
+      ...rpy,
+      yaw: rpy.yaw - base.theta,
+    },
+  };
+}
+
 export function KinematicsLabView(props: KinematicsLabViewProps) {
   const {
     initialTemplate,
@@ -1009,21 +1066,48 @@ function KinematicsLabWorkspace({
     // Apply target pose directly ONCE per incoming StudioHost command revision —
     // WebGLRobotStage performs zero-allocation 60 FPS GPU exponential smoothing with zero React churn!
     if (!isOwnControlEcho) {
+      let nextBasePose = basePoseRef.current;
+      let baseChanged = false;
+      if (
+        (archetype === "amr_diff" || archetype === "mobile_manipulator") &&
+        liveExternalState.base_pose_2d
+      ) {
+        const bp = liveExternalState.base_pose_2d;
+        if (Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)) {
+          if (
+            Math.abs(bp.x - basePoseRef.current.x) > 1e-4 ||
+            Math.abs(bp.y - basePoseRef.current.y) > 1e-4 ||
+            Math.abs(bp.theta - basePoseRef.current.theta) > 1e-4
+          ) {
+            nextBasePose = { x: bp.x, y: bp.y, theta: bp.theta };
+            baseChanged = true;
+            setBasePose2D(nextBasePose);
+          }
+        }
+      }
+
       const diff = extractIncomingSdkJoints(chain, jointsRef.current, liveExternalState);
-      if (diff.changed) {
-        setPlaying(false);
-        setPlanned(null);
-        setJoints(diff.targetJoints);
-        const fkPose = solveFk(planningChain, diff.targetJoints);
+      if (diff.changed || (baseChanged && archetype === "mobile_manipulator")) {
+        if (diff.changed) {
+          setPlaying(false);
+          setPlanned(null);
+          setJoints(diff.targetJoints);
+        }
+        const effectiveJoints = diff.changed ? diff.targetJoints : jointsRef.current;
+        const fkWorld = baseLocalToWorldPose(
+          solveFk(planningChain, effectiveJoints),
+          nextBasePose,
+          archetype === "mobile_manipulator",
+        );
         setTargetPos({
-          x: Number(fkPose.x.toFixed(3)),
-          y: Number(fkPose.y.toFixed(3)),
-          z: Number(fkPose.z.toFixed(3)),
+          x: Number(fkWorld.x.toFixed(3)),
+          y: Number(fkWorld.y.toFixed(3)),
+          z: Number(fkWorld.z.toFixed(3)),
         });
         setTargetRpy({
-          roll: Number(fkPose.roll.toFixed(4)),
-          pitch: Number(fkPose.pitch.toFixed(4)),
-          yaw: Number(fkPose.yaw.toFixed(4)),
+          roll: Number(fkWorld.roll.toFixed(4)),
+          pitch: Number(fkWorld.pitch.toFixed(4)),
+          yaw: Number(fkWorld.yaw.toFixed(4)),
         });
       }
 
@@ -1037,22 +1121,6 @@ function KinematicsLabWorkspace({
           );
           if (Math.abs(clampedAp - gripperRef.current) > 1e-4) {
             setGripperApertureM(clampedAp);
-          }
-        }
-      }
-
-      if (
-        (archetype === "amr_diff" || archetype === "mobile_manipulator") &&
-        liveExternalState.base_pose_2d
-      ) {
-        const bp = liveExternalState.base_pose_2d;
-        if (Number.isFinite(bp.x) && Number.isFinite(bp.y) && Number.isFinite(bp.theta)) {
-          if (
-            Math.abs(bp.x - basePoseRef.current.x) > 1e-4 ||
-            Math.abs(bp.y - basePoseRef.current.y) > 1e-4 ||
-            Math.abs(bp.theta - basePoseRef.current.theta) > 1e-4
-          ) {
-            setBasePose2D({ x: bp.x, y: bp.y, theta: bp.theta });
           }
         }
       }
@@ -1123,8 +1191,14 @@ function KinematicsLabWorkspace({
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
 
   const frameTree = useMemo(
-    () => resolveMachineFrameTree(robotConfig, chain, activeJoints),
-    [robotConfig, chain, activeJoints],
+    () =>
+      resolveMachineFrameTree(
+        robotConfig,
+        chain,
+        activeJoints,
+        archetype === "mobile_manipulator" || archetype === "amr_diff" ? activeBasePose2D : null,
+      ),
+    [robotConfig, chain, activeJoints, archetype, activeBasePose2D],
   );
 
   const plannerObstacles = useMemo(
@@ -1132,6 +1206,11 @@ function KinematicsLabWorkspace({
     [scene, frameTree.plannerObstacles],
   );
   const liveDiag = useMemo(() => analyzePose(planningChain, activeJoints), [planningChain, activeJoints]);
+  const liveWorldTcpPose = useMemo(
+    () =>
+      baseLocalToWorldPose(liveDiag.pose, activeBasePose2D, archetype === "mobile_manipulator"),
+    [liveDiag.pose, activeBasePose2D, archetype],
+  );
 
   const crossBranchClearance = useMemo(() => {
     if (!isMultiLimb || !activeLimbGroup) return null;
@@ -1160,11 +1239,11 @@ function KinematicsLabWorkspace({
     const placedIds = new Set<string>(placedPositions ? Object.keys(placedPositions) : []);
     return evaluateDynamicWorld(0, scene, {
       graspedPartId: activeGraspedId,
-      eeWorld: [liveDiag.pose.x, liveDiag.pose.y, liveDiag.pose.z],
+      eeWorld: [liveWorldTcpPose.x, liveWorldTcpPose.y, liveWorldTcpPose.z],
       placedPartIds: placedIds,
       ...(placedPositions ? { placedObjectPositions: placedPositions } : {}),
     });
-  }, [scene, activeGraspedId, activePoint, liveDiag.pose]);
+  }, [scene, activeGraspedId, activePoint, liveWorldTcpPose]);
 
   const selectedStepId =
     selection.kind === "step" ? selection.id : (steps[0]?.id ?? "step-1");
@@ -1244,9 +1323,15 @@ function KinematicsLabWorkspace({
     setPythonAudit(null);
     setTargetPos(nextPos);
     setTargetRpy(nextRpy);
+    const localTarget = worldToBaseLocalTarget(
+      nextPos,
+      nextRpy,
+      activeBasePose2D,
+      archetype === "mobile_manipulator",
+    );
     const result = solveIk(
       planningChain,
-      enforceOrientation ? { ...nextPos, ...nextRpy } : nextPos,
+      enforceOrientation ? { ...localTarget.pos, ...localTarget.rpy } : localTarget.pos,
       joints,
       { avoidCollision: true },
     );
@@ -1266,10 +1351,15 @@ function KinematicsLabWorkspace({
       };
       scheduleLiveControlSync();
       if (!enforceOrientation) {
+        const achievedWorld = baseLocalToWorldPose(
+          result.achievedPose,
+          activeBasePose2D,
+          archetype === "mobile_manipulator",
+        );
         setTargetRpy({
-          roll: Number(result.achievedPose.roll.toFixed(4)),
-          pitch: Number(result.achievedPose.pitch.toFixed(4)),
-          yaw: Number(result.achievedPose.yaw.toFixed(4)),
+          roll: Number(achievedWorld.roll.toFixed(4)),
+          pitch: Number(achievedWorld.pitch.toFixed(4)),
+          yaw: Number(achievedWorld.yaw.toFixed(4)),
         });
       }
     }
@@ -1593,7 +1683,11 @@ function KinematicsLabWorkspace({
       label: `control.jog:${name}`,
     };
     scheduleLiveControlSync();
-    const fk = solveFk(planningChain, next);
+    const fk = baseLocalToWorldPose(
+      solveFk(planningChain, next),
+      activeBasePose2D,
+      archetype === "mobile_manipulator",
+    );
     setTargetPos({
       x: Number(fk.x.toFixed(3)),
       y: Number(fk.y.toFixed(3)),
@@ -1614,6 +1708,40 @@ function KinematicsLabWorkspace({
         ? `Self-collision detected (${diag.clearance.minClearanceMm.toFixed(1)} mm)`
         : null,
     });
+  }
+
+  function handleJogBasePose(nextBase: Pose2D) {
+    setPlaying(false);
+    setPlanned(null);
+    setReport(null);
+    setActivePoseSlot(null);
+    setBasePose2D(nextBase);
+    if (archetype === "mobile_manipulator") {
+      const fkWorld = baseLocalToWorldPose(solveFk(planningChain, joints), nextBase, true);
+      setTargetPos({
+        x: Number(fkWorld.x.toFixed(3)),
+        y: Number(fkWorld.y.toFixed(3)),
+        z: Number(fkWorld.z.toFixed(3)),
+      });
+      setTargetRpy({
+        roll: Number(fkWorld.roll.toFixed(4)),
+        pitch: Number(fkWorld.pitch.toFixed(4)),
+        yaw: Number(fkWorld.yaw.toFixed(4)),
+      });
+    }
+    if (isOnline && apiClient) {
+      void apiClient
+        .sendMachineCommand({
+          action: "set_base_pose",
+          mode: "absolute",
+          x: nextBase.x,
+          y: nextBase.y,
+          theta: nextBase.theta,
+          label: "control.base_jog",
+          source: "studio",
+        })
+        .catch(() => {});
+    }
   }
 
   function handleChangeGripperAperture(apertureM: number) {
@@ -2402,9 +2530,10 @@ function KinematicsLabWorkspace({
           stageTheme === "light" ? "bg-[#f4f6f9]" : "bg-[#0b0f17]"
         }`}
       >
-        {/* Single Minimal Top Floating Bar */}
-        <div className="pointer-events-none absolute top-3 right-3 left-3 z-10 flex flex-wrap items-center justify-between gap-2">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#d6dae0] bg-white/95 px-2.5 py-1.5 shadow-xs backdrop-blur-md">
+        {/* Single Stacked Top Floating Bar + World Frame Overlay (Zero Overlap Guarantee) */}
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-[#d6dae0] bg-white/95 px-2.5 py-1.5 shadow-xs backdrop-blur-md">
             <div aria-label="Active robot machine" className="flex items-center gap-1.5">
               <span className="max-w-[180px] truncate text-xs font-semibold text-[#111317]">
                 {activeMachineLabel}
@@ -2649,29 +2778,30 @@ function KinematicsLabWorkspace({
               </>
             }
           />
-        </div>
-
-        {/* Floating Top-Left World Frame & Object Tree Overlay */}
-        {(frameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
-          <div className="pointer-events-none absolute top-16 left-3.5 z-10">
-            <WorldFrameTreeOverlay
-              branches={frameTree.worldTree}
-              worldObjects={liveWorldObjects}
-              hiddenIds={hiddenFrameIds}
-              selectedId={selectedFrameId}
-              onToggleVisibility={(id) =>
-                setHiddenFrameIds((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(id)) next.delete(id);
-                  else next.add(id);
-                  return next;
-                })
-              }
-              onSelectFrame={setSelectedFrameId}
-              {...(onEditComponentFrame ? { onEditFrame: onEditComponentFrame } : {})}
-            />
           </div>
-        )}
+
+          {/* Stacked Top-Left World Frame & Object Tree Overlay (always flows cleanly below toolbar) */}
+          {(frameTree.worldTree.length > 0 || liveWorldObjects.length > 0) && (
+            <div className="self-start">
+              <WorldFrameTreeOverlay
+                branches={frameTree.worldTree}
+                worldObjects={liveWorldObjects}
+                hiddenIds={hiddenFrameIds}
+                selectedId={selectedFrameId}
+                onToggleVisibility={(id) =>
+                  setHiddenFrameIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    return next;
+                  })
+                }
+                onSelectFrame={setSelectedFrameId}
+                {...(onEditComponentFrame ? { onEditFrame: onEditComponentFrame } : {})}
+              />
+            </div>
+          )}
+        </div>
 
         {/* Full-Bleed Real WebGL Three.js 3D Robotics Stage */}
         <WebGLRobotStage
@@ -2732,8 +2862,8 @@ function KinematicsLabWorkspace({
                   </>
                 ) : (
                   <>
-                    TCP [{activeTargetFrame.id}] ({liveDiag.pose.x.toFixed(2)},{" "}
-                    {liveDiag.pose.y.toFixed(2)}, {liveDiag.pose.z.toFixed(2)}) m · clear{" "}
+                    TCP [{activeTargetFrame.id}] ({liveWorldTcpPose.x.toFixed(2)},{" "}
+                    {liveWorldTcpPose.y.toFixed(2)}, {liveWorldTcpPose.z.toFixed(2)}) m · clear{" "}
                     {Math.min(liveDiag.clearance.minClearanceMm, liveObstacleClearanceMm).toFixed(0)}{" "}
                     mm
                   </>
@@ -2750,7 +2880,7 @@ function KinematicsLabWorkspace({
                   const snippet =
                     archetype === "amr_diff"
                       ? `Pose2D(x=${activeBasePose2D.x.toFixed(3)}, y=${activeBasePose2D.y.toFixed(3)}, heading_deg=${((activeBasePose2D.theta * 180) / Math.PI).toFixed(1)})`
-                      : `Pose3D(x=${liveDiag.pose.x.toFixed(3)}, y=${liveDiag.pose.y.toFixed(3)}, z=${liveDiag.pose.z.toFixed(3)})`;
+                      : `Pose3D(x=${liveWorldTcpPose.x.toFixed(3)}, y=${liveWorldTcpPose.y.toFixed(3)}, z=${liveWorldTcpPose.z.toFixed(3)})`;
                   void navigator.clipboard?.writeText(snippet);
                   setCopiedHudKind("pose");
                 }}
@@ -3300,9 +3430,9 @@ function KinematicsLabWorkspace({
           activeBasePose2D={activeBasePose2D}
           activeTargetFrameId={activeTargetFrame.id}
           liveTcpPose={{
-            x: liveDiag.pose.x,
-            y: liveDiag.pose.y,
-            z: liveDiag.pose.z,
+            x: liveWorldTcpPose.x,
+            y: liveWorldTcpPose.y,
+            z: liveWorldTcpPose.z,
           }}
           liveClearanceMm={Math.min(liveDiag.clearance.minClearanceMm, liveObstacleClearanceMm)}
           targetPos={targetPos}
@@ -3367,6 +3497,7 @@ function KinematicsLabWorkspace({
           onSafeStop={handleSafeStop}
           onClearSafeStop={handleClearSafeStop}
           onJogJoint={handleJogJoint}
+          onJogBasePose={handleJogBasePose}
           onChangeGripperAperture={handleChangeGripperAperture}
           onSolveTargetPos={handleSolveGizmo}
           onNudgeTarget={handleNudgeGizmo}

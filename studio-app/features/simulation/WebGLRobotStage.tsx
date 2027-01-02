@@ -17,6 +17,7 @@ import {
   type MotionTaskStep,
   type PlannedTrajectory,
   type Pose2D,
+  type ResolvedComponentFrame,
   type Vec3,
 } from "@hiyelx/kinematics-engine";
 import type {
@@ -1387,7 +1388,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const scene = new THREE.Scene();
     const bgHex = isLight ? "#f4f6f9" : "#0b0f17";
     scene.background = new THREE.Color(bgHex);
-    scene.fog = new THREE.Fog(bgHex, isLight ? 3.8 : 4.4, isLight ? 10.5 : 12.0);
+    scene.fog = new THREE.Fog(bgHex, isLight ? 7.5 : 8.2, isLight ? 22.0 : 24.0);
 
     // Offline Procedural HDR Studio IBL (RoomEnvironment) — makes metallic & ceramic PBR pop!
     let envRenderTarget: THREE.WebGLRenderTarget | null = null;
@@ -1415,7 +1416,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI * 0.488;
     controls.minDistance = 0.32;
-    controls.maxDistance = 4.2;
+    controls.maxDistance = 12.0;
     controls.autoRotate = Boolean(latestPropsRef.current.autoRotate);
     controls.autoRotateSpeed = latestPropsRef.current.autoRotateSpeed ?? 1.0;
 
@@ -1456,14 +1457,14 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       roughness: isLight ? 0.92 : 0.78,
       metalness: isLight ? 0.02 : 0.16,
     });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), floorMat);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
     scene.add(floor);
 
     const gridFine = new THREE.GridHelper(
-      isLight ? 4.8 : 3.6,
-      isLight ? 48 : 36,
+      isLight ? 8.0 : 7.0,
+      isLight ? 80 : 70,
       isLight ? "#dce3ec" : "#1f293b",
       isLight ? "#e8edf3" : "#151c29",
     );
@@ -1471,8 +1472,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     scene.add(gridFine);
 
     const gridMajor = new THREE.GridHelper(
-      isLight ? 4.8 : 3.6,
-      isLight ? 8 : 6,
+      isLight ? 8.0 : 7.0,
+      isLight ? 16 : 14,
       isLight ? "#94a3b8" : "#3b4c69",
       isLight ? "#cbd5e1" : "#243044",
     );
@@ -1567,6 +1568,15 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
     const frameTreeHost = new THREE.Group();
     frameTreeHost.name = "hiyelx-frame-tree-host";
     worldZUpRoot.add(frameTreeHost);
+    let dynamicFrameEntries: Array<{
+      readonly kind: "arm_tip" | "mobile_base";
+      readonly node: ResolvedComponentFrame;
+      readonly group: THREE.Group;
+      readonly localPos: Vec3;
+      readonly localRot: Mat3;
+      readonly leftJaw?: THREE.Group;
+      readonly rightJaw?: THREE.Group;
+    }> = [];
 
     // Live Python SDK `machine.world` objects host (renders boxes/spheres/cylinders on `world` or riding `gripper-1` / `tool0`)
     const liveWorldObjectsHost = new THREE.Group();
@@ -1945,10 +1955,56 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       selectedFrameId: string | null | undefined,
     ) {
       disposeChildren(frameTreeHost);
+      dynamicFrameEntries = [];
       if (!frameTree || frameTree.nodes.length === 0) return;
 
       for (const node of frameTree.nodes) {
         if (hiddenIds?.has(node.id)) continue;
+
+        const isSelected = selectedFrameId === node.id;
+
+        // Articulated arm joints and mobile wheels are already rendered by the primary 3D robot rig.
+        // Only render a lightweight TF triad / selection marker when TF overlay or selection is active!
+        if (node.isArticulatedRigPart) {
+          if (!showFrames && !isSelected) continue;
+          const markerGroup = new THREE.Group();
+          markerGroup.name = `frame_node_${node.id}`;
+          markerGroup.position.set(
+            node.worldPositionM[0],
+            node.worldPositionM[1],
+            node.worldPositionM[2],
+          );
+          markerGroup.quaternion.copy(mat3ToThreeQuaternion(node.worldRotation));
+          markerGroup.add(buildFrameTriad(isSelected ? 0.082 : 0.052, isSelected ? 0.0024 : 0.0016));
+          if (isSelected) {
+            markerGroup.add(
+              new THREE.Mesh(new THREE.RingGeometry(0.052, 0.062, 28), frameSelectedRingMat),
+            );
+          }
+          frameTreeHost.add(markerGroup);
+          if (node.attachedToArmTip && node.localOffsetFromArmTipM && node.localRotationFromArmTip) {
+            dynamicFrameEntries.push({
+              kind: "arm_tip",
+              node,
+              group: markerGroup,
+              localPos: node.localOffsetFromArmTipM,
+              localRot: node.localRotationFromArmTip,
+            });
+          } else if (
+            node.attachedToMobileBase &&
+            node.localOffsetFromBaseM &&
+            node.localRotationFromBase
+          ) {
+            dynamicFrameEntries.push({
+              kind: "mobile_base",
+              node,
+              group: markerGroup,
+              localPos: node.localOffsetFromBaseM,
+              localRot: node.localRotationFromBase,
+            });
+          }
+          continue;
+        }
 
         const nodeGroup = new THREE.Group();
         nodeGroup.name = `frame_node_${node.id}`;
@@ -1959,7 +2015,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         );
         nodeGroup.quaternion.copy(mat3ToThreeQuaternion(node.worldRotation));
 
-        const isSelected = selectedFrameId === node.id;
+        let leftJawGroup: THREE.Group | undefined;
+        let rightJawGroup: THREE.Group | undefined;
 
         if (node.visualKind === "gripper") {
           // Sculpted cobalt-cyan parallel gripper assembly (tip origin at local z=0, body extends cleanly toward -Z!)
@@ -1983,47 +2040,46 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
           const clampedAp = Math.max(0, Math.min(0.085, gripperApertureM));
           const halfSpread = 0.011 + (clampedAp / 0.085) * 0.028;
           for (const sign of [-1, 1] as const) {
+            const jawGrp = new THREE.Group();
+            jawGrp.position.set(sign * halfSpread, 0, 0);
             const finger = new THREE.Mesh(
               new RoundedBoxGeometry(0.011, 0.018, 0.044, 2, 0.0025),
               frameGripperMat,
             );
-            finger.position.set(sign * halfSpread, 0, -0.006);
+            finger.position.set(0, 0, -0.006);
             finger.castShadow = true;
-            nodeGroup.add(finger);
+            jawGrp.add(finger);
 
             const pad = new THREE.Mesh(
               new THREE.BoxGeometry(0.0035, 0.016, 0.026),
               robotMats.rubberPad,
             );
-            pad.position.set(sign * (halfSpread - 0.006), 0, 0.002);
-            nodeGroup.add(pad);
+            pad.position.set(-sign * 0.006, 0, 0.002);
+            jawGrp.add(pad);
+
+            nodeGroup.add(jawGrp);
+            if (sign === -1) leftJawGroup = jawGrp;
+            else rightJawGroup = jawGrp;
           }
 
-          // When mounted on an arm flange with offset (e.g. z = 196 mm), draw machined ISO extension tube back to flange
-          if (node.attachedToArmTip) {
-            const pPos = new THREE.Vector3(
-              node.parentAttachmentPositionM[0],
-              node.parentAttachmentPositionM[1],
-              node.parentAttachmentPositionM[2],
+          // When mounted on an arm flange with offset (e.g. z = 115..196 mm), draw machined ISO extension tube
+          // inside `nodeGroup` so it rotates and translates in exact 60 FPS lockstep with the moving arm!
+          if (node.attachedToArmTip && node.localOffsetFromArmTipM) {
+            const localDist = Math.hypot(
+              node.localOffsetFromArmTipM[0],
+              node.localOffsetFromArmTipM[1],
+              node.localOffsetFromArmTipM[2],
             );
-            const cPos = new THREE.Vector3(
-              node.worldPositionM[0],
-              node.worldPositionM[1],
-              node.worldPositionM[2],
-            );
-            const dist = pPos.distanceTo(cPos);
-            if (dist > 0.075) {
-              const shaftLen = Math.max(0.01, dist - 0.068);
+            if (localDist > 0.075) {
+              const shaftLen = Math.max(0.01, localDist - 0.068);
               const shaft = new THREE.Mesh(
                 new THREE.CylinderGeometry(0.016, 0.019, shaftLen, 20),
                 robotMats.brushedTitanium,
               );
-              const dirWorld = new THREE.Vector3().subVectors(cPos, pPos).normalize();
-              const midWorld = pPos.clone().addScaledVector(dirWorld, shaftLen * 0.5);
-              shaft.position.copy(midWorld);
-              shaft.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirWorld);
+              shaft.rotation.x = Math.PI / 2;
+              shaft.position.z = -0.068 - shaftLen * 0.5;
               shaft.castShadow = true;
-              frameTreeHost.add(shaft);
+              nodeGroup.add(shaft);
             }
           }
         } else if (node.visualKind === "camera") {
@@ -2093,8 +2149,13 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
           nodeGroup.add(block);
         }
 
-        // Collision Geometry Overlay (Box / Sphere / Capsule from Frame definition)
-        if (node.geometryM) {
+        // Collision Geometry Overlay:
+        // Always show static world fixture collision boxes; only show robot-mounted collision envelopes
+        // when TF frames are enabled or the specific component is selected (avoids cluttering robot meshes).
+        const showCollisionEnvelope =
+          Boolean(node.geometryM) &&
+          (showFrames || isSelected || (!node.attachedToMobileBase && !node.attachedToArmTip));
+        if (showCollisionEnvelope && node.geometryM) {
           const g = node.geometryM;
           let geomGeo: THREE.BufferGeometry | null = null;
           if (g.type === "box" && g.xM && g.yM && g.zM) {
@@ -2116,8 +2177,8 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
           }
         }
 
-        // Frame RGB Coordinate Triad (shown when showFrames is active, mounted on a parent, or selected!)
-        if (showFrames || isSelected || node.parentId !== "world") {
+        // Frame RGB Coordinate Triad (shown when showFrames is active, mounted on arm tip, or selected)
+        if (showFrames || isSelected || (node.parentId !== "world" && !node.attachedToMobileBase)) {
           nodeGroup.add(buildFrameTriad(isSelected ? 0.082 : 0.058, isSelected ? 0.0024 : 0.0017));
         }
         if (isSelected) {
@@ -2126,6 +2187,30 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
         }
 
         frameTreeHost.add(nodeGroup);
+
+        if (node.attachedToArmTip && node.localOffsetFromArmTipM && node.localRotationFromArmTip) {
+          dynamicFrameEntries.push({
+            kind: "arm_tip",
+            node,
+            group: nodeGroup,
+            localPos: node.localOffsetFromArmTipM,
+            localRot: node.localRotationFromArmTip,
+            ...(leftJawGroup ? { leftJaw: leftJawGroup } : {}),
+            ...(rightJawGroup ? { rightJaw: rightJawGroup } : {}),
+          });
+        } else if (
+          node.attachedToMobileBase &&
+          node.localOffsetFromBaseM &&
+          node.localRotationFromBase
+        ) {
+          dynamicFrameEntries.push({
+            kind: "mobile_base",
+            node,
+            group: nodeGroup,
+            localPos: node.localOffsetFromBaseM,
+            localRot: node.localRotationFromBase,
+          });
+        }
       }
     }
 
@@ -2352,50 +2437,94 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       }
       liveTrailLine.visible = needsTrailSample;
 
-      if (attachedLiveObjEntries.length > 0 || needsTrailSample) {
-        let tipPos: Vec3 = [displayedBase.x, displayedBase.y, 0.04];
-        let tipRot: Mat3 = WORLD_IDENTITY_MAT3;
+      if (dynamicFrameEntries.length > 0 || attachedLiveObjEntries.length > 0 || needsTrailSample) {
+        const isMobileRig = rig.archetype === "amr_diff" || rig.archetype === "mobile_manipulator";
+        const basePos: Vec3 = isMobileRig ? [displayedBase.x, displayedBase.y, 0] : [0, 0, 0];
+        const baseCos = isMobileRig ? Math.cos(displayedBase.theta) : 1;
+        const baseSin = isMobileRig ? Math.sin(displayedBase.theta) : 0;
+        const baseRot: Mat3 = isMobileRig
+          ? [
+              [baseCos, -baseSin, 0],
+              [baseSin, baseCos, 0],
+              [0, 0, 1],
+            ]
+          : WORLD_IDENTITY_MAT3;
+
+        let flangePos: Vec3 = [displayedBase.x, displayedBase.y, 0.04];
+        let flangeRot: Mat3 = baseRot;
         if (rig.archetype !== "amr_diff") {
           const fkFrames = computeForwardKinematicsFrames(p.chain, displayedJoints);
           const flange = fkFrames[fkFrames.length - 1] ?? {
             position: [0, 0, 0] as Vec3,
             rotation: WORLD_IDENTITY_MAT3,
           };
-          tipPos = flange.position;
-          tipRot = flange.rotation;
-          if (rig.archetype === "mobile_manipulator" && p.basePose2D) {
-            const c = Math.cos(displayedBase.theta);
-            const s = Math.sin(displayedBase.theta);
-            const baseRot: Mat3 = [
-              [c, -s, 0],
-              [s, c, 0],
-              [0, 0, 1],
-            ];
-            tipPos = transformPoint(baseRot, [displayedBase.x, displayedBase.y, 0], flange.position);
-            tipRot = multiplyMat3(baseRot, flange.rotation);
+          flangePos = flange.position;
+          flangeRot = flange.rotation;
+          if (rig.archetype === "mobile_manipulator") {
+            flangePos = transformPoint(baseRot, basePos, flange.position);
+            flangeRot = multiplyMat3(baseRot, flange.rotation);
           } else if (p.frameTree?.armBaseTransform) {
-            const base = p.frameTree.armBaseTransform;
-            tipPos = transformPoint(base.rotation, base.positionM, flange.position);
-            tipRot = multiplyMat3(base.rotation, flange.rotation);
+            const armBase = p.frameTree.armBaseTransform;
+            flangePos = transformPoint(armBase.rotation, armBase.positionM, flange.position);
+            flangeRot = multiplyMat3(armBase.rotation, flange.rotation);
           }
         }
 
+        // 1. Update every mobile-base-mounted & arm-tip-mounted Frame Tree node in 60 FPS lockstep!
+        const liveDynamicPoseById = new Map<string, { readonly pos: Vec3; readonly rot: Mat3 }>();
+        const clampedFrameAp = Math.max(0, Math.min(0.085, displayedGripperM));
+        const frameHalfSpread = 0.011 + (clampedFrameAp / 0.085) * 0.028;
+
+        for (const df of dynamicFrameEntries) {
+          const parentPos = df.kind === "arm_tip" ? flangePos : basePos;
+          const parentRot = df.kind === "arm_tip" ? flangeRot : baseRot;
+          const wPos = transformPoint(parentRot, parentPos, df.localPos);
+          const wRot = multiplyMat3(parentRot, df.localRot);
+          df.group.position.set(wPos[0], wPos[1], wPos[2]);
+          df.group.quaternion.copy(mat3ToThreeQuaternion(wRot));
+          if (df.leftJaw && df.rightJaw) {
+            df.leftJaw.position.x = -frameHalfSpread;
+            df.rightJaw.position.x = frameHalfSpread;
+          }
+          liveDynamicPoseById.set(df.node.id, { pos: wPos, rot: wRot });
+        }
+
+        // Resolve active TCP tip (including mounted gripper frame offset when present)
+        const attachedGripper = p.frameTree?.attachedGripperNode;
+        const gripperTipPose =
+          attachedGripper && liveDynamicPoseById.has(attachedGripper.id)
+            ? liveDynamicPoseById.get(attachedGripper.id)!
+            : attachedGripper?.localOffsetFromArmTipM && attachedGripper?.localRotationFromArmTip
+              ? {
+                  pos: transformPoint(flangeRot, flangePos, attachedGripper.localOffsetFromArmTipM),
+                  rot: multiplyMat3(flangeRot, attachedGripper.localRotationFromArmTip),
+                }
+              : { pos: flangePos, rot: flangeRot };
+
+        // 2. Keep grasped/attached Python SDK objects rigidly locked to their real moving parent frame!
         for (const entry of attachedLiveObjEntries) {
+          const matchedDynamic = liveDynamicPoseById.get(entry.obj.parent);
+          const parentPose = matchedDynamic
+            ? matchedDynamic
+            : entry.obj.parent.toLowerCase().includes("gripper")
+              ? gripperTipPose
+              : { pos: flangePos, rot: flangeRot };
           const [ox, oy, oz, th] = entry.obj.orientation_ov_deg;
           const localRot = orientationVectorDegreesToMat3({ x: ox, y: oy, z: oz, th });
-          const worldPos = transformPoint(tipRot, tipPos, entry.obj.position_m);
-          const worldRot = multiplyMat3(tipRot, localRot);
+          const worldPos = transformPoint(parentPose.rot, parentPose.pos, entry.obj.position_m);
+          const worldRot = multiplyMat3(parentPose.rot, localRot);
           entry.group.position.set(worldPos[0], worldPos[1], worldPos[2]);
           entry.group.quaternion.copy(mat3ToThreeQuaternion(worldRot));
         }
 
+        const trailPos = gripperTipPose.pos;
         if (needsTrailSample) {
           let shouldAppend = liveTrailCount === 0;
           if (!shouldAppend) {
             const lastIdx = (liveTrailCount - 1) * 3;
-            const dx = tipPos[0] - liveTrailPositions[lastIdx]!;
-            const dy = tipPos[1] - liveTrailPositions[lastIdx + 1]!;
-            const dz = tipPos[2] - liveTrailPositions[lastIdx + 2]!;
+            const dx = trailPos[0] - liveTrailPositions[lastIdx]!;
+            const dy = trailPos[1] - liveTrailPositions[lastIdx + 1]!;
+            const dz = trailPos[2] - liveTrailPositions[lastIdx + 2]!;
             shouldAppend = dx * dx + dy * dy + dz * dz > 0.005 * 0.005;
           }
           if (shouldAppend) {
@@ -2404,9 +2533,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
               liveTrailCount = MAX_LIVE_TRAIL_POINTS - 1;
             }
             const writeIdx = liveTrailCount * 3;
-            liveTrailPositions[writeIdx] = tipPos[0];
-            liveTrailPositions[writeIdx + 1] = tipPos[1];
-            liveTrailPositions[writeIdx + 2] = tipPos[2];
+            liveTrailPositions[writeIdx] = trailPos[0];
+            liveTrailPositions[writeIdx + 1] = trailPos[1];
+            liveTrailPositions[writeIdx + 2] = trailPos[2];
             liveTrailCount += 1;
             liveTrailAttr.needsUpdate = true;
             liveTrailGeom.setDrawRange(0, liveTrailCount);
@@ -2631,7 +2760,7 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       const showFrames = Boolean(p.showFrames);
 
       // 1. Update True SE(3) Hierarchical Robot Kinematics (O(DOF) zero-allocation joint rotation!)
-      const deferGripperToFrameTree = Boolean(p.frameTree?.hasExplicitGripperFrame);
+      const deferGripperToFrameTree = Boolean(p.frameTree?.attachedGripperNode);
       const rig = ensureRobotRig(p.chain, deferGripperToFrameTree);
       syncCustomCadMeshes(rig, p.linkVisualMeshes, p.fetchMeshBuffer);
       syncMountFrames(rig, p.mountFrames);
@@ -2769,7 +2898,9 @@ export function WebGLRobotStage(props: WebGLRobotStageProps) {
       for (const conv of p.conveyors ?? []) {
         const cGroup = new THREE.Group();
         const { position, lengthM, widthM, heightM, yawDeg, running } = conv.spec;
-        cGroup.position.copy(toThree(position[0], position[1], position[2]));
+        // Support both top-surface Z (position[2] >= heightM * 0.5) and floor-anchored Z (position[2] = 0).
+        const effectiveTopZ = position[2] < heightM * 0.5 ? position[2] + heightM : position[2];
+        cGroup.position.copy(toThree(position[0], position[1], effectiveTopZ));
         cGroup.rotation.y = (yawDeg * Math.PI) / 180;
 
         // Animated scrolling polyurethane belt

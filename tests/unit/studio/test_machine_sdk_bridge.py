@@ -701,3 +701,241 @@ components:
             assert saved.joints_deg["joint_2"] == pytest.approx(-30.0, abs=0.05)
             listed = await machine.poses.list()
             assert any(p.name == "Ready" for p in listed)
+
+
+@pytest.mark.asyncio
+async def test_discrete_mobile_manipulator_world_ik_and_large_observe_replay(
+    tmp_path: Path,
+) -> None:
+    """Discrete mobile manipulators honor authored frame.translation & world-to-base IK,
+    and long 200+ frame IDE runs serialize cleanly over /api/v1/history/runs/<id>/replay
+    without hitting 503 payload limits or dropping program_finish.
+    """
+    from hiyelx.config.v2 import load_robot_config_from_str
+    from hiyelx.motion.frames import extract_frame_obstacles, list_controllable_target_frames
+    from hiyelx.motion.studio_bridge import chain_from_robot_config
+
+    asset_root = tmp_path / "assets"
+    asset_root.mkdir()
+    key_file = tmp_path / "orion.key.json"
+
+    orion_yaml = """schema_version: "2"
+backend: sim
+physics_engine: mujoco
+robot:
+  id: orion-m6-logistics
+  name: Orion M6 Mobile Logistics
+  version: "1.0.0"
+runtime:
+  tick_rate_hz: 50
+  log_level: INFO
+  history_retention_days: 7
+components:
+  - id: chassis_imu
+    category: spatial
+    model: sim.imu
+    depends_on: []
+    frame:
+      parent: world
+      translation: { x: 0, y: 0, z: 140 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 560, y: 420, z: 200 }
+    settings: {}
+  - id: wheel_left
+    category: actuator
+    model: sim.bldc
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 0, y: 210, z: -45 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 180, y: 55, z: 180 }
+    settings: { wheel_radius_m: 0.095, max_rpm: 120 }
+  - id: wheel_right
+    category: actuator
+    model: sim.bldc
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 0, y: -210, z: -45 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 180, y: 55, z: 180 }
+    settings: { wheel_radius_m: 0.095, max_rpm: 120 }
+  - id: arm_waist
+    category: actuator
+    model: sim.servo
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 90, y: 0, z: 120 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 110, y: 110, z: 95 }
+    settings:
+      min_angle_deg: -170
+      max_angle_deg: 170
+      max_speed_deg_per_s: 150
+      max_torque_nm: 28
+  - id: arm_shoulder
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_waist]
+    frame:
+      parent: arm_waist
+      translation: { x: 0, y: 0, z: 110 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      min_angle_deg: -115
+      max_angle_deg: 115
+      max_speed_deg_per_s: 130
+      max_torque_nm: 34
+  - id: arm_elbow
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_shoulder]
+    frame:
+      parent: arm_shoulder
+      translation: { x: 0, y: 0, z: 260 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      min_angle_deg: -135
+      max_angle_deg: 135
+      max_speed_deg_per_s: 160
+      max_torque_nm: 24
+  - id: arm_forearm_roll
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_elbow]
+    frame:
+      parent: arm_elbow
+      translation: { x: 0, y: 0, z: 195 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      min_angle_deg: -180
+      max_angle_deg: 180
+      max_speed_deg_per_s: 200
+      max_torque_nm: 14
+  - id: arm_wrist_pitch
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_forearm_roll]
+    frame:
+      parent: arm_forearm_roll
+      translation: { x: 0, y: 0, z: 95 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      min_angle_deg: -120
+      max_angle_deg: 120
+      max_speed_deg_per_s: 200
+      max_torque_nm: 12
+  - id: arm_wrist_yaw
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_wrist_pitch]
+    frame:
+      parent: arm_wrist_pitch
+      translation: { x: 0, y: 0, z: 75 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings:
+      min_angle_deg: -180
+      max_angle_deg: 180
+      max_speed_deg_per_s: 240
+      max_torque_nm: 8
+  - id: tool_gripper
+    category: actuator
+    model: sim.gripper
+    depends_on: [arm_wrist_yaw]
+    frame:
+      parent: arm_wrist_yaw
+      translation: { x: 0, y: 0, z: 115 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 90, y: 50, z: 110 }
+    settings: { min_aperture_m: 0.0, max_aperture_m: 0.088, max_force_n: 40 }
+"""
+    cfg = load_robot_config_from_str(orion_yaml)
+    chain = chain_from_robot_config(cfg)
+    assert chain.joints[0].origin_xyz == pytest.approx((0.09, 0.0, 0.26), abs=1e-5)
+    assert chain.tool_offset_xyz == (0.0, 0.0, 0.0)
+    assert list_controllable_target_frames(cfg) == ("tool0", "tool_gripper")
+    assert extract_frame_obstacles(cfg) == ()
+
+    async with StudioHost(asset_root) as host:
+        key_file.write_text(json.dumps(host.export_credentials()), encoding="utf-8")
+        token = _extract_token(host.launch_url)
+
+        async with await Machine.connect(host.origin, api_key_file=key_file) as machine:
+            # 1. Start a run BEFORE sync_config (tagged local-machine), then verify sync re-tags it
+            await machine.send_raw_command(
+                {
+                    "action": "record_run_event",
+                    "event": "start",
+                    "program_name": "orion-long-mission",
+                }
+            )
+            await machine.send_raw_command(
+                {
+                    "action": "sync_config",
+                    "machine_id": "orion-m6-logistics",
+                    "machine_name": "Orion M6 Mobile Logistics",
+                    "robot_yaml": orion_yaml,
+                    "resources": [
+                        {
+                            "id": comp.id.value,
+                            "model": comp.model,
+                            "category": comp.category.value,
+                            "parent": comp.frame.parent if comp.frame else "world",
+                        }
+                        for comp in cfg.components
+                    ],
+                }
+            )
+
+            # 2. Drive base to (0.85, 0.10) and solve world-frame IK for tool_gripper
+            await machine.send_raw_command(
+                {
+                    "action": "set_base_pose",
+                    "mode": "absolute",
+                    "x": 0.85,
+                    "y": 0.10,
+                    "theta": 0.0,
+                }
+            )
+            moved = await machine.send_raw_command(
+                {
+                    "action": "move_to_frame",
+                    "x": 1.20,
+                    "y": 0.10,
+                    "z": 0.62,
+                    "frame": "tool_gripper",
+                }
+            )
+            assert any(abs(v) > 0.05 for v in moved.joint_positions_rad.values())
+
+            # 3. Record 240+ frames (>128 KB legacy limit) and confirm clean finish
+            for i in range(245):
+                await machine.gripper("tool_gripper").set_aperture(0.08 if i % 2 == 0 else 0.02)
+            await machine.send_raw_command(
+                {
+                    "action": "record_run_event",
+                    "event": "finish",
+                    "program_name": "orion-long-mission",
+                    "status": "completed",
+                }
+            )
+
+            runs_doc = await asyncio.to_thread(
+                _fetch_host_json, f"{host.origin}/api/v1/history/runs", token
+            )
+            runs_list = cast(list[dict[str, Any]], runs_doc["runs"])
+            orion_run = next(r for r in runs_list if r["session_id"] == "orion-long-mission")
+            assert orion_run["machine_id"] == "orion-m6-logistics"
+            assert orion_run["result"] == "completed"
+
+            replay_doc = await asyncio.to_thread(
+                _fetch_host_json,
+                f"{host.origin}/api/v1/history/runs/{orion_run['run_id']}/replay",
+                token,
+            )
+            frames = cast(list[dict[str, Any]], replay_doc["frames"])
+            assert len(frames) >= 200
+            assert frames[0]["event_type"] == "program_start"
+            assert frames[-1]["event_type"] == "program_finish"

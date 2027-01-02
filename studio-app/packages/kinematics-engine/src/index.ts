@@ -775,7 +775,7 @@ function readNum(obj: Readonly<Record<string, unknown>>, key: string, fallback: 
 
 function inferAxisFromJointName(id: string, index: number): readonly [number, number, number] {
   const lower = id.toLowerCase();
-  if (lower.includes("yaw") || lower.includes("pan") || lower.includes("base") || index === 0) {
+  if (lower.includes("yaw") || lower.includes("pan") || lower.includes("base") || lower.includes("waist") || index === 0) {
     return [0, 0, 1];
   }
   if (lower.includes("roll")) return [0, 0, 1];
@@ -1537,8 +1537,107 @@ export function buildKinematicChainFromRobotConfig(
     };
   }
 
+function extractAuthoredJointOriginM(
+  comp: RobotConfig["components"][number],
+  compById: ReadonlyMap<string, RobotConfig["components"][number]>,
+  jointCompIds: ReadonlySet<string>,
+  idx: number,
+  prevJointId: string | null,
+): readonly [number, number, number] | null {
+  if (!comp.frame) return null;
+  const t = comp.frame.translation;
+  const localX = Number((t.x * 0.001).toFixed(6));
+  const localY = Number((t.y * 0.001).toFixed(6));
+  const localZ = Number((t.z * 0.001).toFixed(6));
+  const hasNonZeroLocal = Math.abs(localX) > 1e-6 || Math.abs(localY) > 1e-6 || Math.abs(localZ) > 1e-6;
+
+  if (idx === 0) {
+    // Accumulate any non-joint ancestor frame translations (e.g. chassis_imu z=120mm -> arm_waist z=120mm)
+    let sumX = localX;
+    let sumY = localY;
+    let sumZ = localZ;
+    let curParent = comp.frame.parent?.trim() || "world";
+    const visited = new Set<string>([comp.id]);
+    while (curParent && curParent !== "world" && !visited.has(curParent) && !jointCompIds.has(curParent)) {
+      visited.add(curParent);
+      const pComp = compById.get(curParent);
+      if (!pComp?.frame) break;
+      sumX += pComp.frame.translation.x * 0.001;
+      sumY += pComp.frame.translation.y * 0.001;
+      sumZ += pComp.frame.translation.z * 0.001;
+      curParent = pComp.frame.parent?.trim() || "world";
+    }
+    const totalNonZero = Math.abs(sumX) > 1e-6 || Math.abs(sumY) > 1e-6 || Math.abs(sumZ) > 1e-6;
+    if (!totalNonZero) return null;
+    return [Number(sumX.toFixed(6)), Number(sumY.toFixed(6)), Number(sumZ.toFixed(6))] as const;
+  }
+
+  if (!hasNonZeroLocal) return null;
+  const parentId = comp.frame.parent?.trim() || "world";
+  if (prevJointId && parentId === prevJointId) {
+    return [localX, localY, localZ] as const;
+  }
+  return null;
+}
+
+function deriveMobileBaseFromComponents(
+  fallback: MobileBaseSpec,
+  wheelComps: readonly RobotConfig["components"][number][],
+  config: RobotConfig,
+  wheelRadiusM: number,
+  maxLinearSpeedMps: number,
+): MobileBaseSpec {
+  let trackWidthM = fallback.trackWidthM;
+  const wheelYPositions = wheelComps
+    .map((w) => (w.frame ? Math.abs(w.frame.translation.y) * 0.001 : 0))
+    .filter((y) => y > 0.05);
+  if (wheelYPositions.length >= 2) {
+    const avgHalfTrack = wheelYPositions.reduce((a, b) => a + b, 0) / wheelYPositions.length;
+    trackWidthM = Number((avgHalfTrack * 2).toFixed(4));
+  }
+  let chassisLengthM = fallback.chassisLengthM;
+  let chassisWidthM = fallback.chassisWidthM;
+  const chassisComp = config.components.find(
+    (c) =>
+      c.frame?.geometry?.type === "box" &&
+      c.frame.geometry.x &&
+      c.frame.geometry.y &&
+      (c.id.toLowerCase().includes("chassis") || c.id.toLowerCase().includes("base")),
+  );
+  if (chassisComp?.frame?.geometry?.x && chassisComp.frame.geometry.y) {
+    chassisLengthM = Math.max(0.28, Number((chassisComp.frame.geometry.x * 0.001).toFixed(4)));
+    chassisWidthM = Math.max(0.22, Number((chassisComp.frame.geometry.y * 0.001).toFixed(4)));
+  }
+  return {
+    ...fallback,
+    wheelRadiusM,
+    trackWidthM,
+    chassisLengthM,
+    chassisWidthM,
+    maxLinearSpeedMps,
+  };
+}
+
+function resolveDiscreteToolOffset(
+  gripperComp: RobotConfig["components"][number] | null,
+  lastJointId: string | undefined,
+  fallback: readonly [number, number, number],
+): readonly [number, number, number] {
+  if (
+    gripperComp?.frame &&
+    lastJointId &&
+    gripperComp.frame.parent?.trim() === lastJointId
+  ) {
+    // Explicit gripper frame attached to the terminal joint is composed via FrameTree /
+    // applyTargetFrameToChain, so base flange toolOffset stays zero (no phantom double offset).
+    return [0, 0, 0] as const;
+  }
+  return fallback;
+}
+
   // 1b. Mobile Manipulator & Differential-drive Autonomous Mobile Robot (AMR) detection
   const designRefLower = (config.robot.design_ref ?? "").toLowerCase();
+  const compById = new Map(config.components.map((c) => [c.id, c]));
   const wheelComps = config.components.filter(
     (c) =>
       c.category === "actuator" &&
@@ -1569,6 +1668,7 @@ export function buildKinematicChainFromRobotConfig(
     const maxRpm = primaryWheel ? readNum(primaryWheel.settings, "max_rpm", 120) : 120;
     const maxWheelRadS = Math.max(2.0, (maxRpm * 2 * Math.PI) / 60);
     const maxLinearSpeedMps = Number(Math.min(1.8, maxWheelRadS * wheelRadiusM).toFixed(3));
+    const jointCompIdSet = new Set(nonWheelJointComps.map((c) => c.id));
     const joints: JointSpec[] = nonWheelJointComps.map((comp, idx) => {
       const refJoint = refMobileArm.joints[idx] ?? null;
       const minDeg = readNum(comp.settings, "min_angle_deg", -150);
@@ -1581,14 +1681,26 @@ export function buildKinematicChainFromRobotConfig(
       const clampedHome = Number(
         Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
       );
+      const prevCompId = idx > 0 ? nonWheelJointComps[idx - 1]!.id : null;
+      const authoredOrigin = extractAuthoredJointOriginM(
+        comp,
+        compById,
+        jointCompIdSet,
+        idx,
+        prevCompId,
+      );
+      const logicalName = comp.bind_to?.joint ?? comp.id;
+      const axisXyz = authoredOrigin
+        ? inferAxisFromJointName(logicalName, idx)
+        : (refJoint?.axisXyz ?? inferAxisFromJointName(logicalName, idx));
       return {
-        name: comp.bind_to?.joint ?? comp.id,
+        name: logicalName,
         parentLink: refJoint?.parentLink ?? (idx === 0 ? "chassis_link" : `arm_link_${idx}`),
         childLink:
           refJoint?.childLink ?? (idx === nonWheelJointComps.length - 1 ? "flange_link" : `arm_link_${idx + 1}`),
-        originXyz: refJoint?.originXyz ?? ([0, 0, 0.12] as const),
+        originXyz: authoredOrigin ?? refJoint?.originXyz ?? ([0, 0, 0.12] as const),
         originRpy: refJoint?.originRpy ?? ([0, 0, 0] as const),
-        axisXyz: refJoint?.axisXyz ?? inferAxisFromJointName(comp.id, idx),
+        axisXyz,
         homeRad: clampedHome,
         limit: {
           lowerRad,
@@ -1600,18 +1712,25 @@ export function buildKinematicChainFromRobotConfig(
         },
       };
     });
+    const lastJointCompId = nonWheelJointComps[nonWheelJointComps.length - 1]?.id;
     const cleanName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
     return {
       id: `active:${config.robot.id}`,
       label: `HIYELX Robotics · ${cleanName} (${joints.length}-DOF Mobile Manipulator)`,
       baseLink: "chassis_link",
       archetype: "mobile_manipulator",
-      mobileBase: {
-        ...refMobileArm.mobileBase!,
+      mobileBase: deriveMobileBaseFromComponents(
+        refMobileArm.mobileBase!,
+        wheelComps,
+        config,
         wheelRadiusM,
         maxLinearSpeedMps,
-      },
-      toolOffsetXyz: refMobileArm.toolOffsetXyz ?? ([0, 0, 0.065] as const),
+      ),
+      toolOffsetXyz: resolveDiscreteToolOffset(
+        gripperComp,
+        lastJointCompId,
+        refMobileArm.toolOffsetXyz ?? ([0, 0, 0.065] as const),
+      ),
       joints,
       gripper: resolvedGripper,
     };
@@ -1714,6 +1833,7 @@ export function buildKinematicChainFromRobotConfig(
     [0, 0, 0.065],
   ];
   const fallbackHomeAngles = [0.0, 0.42, 1.02, 0.0, 0.78, 0.0];
+  const jointCompIdSet = new Set(jointComps.map((c) => c.id));
 
   const joints: JointSpec[] = jointComps.map((comp, idx) => {
     const refJoint = referencePreset?.joints[idx] ?? null;
@@ -1731,14 +1851,26 @@ export function buildKinematicChainFromRobotConfig(
     const clampedHome = Number(
       Math.max(lowerRad + 0.05, Math.min(upperRad - 0.05, idealHome)).toFixed(4),
     );
+    const prevCompId = idx > 0 ? jointComps[idx - 1]!.id : null;
+    const authoredOrigin = extractAuthoredJointOriginM(
+      comp,
+      compById,
+      jointCompIdSet,
+      idx,
+      prevCompId,
+    );
+    const logicalName = comp.bind_to?.joint ?? comp.id;
+    const axisXyz = authoredOrigin
+      ? inferAxisFromJointName(logicalName, idx)
+      : (refJoint?.axisXyz ?? inferAxisFromJointName(logicalName, idx));
     return {
-      name: comp.bind_to?.joint ?? comp.id,
+      name: logicalName,
       parentLink: refJoint?.parentLink ?? (idx === 0 ? "base_link" : `link_${idx}`),
       childLink:
         refJoint?.childLink ?? (idx === jointComps.length - 1 ? "ee_link" : `link_${idx + 1}`),
-      originXyz: refJoint?.originXyz ?? fallbackOrigins[idx] ?? ([0, 0, 0.12] as const),
+      originXyz: authoredOrigin ?? refJoint?.originXyz ?? fallbackOrigins[idx] ?? ([0, 0, 0.12] as const),
       originRpy: refJoint?.originRpy ?? ([0, 0, 0] as const),
-      axisXyz: refJoint?.axisXyz ?? inferAxisFromJointName(comp.id, idx),
+      axisXyz,
       homeRad: clampedHome,
       limit: {
         lowerRad,
@@ -1751,13 +1883,20 @@ export function buildKinematicChainFromRobotConfig(
     };
   });
 
+  const lastJointCompId = jointComps[jointComps.length - 1]?.id;
   const cleanDiscreteName = config.robot.name.replace(/^HIYELX Robotics\s*[·-]\s*/i, "");
   return {
     id: `active:${config.robot.id}`,
     label: `HIYELX Robotics · ${cleanDiscreteName} (${joints.length}-DOF Active YAML)`,
     baseLink: "base_link",
     archetype: isPanTiltGimbal ? "gimbal" : "arm",
-    toolOffsetXyz: referencePreset?.toolOffsetXyz ?? ([0, 0, 0.07] as const),
+    toolOffsetXyz: isPanTiltGimbal
+      ? (referencePreset?.toolOffsetXyz ?? ([0, 0, 0.07] as const))
+      : resolveDiscreteToolOffset(
+          gripperComp,
+          lastJointCompId,
+          referencePreset?.toolOffsetXyz ?? ([0, 0, 0.07] as const),
+        ),
     joints,
     gripper: isPanTiltGimbal ? null : resolvedGripper,
   };

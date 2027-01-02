@@ -303,13 +303,64 @@ describe("Observe Workbench (Machine-Scoped 3D Replay · Unified Monitor with Lo
     expect(onCorrelateFault).toHaveBeenCalledTimes(1);
     expect(onCorrelateFault.mock.calls[0]?.[0]?.fault_code).toBe("MOTION_COLLISION");
 
-    // Switch right tab to Frame State -> inspects recorded 3D joint angles + gripper
+    // Switch right tab to Frame State -> inspects recorded 3D joint angles + interactive waveform + gripper
     fireEvent.click(screen.getByRole("button", { name: /Frame State/i }));
+    expect(screen.getByLabelText("Synchronized replay joint trajectory chart")).toBeInTheDocument();
     expect(screen.getByText("20 mm")).toBeInTheDocument();
     expect(screen.getByText("arm-1")).toBeInTheDocument();
 
+    // Switch right tab to Run Audit -> shows KPIs & step execution audit table
+    fireEvent.click(screen.getByRole("button", { name: /Run Audit/i }));
+    const auditPanel = screen.getByLabelText("Run execution audit summary");
+    expect(auditPanel).toHaveTextContent("Execution Steps (3)");
+    expect(auditPanel).toHaveTextContent("grasp-cube");
+    expect(auditPanel).toHaveTextContent("MOTION_COLLISION");
+
     // Replay in Forge is removed from Observe until Forge physics runtime is live
     expect(screen.queryByRole("button", { name: /Replay in Forge/i })).not.toBeInTheDocument();
+  });
+
+  it("shows Replay loading / retry state instead of false Go to Operate redirect when an IDE run exists and associates local-machine runs cleanly", () => {
+    const parsed = validateRobotConfigYaml(MACHINE_YAML);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const localIdeRun: ReplayRunSummary = {
+      ...THIS_MACHINE_RUN,
+      run_id: "33333333-4444-4555-8666-777777777777",
+      session_id: "orion-logistics-mission",
+      machine_id: "local-machine",
+      result: "completed",
+      stop_reason: "program_completed",
+    };
+
+    expect(runBelongsToMachine(localIdeRun, ["discobolus-cell-01"], true)).toBe(true);
+    expect(runBelongsToMachine(OTHER_MACHINE_RUN, ["discobolus-cell-01"], true)).toBe(false);
+
+    const onSelectRun = vi.fn();
+    render(
+      <ReplayTimelineView
+        machineId="discobolus-cell-01"
+        machineName="HIYELX Discobolus A6"
+        robotConfig={parsed.config}
+        connectedOrigin="http://127.0.0.1:8765"
+        liveRuns={[localIdeRun, OTHER_MACHINE_RUN]}
+        liveTimeline={null}
+        isLoadingTimeline={false}
+        timelineError="StudioHost busy"
+        onSelectRun={onSelectRun}
+        onRefreshRuns={() => {}}
+        onCorrelateFault={() => {}}
+        onOpenOperate={() => {}}
+      />,
+    );
+
+    expect(screen.queryByLabelText("No machine runs empty state")).not.toBeInTheDocument();
+    const loadingCard = screen.getByLabelText("Replay timeline loading state");
+    expect(loadingCard).toHaveTextContent("Could Not Load 3D Replay");
+    expect(loadingCard).toHaveTextContent("StudioHost busy");
+    fireEvent.click(within(loadingCard).getByRole("button", { name: /Retry Load/i }));
+    expect(onSelectRun).toHaveBeenCalledWith(localIdeRun.run_id);
   });
 
   it("shows an honest machine-scoped empty state in Replay when this machine has no runs yet", () => {

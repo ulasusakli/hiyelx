@@ -1450,7 +1450,12 @@ export function evaluateDynamicWorld(
       }
       const wx = conv.spec.position[0] + conv.dirX * s;
       const wy = conv.spec.position[1] + conv.dirY * s;
-      const wz = conv.spec.position[2] + halfH;
+      // Support both top-surface Z (position[2] >= heightM * 0.5) and floor-anchored Z (position[2] = 0).
+      const beltTopZ =
+        conv.spec.position[2] < conv.spec.heightM * 0.5
+          ? conv.spec.position[2] + conv.spec.heightM
+          : conv.spec.position[2];
+      const wz = beltTopZ + halfH;
       return {
         spec,
         worldPos: [wx, wy, wz],
@@ -1467,7 +1472,7 @@ export function evaluateDynamicWorld(
     const rawX = x0 + vx0 * t + 0.5 * ax * t * t;
     const rawY = y0 + vy0 * t + 0.5 * ay * t * t;
     const rawZ = Math.max(halfH, z0 + vz0 * t + 0.5 * az * t * t);
-    const bound = 1.4;
+    const bound = 10.0;
     const x = Math.max(-bound, Math.min(bound, rawX));
     const y = Math.max(-bound, Math.min(bound, rawY));
     return {

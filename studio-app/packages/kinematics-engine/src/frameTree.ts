@@ -3,6 +3,7 @@ import {
   computeForwardKinematicsFrames,
   type JointPositions,
   type KinematicChainSpec,
+  type Pose2D,
   type WorkspaceObstacle,
 } from "./index.ts";
 
@@ -50,6 +51,18 @@ export interface ResolvedComponentFrame {
   readonly parentAttachmentPositionM: Vec3;
   /** True when this frame rides an articulated arm's moving wrist flange. */
   readonly attachedToArmTip: boolean;
+  /** True when this frame moves with a mobile robot base (AMR / mobile manipulator). */
+  readonly attachedToMobileBase: boolean;
+  /** True when this component is already rendered by the articulated 3D arm/wheel rig. */
+  readonly isArticulatedRigPart: boolean;
+  /** Local translation relative to the arm wrist flange (meters) when attachedToArmTip is true. */
+  readonly localOffsetFromArmTipM?: Vec3;
+  /** Local rotation relative to the arm wrist flange when attachedToArmTip is true. */
+  readonly localRotationFromArmTip?: Mat3;
+  /** Local translation relative to the mobile base origin (meters) when attachedToMobileBase is true. */
+  readonly localOffsetFromBaseM?: Vec3;
+  /** Local rotation relative to the mobile base origin when attachedToMobileBase is true. */
+  readonly localRotationFromBase?: Mat3;
   /** Optional collision geometry converted to meters. */
   readonly geometryM: ResolvedFrameGeometryM | null;
 }
@@ -197,6 +210,60 @@ function isArmComponent(comp: RobotConfig["components"][number]): boolean {
   return comp.category === "actuator" && (comp.model === "sim.arm" || comp.model.startsWith("arm."));
 }
 
+function isWheelComponent(comp: RobotConfig["components"][number]): boolean {
+  const lower = comp.id.toLowerCase();
+  return (
+    lower.includes("wheel") ||
+    lower.includes("traction") ||
+    lower.includes("drive_motor") ||
+    (comp.model === "sim.bldc" && (lower.includes("left") || lower.includes("right")))
+  );
+}
+
+function getDiscreteJointComponents(
+  config: RobotConfig,
+): readonly RobotConfig["components"][number][] {
+  return config.components.filter(
+    (comp) =>
+      comp.category === "actuator" &&
+      !isWheelComponent(comp) &&
+      (comp.model === "sim.servo" ||
+        comp.model.startsWith("motor.dynamixel") ||
+        comp.model === "sim.bldc" ||
+        comp.model === "mock.motor"),
+  );
+}
+
+function configHasMobileBase(
+  config: RobotConfig,
+  armChain?: KinematicChainSpec | null,
+): boolean {
+  if (armChain?.archetype === "mobile_manipulator" || armChain?.archetype === "amr_diff") {
+    return true;
+  }
+  const wheelCount = config.components.filter(isWheelComponent).length;
+  if (wheelCount >= 2) return true;
+  const ref = (config.robot.design_ref ?? "").toLowerCase();
+  return (
+    ref.includes("hera-m6") ||
+    ref.includes("lagari-r2") ||
+    ref.includes("nike-r2") ||
+    ref.includes("rover-diff")
+  );
+}
+
+function isMobileChassisRootComponent(
+  comp: RobotConfig["components"][number],
+  discreteJointIdSet: ReadonlySet<string>,
+): boolean {
+  if (isArmComponent(comp) || isWheelComponent(comp) || discreteJointIdSet.has(comp.id)) {
+    return true;
+  }
+  if (comp.category === "spatial" || comp.category === "feedback") return true;
+  const lower = comp.id.toLowerCase();
+  return /chassis|base_imu|base|rover|amr|imu|lidar|wheel|encoder|arm/i.test(lower);
+}
+
 /**
  * Resolves the complete right-handed SE(3) Frame Tree (`World -> Parent -> Child`) for a machine.
  *
@@ -209,6 +276,7 @@ export function resolveMachineFrameTree(
   config: RobotConfig | null | undefined,
   armChain?: KinematicChainSpec | null,
   activeJoints?: JointPositions,
+  basePose2D?: Pose2D | null,
 ): MachineFrameTreeResult {
   if (!config || config.components.length === 0) {
     return {
@@ -240,9 +308,21 @@ export function resolveMachineFrameTree(
   });
 
   const compById = new Map(sceneComponents.map((c) => [c.id, c]));
-  const primaryArmComp = sceneComponents.find(isArmComponent) ?? null;
+  const integratedArmComp = sceneComponents.find(isArmComponent) ?? null;
+  const discreteJointComps = getDiscreteJointComponents(config);
+  const discreteJointIdSet = new Set(discreteJointComps.map((c) => c.id));
+  const wheelIdSet = new Set(config.components.filter(isWheelComponent).map((c) => c.id));
+  const discreteArmTipComp =
+    !integratedArmComp && discreteJointComps.length >= 2
+      ? discreteJointComps[discreteJointComps.length - 1]!
+      : null;
+  const primaryArmComp = integratedArmComp ?? discreteArmTipComp;
 
-  // Compute live FK flange pose of the primary arm (in arm-local coordinates) once
+  const isMobile = configHasMobileBase(config, armChain);
+  const basePosM: Vec3 = isMobile && basePose2D ? [basePose2D.x, basePose2D.y, 0] : ZERO_VEC3;
+  const baseRotMat: Mat3 = isMobile && basePose2D ? rotZ(basePose2D.theta) : IDENTITY_MAT3;
+
+  // Compute live FK flange pose of the primary arm (in arm-local / base-local coordinates) once
   const armFlangeLocal: { readonly position: Vec3; readonly rotation: Mat3 } | null =
     armChain && armChain.joints.length > 0
       ? (() => {
@@ -257,10 +337,19 @@ export function resolveMachineFrameTree(
       : null;
 
   const resolvedMap = new Map<string, ResolvedComponentFrame>();
-  // Tracks the world attachment pose exposed to children of each component
+  // Tracks the world attachment pose + dynamic parent-relative pose exposed to children of each component
   const attachPoseMap = new Map<
     string,
-    { readonly pos: Vec3; readonly rot: Mat3; readonly isArmTip: boolean }
+    {
+      readonly pos: Vec3;
+      readonly rot: Mat3;
+      readonly isArmTip: boolean;
+      readonly isMobileBase: boolean;
+      readonly localPosFromTip?: Vec3;
+      readonly localRotFromTip?: Mat3;
+      readonly localPosFromBase?: Vec3;
+      readonly localRotFromBase?: Mat3;
+    }
   >();
 
   function resolveOne(id: string, stack = new Set<string>()): ResolvedComponentFrame | null {
@@ -272,6 +361,8 @@ export function resolveMachineFrameTree(
 
     const visualKind = classifyFrameVisualKind(comp.model, comp.category);
     const frame: ComponentFrame | null = comp.frame ?? null;
+    const isArticulatedRigPart =
+      isArmComponent(comp) || discreteJointIdSet.has(comp.id) || wheelIdSet.has(comp.id);
 
     // Determine effective parent:
     // - Explicit `frame.parent` is ALWAYS authoritative!
@@ -296,6 +387,11 @@ export function resolveMachineFrameTree(
     let parentRot: Mat3 = IDENTITY_MAT3;
     let depth = 0;
     let attachedToArmTip = false;
+    let attachedToMobileBase = false;
+    let localOffsetFromArmTipM: Vec3 | undefined;
+    let localRotationFromArmTip: Mat3 | undefined;
+    let localOffsetFromBaseM: Vec3 | undefined;
+    let localRotationFromBase: Mat3 | undefined;
 
     if (parentId !== "world") {
       const parentResolved = resolveOne(parentId, stack);
@@ -305,13 +401,40 @@ export function resolveMachineFrameTree(
         parentRot = parentAttach.rot;
         depth = parentResolved.depth + 1;
         attachedToArmTip = parentAttach.isArmTip;
+        attachedToMobileBase = parentAttach.isMobileBase;
+        if (parentAttach.isArmTip) {
+          const pTipPos = parentAttach.localPosFromTip ?? ZERO_VEC3;
+          const pTipRot = parentAttach.localRotFromTip ?? IDENTITY_MAT3;
+          localOffsetFromArmTipM = transformPoint(pTipRot, pTipPos, localTransM);
+          localRotationFromArmTip = multiplyMat3(pTipRot, localRot);
+        } else if (parentAttach.isMobileBase) {
+          const pBasePos = parentAttach.localPosFromBase ?? ZERO_VEC3;
+          const pBaseRot = parentAttach.localRotFromBase ?? IDENTITY_MAT3;
+          localOffsetFromBaseM = transformPoint(pBaseRot, pBasePos, localTransM);
+          localRotationFromBase = multiplyMat3(pBaseRot, localRot);
+        }
       } else {
         parentId = "world";
       }
     }
 
-    const worldPos = transformPoint(parentRot, parentPos, localTransM);
-    const worldRot = multiplyMat3(parentRot, localRot);
+    if (parentId === "world" && isMobile && isMobileChassisRootComponent(comp, discreteJointIdSet)) {
+      attachedToMobileBase = true;
+      parentPos = basePosM;
+      parentRot = baseRotMat;
+      localOffsetFromBaseM = localTransM;
+      localRotationFromBase = localRot;
+    }
+
+    let worldPos = transformPoint(parentRot, parentPos, localTransM);
+    let worldRot = multiplyMat3(parentRot, localRot);
+
+    // If this is the discrete terminal arm joint, its live world pose IS the arm wrist flange!
+    const isDiscreteTip = Boolean(discreteArmTipComp && comp.id === discreteArmTipComp.id);
+    if (isDiscreteTip && armFlangeLocal) {
+      worldPos = transformPoint(baseRotMat, basePosM, armFlangeLocal.position);
+      worldRot = multiplyMat3(baseRotMat, armFlangeLocal.rotation);
+    }
 
     const node: ResolvedComponentFrame = {
       id: comp.id,
@@ -326,12 +449,19 @@ export function resolveMachineFrameTree(
       worldRotation: worldRot,
       parentAttachmentPositionM: parentPos,
       attachedToArmTip,
+      attachedToMobileBase,
+      isArticulatedRigPart,
+      ...(localOffsetFromArmTipM ? { localOffsetFromArmTipM } : {}),
+      ...(localRotationFromArmTip ? { localRotationFromArmTip } : {}),
+      ...(localOffsetFromBaseM ? { localOffsetFromBaseM } : {}),
+      ...(localRotationFromBase ? { localRotationFromBase } : {}),
       geometryM: geometryMmToM(frame?.geometry),
     };
     resolvedMap.set(id, node);
 
     // Determine the attachment frame this component exposes to its own children:
-    // An articulated arm exposes its moving wrist flange (tool0) composed on top of its base frame!
+    // - Integrated `sim.arm`: exposes moving wrist flange composed on top of its own base frame.
+    // - Discrete terminal joint (`arm_wrist_yaw`): exposes moving wrist flange composed on mobile base (or world).
     if (isArmComponent(comp) && armFlangeLocal) {
       const flangeWorldPos = transformPoint(worldRot, worldPos, armFlangeLocal.position);
       const flangeWorldRot = multiplyMat3(worldRot, armFlangeLocal.rotation);
@@ -339,12 +469,29 @@ export function resolveMachineFrameTree(
         pos: flangeWorldPos,
         rot: flangeWorldRot,
         isArmTip: true,
+        isMobileBase: attachedToMobileBase,
+        localPosFromTip: ZERO_VEC3,
+        localRotFromTip: IDENTITY_MAT3,
+      });
+    } else if (isDiscreteTip && armFlangeLocal) {
+      attachPoseMap.set(id, {
+        pos: worldPos,
+        rot: worldRot,
+        isArmTip: true,
+        isMobileBase: attachedToMobileBase,
+        localPosFromTip: ZERO_VEC3,
+        localRotFromTip: IDENTITY_MAT3,
       });
     } else {
       attachPoseMap.set(id, {
         pos: worldPos,
         rot: worldRot,
         isArmTip: attachedToArmTip,
+        isMobileBase: attachedToMobileBase,
+        ...(localOffsetFromArmTipM ? { localPosFromTip: localOffsetFromArmTipM } : {}),
+        ...(localRotationFromArmTip ? { localRotFromTip: localRotationFromArmTip } : {}),
+        ...(localOffsetFromBaseM ? { localPosFromBase: localOffsetFromBaseM } : {}),
+        ...(localRotationFromBase ? { localRotFromBase: localRotationFromBase } : {}),
       });
     }
 
@@ -383,20 +530,32 @@ export function resolveMachineFrameTree(
 
   const worldTree = (childrenByParent.get("world") ?? []).map(buildBranch);
 
-  // Primary arm base transform in world coordinates
-  const primaryArmResolved = primaryArmComp ? resolvedMap.get(primaryArmComp.id) ?? null : null;
-  const armBaseTransform = primaryArmResolved
+  // Primary arm base transform in world coordinates (only for integrated `sim.arm` components;
+  // discrete-joint chains already encode chassis/pedestal frame translations directly in joint 0).
+  const integratedArmResolved = integratedArmComp
+    ? resolvedMap.get(integratedArmComp.id) ?? null
+    : null;
+  const armBaseTransform = integratedArmResolved
     ? {
-        componentId: primaryArmResolved.id,
-        positionM: primaryArmResolved.worldPositionM,
-        rotation: primaryArmResolved.worldRotation,
+        componentId: integratedArmResolved.id,
+        positionM: integratedArmResolved.worldPositionM,
+        rotation: integratedArmResolved.worldRotation,
       }
     : null;
 
-  // Convert static world-attached frame geometries into Motion Planner obstacles
+  // Convert static world-attached frame geometries into Motion Planner obstacles.
+  // Exclude articulated robot links/wheels, arm-tip payloads, and mobile chassis components.
   const plannerObstacles: WorkspaceObstacle[] = [];
   for (const node of orderedNodes) {
-    if (!node.geometryM || node.attachedToArmTip || node.visualKind === "arm") continue;
+    if (
+      !node.geometryM ||
+      node.attachedToArmTip ||
+      node.attachedToMobileBase ||
+      node.isArticulatedRigPart ||
+      node.visualKind === "arm"
+    ) {
+      continue;
+    }
     const g = node.geometryM;
     if (g.type === "box" && g.xM && g.yM && g.zM) {
       plannerObstacles.push({
@@ -496,7 +655,13 @@ export function listControllableTargetFrames(
   };
   if (!config || config.components.length === 0) return [fallbackFlange];
 
-  const primaryArm = config.components.find(isArmComponent) ?? null;
+  const integratedArm = config.components.find(isArmComponent) ?? null;
+  const discreteJoints = getDiscreteJointComponents(config);
+  const discreteTip =
+    !integratedArm && discreteJoints.length >= 2
+      ? discreteJoints[discreteJoints.length - 1]!
+      : null;
+  const primaryArm = integratedArm ?? discreteTip;
   if (!primaryArm) {
     return [
       {
@@ -509,17 +674,19 @@ export function listControllableTargetFrames(
   const armId = primaryArm.id;
   const compById = new Map(config.components.map((c) => [c.id, c]));
 
-  const frames: ControllableTargetFrame[] = [
-    {
-      id: armId,
-      label: `${armId} (Flange)`,
-      parentChain: [armId],
-      offsetFromFlangeMm: [0, 0, 0],
-      offsetFromFlangeM: [0, 0, 0],
-      attachedGeometryRadiusM: 0,
-      isFlange: true,
-    },
-  ];
+  const frames: ControllableTargetFrame[] = integratedArm
+    ? [
+        {
+          id: armId,
+          label: `${armId} (Flange)`,
+          parentChain: [armId],
+          offsetFromFlangeMm: [0, 0, 0],
+          offsetFromFlangeM: [0, 0, 0],
+          attachedGeometryRadiusM: 0,
+          isFlange: true,
+        },
+      ]
+    : [fallbackFlange];
 
   for (const comp of config.components) {
     if (comp.id === armId) continue;

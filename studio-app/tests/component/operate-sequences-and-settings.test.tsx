@@ -256,4 +256,126 @@ describe("Operate Paket A + B (Named Sequences, Quick Location +Seq, Explicit Ob
       expect(strict.code).toBe("collision");
     }
   });
+
+  it("stacks World Frame Tree cleanly beneath the top toolbar and supports Mobile Base 2D jog + quick-jump navigation in Operate", () => {
+    const mobileYaml = `schema_version: "2"
+backend: sim
+physics_engine: mujoco
+robot:
+  id: orion-m6-ui
+  name: Orion M6 UI
+  version: "1.0.0"
+runtime:
+  tick_rate_hz: 50
+  log_level: INFO
+  history_retention_days: 7
+components:
+  - id: chassis_imu
+    category: spatial
+    model: sim.imu
+    depends_on: []
+    frame:
+      parent: world
+      translation: { x: 0, y: 0, z: 140 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: {}
+  - id: wheel_left
+    category: actuator
+    model: sim.bldc
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 0, y: 210, z: -45 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { wheel_radius_m: 0.095, max_rpm: 120 }
+  - id: wheel_right
+    category: actuator
+    model: sim.bldc
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 0, y: -210, z: -45 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { wheel_radius_m: 0.095, max_rpm: 120 }
+  - id: arm_waist
+    category: actuator
+    model: sim.servo
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 90, y: 0, z: 120 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -170, max_angle_deg: 170 }
+  - id: arm_shoulder
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_waist]
+    frame:
+      parent: arm_waist
+      translation: { x: 0, y: 0, z: 110 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -115, max_angle_deg: 115 }
+  - id: arm_elbow
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_shoulder]
+    frame:
+      parent: arm_shoulder
+      translation: { x: 0, y: 0, z: 260 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -135, max_angle_deg: 135 }
+  - id: arm_wrist_pitch
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_elbow]
+    frame:
+      parent: arm_elbow
+      translation: { x: 0, y: 0, z: 190 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -120, max_angle_deg: 120 }
+  - id: tool_gripper
+    category: actuator
+    model: sim.gripper
+    depends_on: [arm_wrist_pitch]
+    frame:
+      parent: arm_wrist_pitch
+      translation: { x: 0, y: 0, z: 115 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_aperture_m: 0.0, max_aperture_m: 0.088 }
+`;
+    const parsed = validateRobotConfigYaml(mobileYaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    render(
+      <KinematicsLabView
+        initialTemplate="blank"
+        machineId="machine-orion-ui"
+        machineName="Orion M6 UI"
+        robotConfig={parsed.config}
+        robotYaml={mobileYaml}
+      />,
+    );
+
+    // 1. World Frame Tree shares the stacked flex-col container with the top toolbar (zero overlap)
+    const worldTree = screen.getByLabelText("World Frame Tree");
+    const stackedContainer = worldTree.parentElement?.parentElement;
+    expect(stackedContainer?.className).toContain("flex-col");
+    expect(within(stackedContainer as HTMLElement).getByLabelText("Active robot machine")).toBeInTheDocument();
+
+    // 2. Control Quick-Jump navigation strip is visible
+    const jumpNav = screen.getByLabelText("Control quick jump sections");
+    expect(jumpNav).toHaveTextContent("Jog");
+    expect(jumpNav).toHaveTextContent("Poses");
+    expect(jumpNav).toHaveTextContent("Seq");
+
+    // 3. Mobile Manipulator Base 2D jog updates base X and shifts Live World TCP HUD!
+    const hudBefore = screen.getByLabelText("Live pose and Teach-to-Code HUD").textContent ?? "";
+    fireEvent.click(screen.getByRole("button", { name: "Base" }));
+    expect(screen.getByLabelText("Mobile base 2D jog")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Base jog X"), { target: { value: "1.2" } });
+    const hudAfter = screen.getByLabelText("Live pose and Teach-to-Code HUD").textContent ?? "";
+    expect(hudAfter).not.toBe(hudBefore);
+    expect(hudAfter).toContain("tool_gripper");
+  });
 });

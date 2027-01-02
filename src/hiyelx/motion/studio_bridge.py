@@ -185,6 +185,78 @@ def _chain_from_preset(template: str, robot_id: str) -> KinematicChain:
     )
 
 
+def _infer_joint_axis(name: str, index: int) -> tuple[float, float, float]:
+    lower = name.lower()
+    if (
+        index == 0
+        or "yaw" in lower
+        or "pan" in lower
+        or "waist" in lower
+        or "base" in lower
+    ):
+        return (0.0, 0.0, 1.0)
+    if "roll" in lower:
+        return (0.0, 0.0, 1.0)
+    if (
+        "pitch" in lower
+        or "tilt" in lower
+        or "shoulder" in lower
+        or "elbow" in lower
+        or "wrist" in lower
+        or "lift" in lower
+        or "flex" in lower
+    ):
+        return (0.0, 1.0, 0.0)
+    if index in {3, 5}:
+        return (0.0, 0.0, 1.0)
+    return (0.0, 1.0, 0.0)
+
+
+def _extract_authored_joint_origin_m(
+    comp: ComponentDefinition,
+    comp_by_id: Mapping[str, ComponentDefinition],
+    joint_ids: frozenset[str],
+    idx: int,
+    prev_joint_id: str | None,
+) -> tuple[float, float, float] | None:
+    if comp.frame is None:
+        return None
+    t = comp.frame.translation
+    lx = round(t.x * 0.001, 6)
+    ly = round(t.y * 0.001, 6)
+    lz = round(t.z * 0.001, 6)
+    has_local = abs(lx) > 1e-6 or abs(ly) > 1e-6 or abs(lz) > 1e-6
+
+    if idx == 0:
+        sx, sy, sz = lx, ly, lz
+        cur_parent = comp.frame.parent.strip() if comp.frame.parent else "world"
+        visited: set[str] = {comp.id.value}
+        while (
+            cur_parent
+            and cur_parent != "world"
+            and cur_parent not in visited
+            and cur_parent not in joint_ids
+        ):
+            visited.add(cur_parent)
+            p_comp = comp_by_id.get(cur_parent)
+            if p_comp is None or p_comp.frame is None:
+                break
+            sx += p_comp.frame.translation.x * 0.001
+            sy += p_comp.frame.translation.y * 0.001
+            sz += p_comp.frame.translation.z * 0.001
+            cur_parent = p_comp.frame.parent.strip() if p_comp.frame.parent else "world"
+        if abs(sx) <= 1e-6 and abs(sy) <= 1e-6 and abs(sz) <= 1e-6:
+            return None
+        return (round(sx, 6), round(sy, 6), round(sz, 6))
+
+    if not has_local:
+        return None
+    parent_id = comp.frame.parent.strip() if comp.frame.parent else "world"
+    if prev_joint_id is not None and parent_id == prev_joint_id:
+        return (lx, ly, lz)
+    return None
+
+
 def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
     arm_comp = next(
         (
@@ -237,6 +309,11 @@ def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
             tool_offset_xyz=base_6dof.tool_offset_xyz,
         )
 
+    wheel_comps = [
+        c
+        for c in config.components
+        if c.category.value == "actuator" and _is_wheel_component(c)
+    ]
     joint_comps = [
         c
         for c in config.components
@@ -250,14 +327,38 @@ def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
     if len(joint_comps) < 2:
         return _chain_from_preset("6-dof-arm", config.robot.id)
 
+    comp_by_id = {c.id.value: c for c in config.components}
+    joint_ids = frozenset(c.id.value for c in joint_comps)
+    is_mobile_manipulator = len(wheel_comps) >= 2 and len(joint_comps) >= 4
+    gripper_comp = next(
+        (c for c in config.components if c.model == "sim.gripper" or "gripper" in c.model),
+        None,
+    )
+
     deg_to_rad = pi / 180.0
     preset_origins = _PRESET_4DOF_ORIGINS if len(joint_comps) == 4 else _PRESET_6DOF_ORIGINS
     specs: list[JointSpec] = []
     for idx, comp in enumerate(joint_comps):
-        origin, axis = (
+        fallback_origin, fallback_axis = (
             preset_origins[idx]
             if idx < len(preset_origins)
             else ((0.0, 0.0, 0.12), (0.0, 1.0, 0.0))
+        )
+        if is_mobile_manipulator and idx == 0:
+            fallback_origin = (0.08, 0.0, 0.27)
+        prev_id = joint_comps[idx - 1].id.value if idx > 0 else None
+        authored_origin = _extract_authored_joint_origin_m(
+            comp,
+            comp_by_id,
+            joint_ids,
+            idx,
+            prev_id,
+        )
+        origin = authored_origin if authored_origin is not None else fallback_origin
+        axis = (
+            _infer_joint_axis(comp.id.value, idx)
+            if authored_origin is not None
+            else fallback_axis
         )
         lo_deg = _read_float(comp.settings, "min_angle_deg", -150.0)
         hi_deg = _read_float(comp.settings, "max_angle_deg", 150.0)
@@ -270,7 +371,11 @@ def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
         specs.append(
             JointSpec(
                 name=comp.id.value,
-                parent_link=f"link_{idx}" if idx > 0 else "base_link",
+                parent_link=(
+                    ("chassis_link" if is_mobile_manipulator else "base_link")
+                    if idx == 0
+                    else f"link_{idx}"
+                ),
                 child_link="ee_link" if idx == len(joint_comps) - 1 else f"link_{idx + 1}",
                 origin_xyz=origin,
                 origin_rpy=(0.0, 0.0, 0.0),
@@ -284,10 +389,20 @@ def _chain_from_robot_config(config: RobotConfig) -> KinematicChain:
                 ),
             )
         )
-    tool_offset = (0.0, 0.0, 0.068) if len(joint_comps) == 4 else (0.0, 0.0, 0.075)
+    last_joint_id = joint_comps[-1].id.value
+    if (
+        gripper_comp is not None
+        and gripper_comp.frame is not None
+        and gripper_comp.frame.parent == last_joint_id
+    ):
+        tool_offset = (0.0, 0.0, 0.0)
+    elif is_mobile_manipulator:
+        tool_offset = (0.0, 0.0, 0.065)
+    else:
+        tool_offset = (0.0, 0.0, 0.068) if len(joint_comps) == 4 else (0.0, 0.0, 0.075)
     return KinematicChain(
         robot_name=config.robot.id,
-        base_link="base_link",
+        base_link="chassis_link" if is_mobile_manipulator else "base_link",
         end_effector_link="ee_link",
         joints=tuple(specs),
         tool_offset_xyz=tool_offset,

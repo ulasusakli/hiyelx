@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowRight,
   Bookmark,
   Box,
   Check,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Compass,
   Copy,
@@ -172,6 +174,7 @@ interface OperateRightDrawerProps {
   readonly onSafeStop: () => void;
   readonly onClearSafeStop?: () => void;
   readonly onJogJoint: (name: string, valueRad: number) => void;
+  readonly onJogBasePose?: (next: Pose2D) => void;
   readonly onChangeGripperAperture: (apertureM: number) => void;
   readonly onSolveTargetPos: (next: { x: number; y: number; z: number }) => void;
   readonly onNudgeTarget: (axis: "x" | "y" | "z", delta: number) => void;
@@ -199,6 +202,7 @@ export function OperateRightDrawer({
   archetype,
   chain,
   isOnline,
+  hostHealth,
   workspacePhysicsEngine,
   liveExternalState,
   liveEvents,
@@ -266,6 +270,7 @@ export function OperateRightDrawer({
   onSafeStop,
   onClearSafeStop,
   onJogJoint,
+  onJogBasePose,
   onChangeGripperAperture,
   onSolveTargetPos,
   onNudgeTarget,
@@ -279,7 +284,7 @@ export function OperateRightDrawer({
   onPreviewSequence,
   onRecordSequenceRun,
 }: OperateRightDrawerProps) {
-  const [teachMode, setTeachMode] = useState<"cartesian" | "joints">("cartesian");
+  const [teachMode, setTeachMode] = useState<"cartesian" | "joints" | "base">("cartesian");
   const [nudgeStepM, setNudgeStepM] = useState<number>(0.02);
   const [routinesOpen, setRoutinesOpen] = useState(false);
   const [copiedPoseSlot, setCopiedPoseSlot] = useState<number | null>(null);
@@ -294,6 +299,24 @@ export function OperateRightDrawer({
   const [sceneFilter, setSceneFilter] = useState<
     "all" | "workpiece" | "obstacle" | "zone" | "conveyor"
   >("all");
+  const [collapsedSections, setCollapsedSections] = useState<Readonly<Record<string, boolean>>>({});
+  const jogSectionRef = useRef<HTMLElement | null>(null);
+  const posesSectionRef = useRef<HTMLElement | null>(null);
+  const seqSectionRef = useRef<HTMLElement | null>(null);
+  const sceneSectionRef = useRef<HTMLElement | null>(null);
+  const ideSectionRef = useRef<HTMLElement | null>(null);
+
+  function toggleSection(sectionId: string) {
+    setCollapsedSections((prev) => ({ ...prev, [sectionId]: !prev[sectionId] }));
+  }
+
+  function jumpToSection(
+    sectionId: string,
+    ref: { readonly current: HTMLElement | null },
+  ) {
+    setCollapsedSections((prev) => (prev[sectionId] ? { ...prev, [sectionId]: false } : prev));
+    ref.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+  }
 
   const radToDeg = 180 / Math.PI;
   const degToRad = Math.PI / 180;
@@ -390,12 +413,22 @@ export function OperateRightDrawer({
   const currentJogSummary =
     archetype === "amr_diff"
       ? `(${amrGoalX.toFixed(2)}, ${amrGoalY.toFixed(2)}) m · ${Math.round(amrGoalYawDeg)}°`
-      : teachMode === "cartesian"
-        ? `(${liveTcpPose.x.toFixed(2)}, ${liveTcpPose.y.toFixed(2)}, ${liveTcpPose.z.toFixed(2)}) m`
-        : chain.joints
-            .slice(0, 4)
-            .map((j) => `${Math.round((activeJoints[j.name] ?? 0) * radToDeg)}°`)
-            .join(" · ") + (chain.joints.length > 4 ? " · …" : "");
+      : teachMode === "base"
+        ? `Base (${activeBasePose2D.x.toFixed(2)}, ${activeBasePose2D.y.toFixed(2)}) m · ${Math.round(activeBasePose2D.theta * radToDeg)}°`
+        : teachMode === "cartesian"
+          ? `(${liveTcpPose.x.toFixed(2)}, ${liveTcpPose.y.toFixed(2)}, ${liveTcpPose.z.toFixed(2)}) m`
+          : chain.joints
+              .slice(0, 4)
+              .map((j) => `${Math.round((activeJoints[j.name] ?? 0) * radToDeg)}°`)
+              .join(" · ") + (chain.joints.length > 4 ? " · …" : "");
+
+  const envZonesCount = getSceneZones(scene).length;
+  const totalSceneItemsCount =
+    scene.workpieces.length +
+    scene.obstacles.length +
+    envZonesCount +
+    scene.conveyors.length +
+    liveWorldObjects.length;
 
   return (
     <aside
@@ -534,11 +567,49 @@ export function OperateRightDrawer({
             </p>
           </div>
         )}
+        {/* Quick Section Jump Rail (Control Tab Only) — 1-click jump without endless scrolling */}
+        {activeTab === "control" && (
+          <nav
+            aria-label="Control quick jump sections"
+            className="flex items-center gap-1 overflow-x-auto pt-0.5"
+          >
+            {(
+              [
+                { id: "jog", label: "Jog", ref: jogSectionRef, count: null },
+                { id: "poses", label: "Poses", ref: posesSectionRef, count: savedPoses.length },
+                { id: "seq", label: "Seq", ref: seqSectionRef, count: steps.length },
+                { id: "scene", label: "Scene", ref: sceneSectionRef, count: totalSceneItemsCount },
+                ...(projectSync?.enabled
+                  ? [
+                      {
+                        id: "ide",
+                        label: "IDE",
+                        ref: ideSectionRef,
+                        count: projectSync.scenes.length + projectSync.routes.length,
+                      },
+                    ]
+                  : []),
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => jumpToSection(pill.id, pill.ref)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#e2e5e9] bg-[#f8f9fb] px-2 py-0.5 font-mono text-[9px] font-semibold text-slate-600 transition hover:border-[#111317] hover:bg-[#111317] hover:text-white"
+              >
+                <span>{pill.label}</span>
+                {pill.count !== null && (
+                  <span className="opacity-65 tabular-nums">{pill.count}</span>
+                )}
+              </button>
+            ))}
+          </nav>
+        )}
       </div>
 
       {/* Block-flow scroll container so cards NEVER flex-shrink or clip joints/gripper! */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
-        <div className="space-y-3.5">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
+        <div className="space-y-2.5">
           {/* =================================================================
               TAB 1: CONTROL (Manual Jog · Quick Locations · Motion Sequence)
               ================================================================= */}
@@ -547,13 +618,15 @@ export function OperateRightDrawer({
               {/* SECTION 1 · MANUAL JOG */}
               {archetype === "amr_diff" ? (
                 <section
+                  ref={jogSectionRef}
                   aria-label="AMR 2D Navigation Goal Controls"
                   className={studioCardClass(false, "overflow-hidden bg-white")}
                 >
                   <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-[#111317] uppercase">
+                      <span className="h-2.5 w-0.5 rounded-full bg-[#2563eb]" aria-hidden="true" />
                       <Navigation className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
-                      1 · 2D Rover Jog
+                      2D Rover Jog
                     </span>
                     <span className="font-mono text-[9.5px] text-slate-500 tabular-nums">
                       ({activeBasePose2D.x.toFixed(2)}, {activeBasePose2D.y.toFixed(2)}) m
@@ -651,20 +724,22 @@ export function OperateRightDrawer({
                 </section>
               ) : (
                 <section
+                  ref={jogSectionRef}
                   aria-label="Manual robot jog"
                   className={studioCardClass(false, "overflow-hidden bg-white")}
                 >
-                  {/* Section Header + Cartesian / Joints Segmented Switch */}
+                  {/* Section Header + Cartesian / Joints (/ Base for Mobile Manipulators) Segmented Switch */}
                   <div className="flex items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-[#111317] uppercase">
+                      <span className="h-2.5 w-0.5 rounded-full bg-[#2563eb]" aria-hidden="true" />
                       <Crosshair className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
-                      1 · Manual Jog
+                      Manual Jog
                     </span>
                     <div className="inline-flex rounded-lg border border-[#e2e5e9] bg-[#f1f3f6] p-0.5">
                       <button
                         type="button"
                         onClick={() => setTeachMode("cartesian")}
-                        className={`rounded-md px-2.5 py-0.5 text-[10.5px] font-medium transition-colors duration-150 ${
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition-colors duration-150 ${
                           teachMode === "cartesian"
                             ? "bg-white font-semibold text-[#111317] shadow-2xs"
                             : "text-slate-600 hover:text-[#111317]"
@@ -675,7 +750,7 @@ export function OperateRightDrawer({
                       <button
                         type="button"
                         onClick={() => setTeachMode("joints")}
-                        className={`rounded-md px-2.5 py-0.5 text-[10.5px] font-medium transition-colors duration-150 ${
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition-colors duration-150 ${
                           teachMode === "joints"
                             ? "bg-white font-semibold text-[#111317] shadow-2xs"
                             : "text-slate-600 hover:text-[#111317]"
@@ -683,11 +758,180 @@ export function OperateRightDrawer({
                       >
                         Joints
                       </button>
+                      {archetype === "mobile_manipulator" && onJogBasePose && (
+                        <button
+                          type="button"
+                          onClick={() => setTeachMode("base")}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition-colors duration-150 ${
+                            teachMode === "base"
+                              ? "bg-white font-semibold text-[#111317] shadow-2xs"
+                              : "text-slate-600 hover:text-[#111317]"
+                          }`}
+                        >
+                          Base
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   <div className="space-y-3 p-3">
-                    {teachMode === "cartesian" ? (
+                    {teachMode === "base" && archetype === "mobile_manipulator" && onJogBasePose ? (
+                      <div aria-label="Mobile base 2D jog" className="space-y-2.5">
+                        <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                          <div className="space-y-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] p-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-rose-600">X</span>
+                              <input
+                                aria-label="Base jog X"
+                                type="number"
+                                step={0.1}
+                                value={Number(activeBasePose2D.x.toFixed(2))}
+                                onChange={(e) =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    x: Number(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-14 bg-transparent text-right font-semibold text-[#111317] tabular-nums outline-none"
+                              />
+                            </div>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                aria-label="Base X minus"
+                                onClick={() =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    x: Number((activeBasePose2D.x - 0.1).toFixed(2)),
+                                  })
+                                }
+                                className="flex-1 rounded border border-[#d6dae0] bg-white py-0.5 font-semibold hover:border-[#111317]"
+                              >
+                                −
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Base X plus"
+                                onClick={() =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    x: Number((activeBasePose2D.x + 0.1).toFixed(2)),
+                                  })
+                                }
+                                className="flex-1 rounded border border-[#d6dae0] bg-white py-0.5 font-semibold hover:border-[#111317]"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] p-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-emerald-600">Y</span>
+                              <input
+                                aria-label="Base jog Y"
+                                type="number"
+                                step={0.1}
+                                value={Number(activeBasePose2D.y.toFixed(2))}
+                                onChange={(e) =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    y: Number(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-14 bg-transparent text-right font-semibold text-[#111317] tabular-nums outline-none"
+                              />
+                            </div>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                aria-label="Base Y minus"
+                                onClick={() =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    y: Number((activeBasePose2D.y - 0.1).toFixed(2)),
+                                  })
+                                }
+                                className="flex-1 rounded border border-[#d6dae0] bg-white py-0.5 font-semibold hover:border-[#111317]"
+                              >
+                                −
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Base Y plus"
+                                onClick={() =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    y: Number((activeBasePose2D.y + 0.1).toFixed(2)),
+                                  })
+                                }
+                                className="flex-1 rounded border border-[#d6dae0] bg-white py-0.5 font-semibold hover:border-[#111317]"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5 rounded-lg border border-[#eceef1] bg-[#fafafa] p-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-[#2563eb]">θ°</span>
+                              <input
+                                aria-label="Base jog Heading"
+                                type="number"
+                                step={15}
+                                value={Math.round(activeBasePose2D.theta * radToDeg)}
+                                onChange={(e) =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    theta: (Number(e.target.value) || 0) * degToRad,
+                                  })
+                                }
+                                className="w-14 bg-transparent text-right font-semibold text-[#111317] tabular-nums outline-none"
+                              />
+                            </div>
+                            <div className="flex gap-1">
+                              <button
+                                type="button"
+                                aria-label="Base Heading minus"
+                                onClick={() =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    theta: activeBasePose2D.theta - 15 * degToRad,
+                                  })
+                                }
+                                className="flex-1 rounded border border-[#d6dae0] bg-white py-0.5 font-semibold hover:border-[#111317]"
+                              >
+                                −
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Base Heading plus"
+                                onClick={() =>
+                                  onJogBasePose({
+                                    ...activeBasePose2D,
+                                    theta: activeBasePose2D.theta + 15 * degToRad,
+                                  })
+                                }
+                                className="flex-1 rounded border border-[#d6dae0] bg-white py-0.5 font-semibold hover:border-[#111317]"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-[#eceef1] bg-[#fafafa] px-2.5 py-1.5 font-mono text-[9.5px] text-slate-500">
+                          <span>Mobile Base Origin (World)</span>
+                          <button
+                            type="button"
+                            onClick={() => onJogBasePose({ x: 0, y: 0, theta: 0 })}
+                            className="font-semibold text-[#2563eb] hover:underline"
+                          >
+                            Origin (0, 0, 0°)
+                          </button>
+                        </div>
+                      </div>
+                    ) : teachMode === "cartesian" ? (
                       <div className="space-y-2.5">
                         {/* Step Size Selector */}
                         <div className="flex items-center justify-between font-mono text-[9.5px] text-slate-500">
@@ -921,23 +1165,35 @@ export function OperateRightDrawer({
                 </section>
               )}
 
-              {/* SECTION 2 · QUICK LOCATIONS (SAVED POSES — PREMIUM CARD DESIGN) */}
+              {/* SECTION 2 · QUICK LOCATIONS (SAVED POSES — COLLAPSIBLE HIYELX PRECISION CARD) */}
               <section
+                ref={posesSectionRef}
                 aria-label="Saved robot poses"
                 className={studioCardClass(false, "overflow-hidden bg-white")}
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Bookmark className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
-                    <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
-                      2 · Quick Locations
+                  <button
+                    type="button"
+                    aria-expanded={!collapsedSections["poses"]}
+                    onClick={() => toggleSection("poses")}
+                    className="flex min-w-0 items-center gap-1.5 text-left"
+                  >
+                    <span className="h-2.5 w-0.5 rounded-full bg-[#2563eb]" aria-hidden="true" />
+                    {collapsedSections["poses"] ? (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                    )}
+                    <Bookmark className="h-3 w-3 shrink-0 text-[#2563eb]" aria-hidden="true" />
+                    <span className="font-mono text-[9.5px] font-semibold tracking-wider text-[#111317] uppercase">
+                      Quick Locations
                     </span>
-                  </div>
+                  </button>
                   <span
                     aria-label="Saved poses plan quota"
                     className={`rounded-full border px-2 py-0.5 font-mono text-[9px] font-semibold ${
                       customPoseLimit === null
-                        ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                        ? "border-blue-200 bg-blue-50 text-[#1d4ed8]"
                         : atQuotaLimit
                           ? "border-amber-200 bg-amber-50 text-amber-800"
                           : "border-[#e2e5e9] bg-white text-slate-500"
@@ -949,7 +1205,8 @@ export function OperateRightDrawer({
                   </span>
                 </div>
 
-                <div className="space-y-2 p-3">
+                {!collapsedSections["poses"] && (
+                <div className="space-y-2 p-2.5">
                   {/* Pro Upgrade Prompt when Free user hits 3 custom poses */}
                   {showUpgradeNotice && customPoseLimit !== null && (
                     <div
@@ -1262,20 +1519,33 @@ export function OperateRightDrawer({
                     </p>
                   )}
                 </div>
+                )}
               </section>
 
-              {/* SECTION 3 · MOTION SEQUENCE (PERSISTED WAYPOINTS + OBSERVE RUN RECORDING) */}
+              {/* SECTION 3 · MOTION SEQUENCE (COLLAPSIBLE HIYELX PRECISION CARD) */}
               <section
+                ref={seqSectionRef}
                 aria-label="Motion waypoints"
                 className={studioCardClass(false, "overflow-hidden bg-white")}
               >
                 <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Waypoints className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
-                    <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
-                      3 · Motion Sequence ({steps.length})
+                  <button
+                    type="button"
+                    aria-expanded={!collapsedSections["seq"]}
+                    onClick={() => toggleSection("seq")}
+                    className="flex min-w-0 items-center gap-1.5 text-left"
+                  >
+                    <span className="h-2.5 w-0.5 rounded-full bg-[#111317]" aria-hidden="true" />
+                    {collapsedSections["seq"] ? (
+                      <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                    )}
+                    <Waypoints className="h-3 w-3 shrink-0 text-[#2563eb]" aria-hidden="true" />
+                    <span className="font-mono text-[9.5px] font-semibold tracking-wider text-[#111317] uppercase">
+                      Motion Sequence ({steps.length})
                     </span>
-                  </div>
+                  </button>
                   <div className="flex items-center gap-1">
                     <div className="relative">
                       <button
@@ -1338,7 +1608,8 @@ export function OperateRightDrawer({
                   </div>
                 </div>
 
-                <div className="space-y-2.5 p-3">
+                {!collapsedSections["seq"] && (
+                <div className="space-y-2 p-2.5">
                   {/* Saved Motion Sequences Library: Save, Switch, New, Delete, Export routes/*.yaml */}
                   <div
                     aria-label="Saved motion sequences"
@@ -1503,16 +1774,16 @@ export function OperateRightDrawer({
                     Preview Sequence (3D Only)
                   </button>
 
-                  {/* Explicit Observe Run Capture — ONLY records when user clicks Run & Record Sequence */}
-                  <div className="space-y-2 rounded-xl border border-[#eceef1] bg-[#fafafa] p-2.5">
+                  {/* Explicit Observe Run Capture Dock — HIYELX Dark Precision Bar */}
+                  <div className="space-y-2 rounded-xl border border-slate-800 bg-[#0b0f17] p-2.5 text-slate-100">
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="operate-observe-run-name"
-                        className="font-mono text-[9px] font-semibold tracking-wider text-slate-500 uppercase"
+                        className="font-mono text-[9px] font-semibold tracking-wider text-sky-300 uppercase"
                       >
                         Capture to Observe Replay
                       </label>
-                      <span className="rounded bg-white px-1.5 py-0.2 font-mono text-[8.5px] text-slate-400">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.2 font-mono text-[8px] text-slate-400">
                         Explicit Only
                       </span>
                     </div>
@@ -1524,12 +1795,12 @@ export function OperateRightDrawer({
                       value={runName}
                       onChange={(e) => onChangeRunName(e.target.value)}
                       placeholder="e.g. pick-and-place-01"
-                      className="w-full rounded-lg border border-[#d6dae0] bg-white px-2.5 py-1 font-mono text-[10.5px] font-medium text-[#111317] outline-none focus:border-[#2563eb]"
+                      className="w-full rounded-lg border border-slate-700 bg-[#0f1624] px-2.5 py-1 font-mono text-[10.5px] font-medium text-white outline-none placeholder:text-slate-500 focus:border-[#2563eb]"
                     />
                     <button
                       type="button"
                       onClick={onRecordSequenceRun}
-                      className={studioButtonClass("primary", "xs", "w-full py-1.5 font-semibold")}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#2563eb] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1d4ed8] active:scale-[0.99]"
                     >
                       <Film className="h-3 w-3" aria-hidden="true" />
                       Run &amp; Record Sequence
@@ -1566,6 +1837,7 @@ export function OperateRightDrawer({
                     </div>
                   )}
                 </div>
+                )}
               </section>
 
               {/* SECTION 4 · WORKING ENVIRONMENT & LIVE SCENE MANAGER */}
@@ -1628,16 +1900,28 @@ export function OperateRightDrawer({
 
                 return (
                   <section
+                    ref={sceneSectionRef}
                     aria-label="Operate scene environment manager"
                     className={studioCardClass(false, "overflow-hidden bg-white")}
                   >
                     <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <Box className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
-                        <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
-                          4 · Scene Components ({allSceneItems.length})
+                      <button
+                        type="button"
+                        aria-expanded={!collapsedSections["scene"]}
+                        onClick={() => toggleSection("scene")}
+                        className="flex min-w-0 items-center gap-1.5 text-left"
+                      >
+                        <span className="h-2.5 w-0.5 rounded-full bg-sky-500" aria-hidden="true" />
+                        {collapsedSections["scene"] ? (
+                          <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                        ) : (
+                          <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                        )}
+                        <Box className="h-3 w-3 shrink-0 text-[#2563eb]" aria-hidden="true" />
+                        <span className="font-mono text-[9.5px] font-semibold tracking-wider text-[#111317] uppercase">
+                          Scene Components ({allSceneItems.length})
                         </span>
-                      </div>
+                      </button>
                       <div className="flex items-center gap-1">
                         {scene.obstacles.length > 0 && onClearSceneObstacles && (
                           <button
@@ -1663,7 +1947,8 @@ export function OperateRightDrawer({
                       </div>
                     </div>
 
-                    <div className="space-y-2 p-3">
+                    {!collapsedSections["scene"] && (
+                    <div className="space-y-2 p-2.5">
                       <div
                         role="group"
                         aria-label="Scene component category filter"
@@ -1763,6 +2048,7 @@ export function OperateRightDrawer({
                         </ul>
                       )}
                     </div>
+                    )}
                   </section>
                 );
               })()}
@@ -1770,19 +2056,30 @@ export function OperateRightDrawer({
               {/* SECTION 5 · PROJECT SCENES & ROUTES (ADR 0011 Phase B: Local IDE Sync Runner) */}
               {projectSync?.enabled && (
                 <section
+                  ref={ideSectionRef}
                   aria-label="Project Scenes and Routes"
                   className={studioCardClass(false, "overflow-hidden bg-white")}
                 >
-                  <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <Code2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
-                      <span className="truncate font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
-                        5 · Project Scenes &amp; Routes (
+                  <div className="flex items-center justify-between gap-1.5 border-b border-slate-800 bg-[#0b0f17] px-3 py-2 text-white">
+                    <button
+                      type="button"
+                      aria-expanded={!collapsedSections["ide"]}
+                      onClick={() => toggleSection("ide")}
+                      className="flex min-w-0 items-center gap-1.5 text-left"
+                    >
+                      {collapsedSections["ide"] ? (
+                        <ChevronRight className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                      )}
+                      <Code2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                      <span className="truncate font-mono text-[9.5px] font-semibold tracking-wider text-slate-100 uppercase">
+                        IDE Scenes &amp; Routes (
                         {projectSync.scenes.length + projectSync.routes.length})
                       </span>
-                    </div>
+                    </button>
                     <div className="flex shrink-0 items-center gap-1">
-                      <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-700">
+                      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-300">
                         {projectSync.projectDirName ?? "project"}/
                       </span>
                       {onCreateStarterProjectScene && (
@@ -1791,7 +2088,7 @@ export function OperateRightDrawer({
                           aria-label="Create starter scene in IDE project"
                           title="Create scenes/demo_scene.py in your local IDE folder"
                           onClick={onCreateStarterProjectScene}
-                          className={studioButtonClass("secondary", "xs", "px-1.5 py-0.5 text-[9px]")}
+                          className="inline-flex items-center gap-0.5 rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-200 transition hover:border-sky-400 hover:text-white"
                         >
                           <Plus className="h-2.5 w-2.5" aria-hidden="true" />
                           Scene
@@ -1800,7 +2097,8 @@ export function OperateRightDrawer({
                     </div>
                   </div>
 
-                  <div className="space-y-2.5 p-3">
+                  {!collapsedSections["ide"] && (
+                  <div className="space-y-2 p-2.5">
                     {projectRunStatus && projectRunStatus.status !== "idle" && (
                       <div
                         aria-label="Active project run status"
@@ -1993,79 +2291,114 @@ export function OperateRightDrawer({
                       )}
                     </div>
                   </div>
+                  )}
                 </section>
               )}
             </>
           )}
 
           {/* =================================================================
-              TAB 2: LIVE (Minimal Status Strip + Live Telemetry + Execution Trace)
+              TAB 2: LIVE (HIYELX Real-Time Telemetry Cockpit + Obsidian Trace)
               ================================================================= */}
           {activeTab === "live" && (
             <>
-              {/* Minimal 1-Line Live Status Strip (Full Host Diagnostics Live in Navbar ONLINE Pill) */}
+              {/* HIYELX Obsidian Telemetry Command Hero */}
               <div
                 aria-label="Operate live connection summary"
-                className="flex items-center justify-between gap-2 rounded-xl border border-[#e2e5e9] bg-white px-3 py-2"
+                className="overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] text-white shadow-xs"
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      isOnline ? "bg-emerald-500" : "bg-slate-300"
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate text-[11px] font-semibold text-[#111317]">
-                    {isOnline ? "Live Telemetry" : "StudioHost Offline"}
-                  </span>
-                  <span className="hidden rounded bg-[#f4f5f6] px-1.5 py-0.5 font-mono text-[9px] text-slate-500 sm:inline">
-                    {simEngine.brandName}
-                  </span>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 px-3 py-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        isOnline
+                          ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.75)]"
+                          : "bg-slate-500"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-[11px] font-semibold tracking-tight text-white">
+                      {isOnline ? "Live Telemetry" : "StudioHost Offline"}
+                    </span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.2 font-mono text-[8.5px] font-semibold text-sky-300">
+                      {simEngine.brandName}
+                    </span>
+                  </div>
+
+                  {isOnline ? (
+                    <div className="flex shrink-0 items-center gap-1.5 font-mono text-[9px]">
+                      {hostHealth?.latencyMs != null && (
+                        <span className="rounded bg-slate-800/90 px-1.5 py-0.2 text-emerald-300 tabular-nums">
+                          {hostHealth.latencyMs} ms
+                        </span>
+                      )}
+                      <span className="text-slate-400 tabular-nums">
+                        {liveExternalState ? `rev ${liveExternalState.revision}` : "Ready"}
+                      </span>
+                    </div>
+                  ) : (
+                    onOpenConnect && (
+                      <button
+                        type="button"
+                        onClick={onOpenConnect}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#2563eb] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-white transition hover:bg-[#1d4ed8]"
+                      >
+                        Connect
+                        <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )
+                  )}
                 </div>
 
-                {isOnline ? (
-                  isSdkStreaming && liveExternalState?.last_command ? (
+                {/* Live Command Ticker + Direct Observe Jump */}
+                <div className="flex items-center justify-between gap-2 bg-[#0f1624] px-3 py-1.5 font-mono text-[9.5px]">
+                  {isSdkStreaming && liveExternalState?.last_command ? (
                     <span
                       aria-label="Active Python step indicator"
-                      className="max-w-[140px] truncate rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-emerald-800"
+                      className="min-w-0 truncate font-semibold text-emerald-300"
                     >
                       ▶ {liveExternalState.last_command}
                     </span>
                   ) : (
-                    <span className="font-mono text-[9.5px] text-slate-400">
-                      {liveExternalState ? `rev ${liveExternalState.revision}` : "Ready"}
+                    <span className="min-w-0 truncate text-slate-400">
+                      {liveWorldObjects.length > 0
+                        ? `${liveWorldObjects.length} live SDK world object${liveWorldObjects.length === 1 ? "" : "s"}`
+                        : "Idle · Listening on loopback bridge"}
                     </span>
-                  )
-                ) : (
-                  onOpenConnect && (
+                  )}
+                  {onOpenObserve && (
                     <button
                       type="button"
-                      onClick={onOpenConnect}
-                      className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold text-[#2563eb] hover:underline"
+                      onClick={() => onOpenObserve()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300 transition hover:bg-[#2563eb] hover:text-white"
                     >
-                      Connect
-                      <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                      <Film className="h-2.5 w-2.5" aria-hidden="true" />
+                      Observe
+                      {liveExternalState?.recorded_run_count
+                        ? ` (${liveExternalState.recorded_run_count})`
+                        : ""}
                     </button>
-                  )
-                )}
+                  )}
+                </div>
               </div>
 
-              {/* Live Telemetry Card — ALL joints + Gripper + TCP/Base (No duplicate Pose copy buttons!) */}
+              {/* High-Density HIYELX Actuator & Spatial Matrix */}
               <div
                 aria-label="Live robot telemetry"
                 className={studioCardClass(false, "overflow-hidden bg-white")}
               >
-                <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+                <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase">
+                    <span className="h-2.5 w-0.5 rounded-full bg-[#2563eb]" aria-hidden="true" />
+                    <span className="font-mono text-[9.5px] font-semibold tracking-wider text-[#111317] uppercase">
                       Joint &amp; Tool State
                     </span>
-                    <span className="rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[8.5px] font-medium text-slate-600">
+                    <span className="rounded bg-blue-50 px-1.5 py-0.2 font-mono text-[8.5px] font-semibold text-[#1d4ed8]">
                       {activeTargetFrameId}
                     </span>
                   </div>
                   <span className="font-mono text-[9px] text-slate-400">
-                    {chain.joints.length} DOF{chain.gripper ? " + Gripper" : ""}
+                    {chain.joints.length} DOF{chain.gripper ? " + Grip" : ""}
                   </span>
                 </div>
 
@@ -2073,15 +2406,15 @@ export function OperateRightDrawer({
                 {archetype === "amr_diff" ? (
                   <div className="grid grid-cols-3 gap-1.5 p-2.5 text-center font-mono text-[10.5px]">
                     <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] py-1.5">
-                      <span className="block text-[8.5px] text-slate-400">X (m)</span>
+                      <span className="block text-[8.5px] font-bold text-rose-500">X (m)</span>
                       <span className="font-semibold tabular-nums">{activeBasePose2D.x.toFixed(3)}</span>
                     </div>
                     <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] py-1.5">
-                      <span className="block text-[8.5px] text-slate-400">Y (m)</span>
+                      <span className="block text-[8.5px] font-bold text-emerald-600">Y (m)</span>
                       <span className="font-semibold tabular-nums">{activeBasePose2D.y.toFixed(3)}</span>
                     </div>
                     <div className="rounded-lg border border-[#eceef1] bg-[#fafafa] py-1.5">
-                      <span className="block text-[8.5px] text-slate-400">Yaw</span>
+                      <span className="block text-[8.5px] font-bold text-[#2563eb]">Yaw</span>
                       <span className="font-semibold tabular-nums">
                         {(activeBasePose2D.theta * radToDeg).toFixed(1)}°
                       </span>
@@ -2089,26 +2422,26 @@ export function OperateRightDrawer({
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-4 gap-1 border-b border-[#eceef1] bg-[#fafafa]/60 px-2.5 py-2 text-center font-mono">
-                      <div>
+                    <div className="grid grid-cols-4 gap-1 border-b border-[#eceef1] bg-[#f8f9fb] px-2 py-2 text-center font-mono">
+                      <div className="rounded-md bg-white py-1 ring-1 ring-[#eceef1]">
                         <span className="block text-[8px] font-bold text-rose-500">X (m)</span>
                         <span className="text-[10.5px] font-semibold text-[#111317] tabular-nums">
                           {liveTcpPose.x.toFixed(3)}
                         </span>
                       </div>
-                      <div>
+                      <div className="rounded-md bg-white py-1 ring-1 ring-[#eceef1]">
                         <span className="block text-[8px] font-bold text-emerald-600">Y (m)</span>
                         <span className="text-[10.5px] font-semibold text-[#111317] tabular-nums">
                           {liveTcpPose.y.toFixed(3)}
                         </span>
                       </div>
-                      <div>
+                      <div className="rounded-md bg-white py-1 ring-1 ring-[#eceef1]">
                         <span className="block text-[8px] font-bold text-[#2563eb]">Z (m)</span>
                         <span className="text-[10.5px] font-semibold text-[#111317] tabular-nums">
                           {liveTcpPose.z.toFixed(3)}
                         </span>
                       </div>
-                      <div>
+                      <div className="rounded-md bg-white py-1 ring-1 ring-[#eceef1]">
                         <span className="block text-[8px] font-semibold text-slate-400">CLEAR</span>
                         <span
                           className={`text-[10.5px] font-semibold tabular-nums ${
@@ -2124,8 +2457,22 @@ export function OperateRightDrawer({
                       </div>
                     </div>
 
-                    {/* All Joints — Compact High-Density Engineering Rows */}
-                    <div className="divide-y divide-[#eceef1] font-mono text-[10px]">
+                    {/* Mobile Manipulator Base Telemetry Strip */}
+                    {archetype === "mobile_manipulator" && (
+                      <div className="flex items-center justify-between border-b border-[#eceef1] bg-[#0b0f17]/[0.03] px-3 py-1.5 font-mono text-[9.5px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600">
+                          <Navigation className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
+                          mobile_base
+                        </span>
+                        <span className="font-semibold text-[#111317] tabular-nums">
+                          ({activeBasePose2D.x.toFixed(2)}, {activeBasePose2D.y.toFixed(2)}) m ·{" "}
+                          {Math.round(activeBasePose2D.theta * radToDeg)}°
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Compact 2-Column Actuator Matrix */}
+                    <div className="grid grid-cols-2 gap-1.5 p-2.5 font-mono text-[10px]">
                       {chain.joints.map((j) => {
                         const rad = activeJoints[j.name] ?? 0;
                         const deg = rad * radToDeg;
@@ -2150,76 +2497,69 @@ export function OperateRightDrawer({
                               ? "text-amber-700"
                               : "text-[#111317]";
                         return (
-                          <div key={j.name} className="space-y-1 px-3 py-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-medium text-slate-700">{j.name}</span>
-                              <div className="flex shrink-0 items-center gap-2">
-                                <span className="text-[8.5px] text-slate-400 tabular-nums">
-                                  {loDeg}°..{hiDeg}°
-                                </span>
-                                <span className={`w-12 text-right font-semibold tabular-nums ${valColor}`}>
-                                  {deg.toFixed(1)}°
-                                </span>
-                              </div>
+                          <div
+                            key={j.name}
+                            className="space-y-1 rounded-lg border border-[#eceef1] bg-[#fafafa] px-2 py-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate text-[9px] font-semibold text-slate-600">
+                                {j.name}
+                              </span>
+                              <span className={`shrink-0 text-[10px] font-bold tabular-nums ${valColor}`}>
+                                {deg.toFixed(1)}°
+                              </span>
                             </div>
                             <div
                               aria-label={`${j.name} limit bar`}
-                              className="h-1 w-full overflow-hidden rounded-full bg-slate-100"
+                              className="h-1 w-full overflow-hidden rounded-full bg-slate-200/80"
                             >
                               <div
                                 className={`h-full rounded-full transition-all duration-75 ${barColor}`}
                                 style={{ width: `${pct.toFixed(1)}%` }}
                               />
                             </div>
+                            <div className="flex items-center justify-between text-[7.5px] text-slate-400 tabular-nums">
+                              <span>{loDeg}°</span>
+                              <span>{hiDeg}°</span>
+                            </div>
                           </div>
                         );
                       })}
+                    </div>
 
-                      {/* End-Effector Gripper Row — Always Visible with Status Badge & Bar */}
-                      {chain.gripper && (
-                        <div
-                          aria-label="Live gripper telemetry"
-                          className="space-y-1 bg-emerald-50/35 px-3 py-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-slate-800">gripper</span>
-                              <span
-                                className={`rounded px-1.5 py-0.2 text-[8px] font-bold ${
-                                  gripperStateLabel === "CLOSED"
-                                    ? "bg-amber-100 text-amber-800"
-                                    : gripperStateLabel === "OPEN"
-                                      ? "bg-emerald-100 text-emerald-800"
-                                      : "bg-sky-100 text-sky-800"
-                                }`}
-                              >
-                                {gripperStateLabel}
-                              </span>
-                            </div>
-                            <span className="font-semibold text-emerald-700 tabular-nums">
-                              {(activeApertureM * 1000).toFixed(0)} / {(maxGripM * 1000).toFixed(0)} mm
+                    {/* End-Effector Gripper Row */}
+                    {chain.gripper && (
+                      <div
+                        aria-label="Live gripper telemetry"
+                        className="space-y-1 border-t border-[#eceef1] bg-emerald-50/40 px-3 py-2 font-mono text-[10px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-slate-800">gripper</span>
+                            <span
+                              className={`rounded px-1.5 py-0.2 text-[8px] font-bold ${
+                                gripperStateLabel === "CLOSED"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : gripperStateLabel === "OPEN"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-sky-100 text-sky-800"
+                              }`}
+                            >
+                              {gripperStateLabel}
                             </span>
                           </div>
-                          <div className="h-1 w-full overflow-hidden rounded-full bg-emerald-100">
-                            <div
-                              className="h-full rounded-full bg-emerald-500 transition-all duration-75"
-                              style={{ width: `${gripperPct.toFixed(1)}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Mobile Manipulator Base Telemetry Row */}
-                      {archetype === "mobile_manipulator" && (
-                        <div className="flex items-center justify-between bg-slate-50/70 px-3 py-1.5 text-[9.5px]">
-                          <span className="font-medium text-slate-600">mobile_base</span>
-                          <span className="font-semibold text-[#111317] tabular-nums">
-                            ({activeBasePose2D.x.toFixed(2)}, {activeBasePose2D.y.toFixed(2)}) m ·{" "}
-                            {Math.round(activeBasePose2D.theta * radToDeg)}°
+                          <span className="font-semibold text-emerald-700 tabular-nums">
+                            {(activeApertureM * 1000).toFixed(0)} / {(maxGripM * 1000).toFixed(0)} mm
                           </span>
                         </div>
-                      )}
-                    </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-100">
+                          <div
+                            className="h-full rounded-full bg-emerald-500 transition-all duration-75"
+                            style={{ width: `${gripperPct.toFixed(1)}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
               </div>

@@ -6,11 +6,14 @@ import {
   type RobotConfig,
 } from "@hiyelx/config-engine";
 import {
+  applyTargetFrameToChain,
   buildKinematicChainFromRobotConfig,
+  listControllableTargetFrames,
   orientationVectorDegreesToMat3,
   resolveMachineFrameTree,
   solveFk,
 } from "@hiyelx/kinematics-engine";
+import { evaluateDynamicWorld } from "../../features/simulation/sceneTypes.ts";
 
 function makeComposableArmGripperConfig(gripperParent: "world" | "arm-1", zMm: number): RobotConfig {
   return {
@@ -154,5 +157,213 @@ describe("v1.22 SE(3) Component Frame Tree (World -> Arm -> Gripper)", () => {
     expect(reparsed.config?.components[1]?.frame?.parent).toBe("arm-1");
     expect(reparsed.config?.components[1]?.frame?.translation.z).toBe(196);
     expect(reparsed.config?.components[2]?.frame?.geometry?.type).toBe("box");
+  });
+
+  it("keeps discrete 6-DOF mobile manipulator frames, gripper, and chassis locked to basePose2D with authored geometry parity and zero self-obstacles", () => {
+    const orionYaml = `schema_version: "2"
+backend: sim
+physics_engine: mujoco
+robot:
+  id: orion-m6-logistics
+  name: Orion M6 Mobile Logistics
+  version: "1.0.0"
+runtime:
+  tick_rate_hz: 50
+  log_level: INFO
+  history_retention_days: 7
+components:
+  - id: chassis_imu
+    category: spatial
+    model: sim.imu
+    depends_on: []
+    frame:
+      parent: world
+      translation: { x: 0, y: 0, z: 140 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 560, y: 420, z: 200 }
+    settings: {}
+  - id: wheel_left
+    category: actuator
+    model: sim.bldc
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 0, y: 210, z: -45 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 180, y: 55, z: 180 }
+    settings: { wheel_radius_m: 0.095, max_rpm: 120 }
+  - id: wheel_right
+    category: actuator
+    model: sim.bldc
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 0, y: -210, z: -45 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 180, y: 55, z: 180 }
+    settings: { wheel_radius_m: 0.095, max_rpm: 120 }
+  - id: safety_lidar
+    category: spatial
+    model: sim.range_sensor
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 230, y: 0, z: 120 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 80, y: 80, z: 65 }
+    settings: { min_range_m: 0.08, max_range_m: 8.0, fov_deg: 270 }
+  - id: arm_waist
+    category: actuator
+    model: sim.servo
+    depends_on: [chassis_imu]
+    frame:
+      parent: chassis_imu
+      translation: { x: 90, y: 0, z: 120 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 110, y: 110, z: 95 }
+    settings: { min_angle_deg: -170, max_angle_deg: 170, max_speed_deg_per_s: 150, max_torque_nm: 28 }
+  - id: arm_shoulder
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_waist]
+    frame:
+      parent: arm_waist
+      translation: { x: 0, y: 0, z: 110 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -115, max_angle_deg: 115, max_speed_deg_per_s: 130, max_torque_nm: 34 }
+  - id: arm_elbow
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_shoulder]
+    frame:
+      parent: arm_shoulder
+      translation: { x: 0, y: 0, z: 260 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -135, max_angle_deg: 135, max_speed_deg_per_s: 160, max_torque_nm: 24 }
+  - id: arm_forearm_roll
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_elbow]
+    frame:
+      parent: arm_elbow
+      translation: { x: 0, y: 0, z: 195 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -180, max_angle_deg: 180, max_speed_deg_per_s: 200, max_torque_nm: 14 }
+  - id: arm_wrist_pitch
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_forearm_roll]
+    frame:
+      parent: arm_forearm_roll
+      translation: { x: 0, y: 0, z: 95 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -120, max_angle_deg: 120, max_speed_deg_per_s: 200, max_torque_nm: 12 }
+  - id: arm_wrist_yaw
+    category: actuator
+    model: sim.servo
+    depends_on: [arm_wrist_pitch]
+    frame:
+      parent: arm_wrist_pitch
+      translation: { x: 0, y: 0, z: 75 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+    settings: { min_angle_deg: -180, max_angle_deg: 180, max_speed_deg_per_s: 240, max_torque_nm: 8 }
+  - id: tool_gripper
+    category: actuator
+    model: sim.gripper
+    depends_on: [arm_wrist_yaw]
+    frame:
+      parent: arm_wrist_yaw
+      translation: { x: 0, y: 0, z: 115 }
+      orientation: { type: ov_degrees, value: { x: 0, y: 0, z: 1, th: 0 } }
+      geometry: { type: box, x: 90, y: 50, z: 110 }
+    settings: { min_aperture_m: 0.0, max_aperture_m: 0.088, max_force_n: 40 }
+`;
+    const parsed = validateRobotConfigYaml(orionYaml);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const chain = buildKinematicChainFromRobotConfig(parsed.config)!;
+    expect(chain.archetype).toBe("mobile_manipulator");
+    // Authored chassis (0,0,0.14) + arm_waist (0.09,0,0.12) = (0.09, 0, 0.26)
+    expect(chain.joints[0]?.originXyz).toEqual([0.09, 0, 0.26]);
+    expect(chain.joints[2]?.originXyz).toEqual([0, 0, 0.26]);
+    expect(chain.toolOffsetXyz).toEqual([0, 0, 0]);
+    expect(chain.mobileBase?.trackWidthM).toBeCloseTo(0.42, 4);
+
+    // Controllable target frames expose tool_gripper with exact +115 mm offset (no double shift)
+    const frames = listControllableTargetFrames(parsed.config, chain);
+    expect(frames.map((f) => f.id)).toEqual(["tool0", "tool_gripper"]);
+    const applied = applyTargetFrameToChain(chain, parsed.config, "tool_gripper");
+    expect(applied.chain.joints[0]?.originXyz).toEqual([0.09, 0, 0.26]);
+    expect(applied.chain.toolOffsetXyz).toEqual([0, 0, 0.115]);
+
+    // Resolving Frame Tree at displaced mobile base (0.80, 0.20, 0) moves chassis, lidar, AND tool_gripper!
+    const tree = resolveMachineFrameTree(parsed.config, chain, {}, { x: 0.8, y: 0.2, theta: 0 });
+    expect(tree.plannerObstacles).toHaveLength(0);
+    expect(tree.attachedGripperNode?.id).toBe("tool_gripper");
+    expect(tree.nodeById.get("arm_waist")?.isArticulatedRigPart).toBe(true);
+    expect(tree.nodeById.get("wheel_left")?.isArticulatedRigPart).toBe(true);
+    expect(tree.nodeById.get("chassis_imu")?.attachedToMobileBase).toBe(true);
+    expect(tree.nodeById.get("chassis_imu")?.worldPositionM[0]).toBeCloseTo(0.8, 5);
+    expect(tree.nodeById.get("safety_lidar")?.worldPositionM[0]).toBeCloseTo(1.03, 5);
+    expect(tree.nodeById.get("tool_gripper")?.attachedToArmTip).toBe(true);
+    expect(tree.nodeById.get("tool_gripper")?.worldPositionM[0]).toBeCloseTo(0.89, 5);
+    expect(tree.nodeById.get("tool_gripper")?.worldPositionM[1]).toBeCloseTo(0.2, 5);
+    // 0.26 + 0.11 + 0.26 + 0.195 + 0.095 + 0.075 + 0.115 = 1.11 m
+    expect(tree.nodeById.get("tool_gripper")?.worldPositionM[2]).toBeCloseTo(1.11, 5);
+
+    // Floor-anchored conveyor (z = 0, height = 0.36) places conveyor-bound workpiece at z = 0.36 + halfH
+    // and free mobile-arena workpieces beyond 1.4 m are NOT clamped.
+    const worldEval = evaluateDynamicWorld(0, {
+      conveyors: [
+        {
+          id: "conv-infeed",
+          name: "Infeed Conveyor",
+          position: [1.35, 0, 0],
+          lengthM: 0.72,
+          widthM: 0.22,
+          heightM: 0.36,
+          yawDeg: 90,
+          running: false,
+          speedMps: 0.05,
+          accelMps2: 0,
+          maxSpeedMps: 0.4,
+          loopRespawn: true,
+        },
+      ],
+      workpieces: [
+        {
+          id: "parcel-belt",
+          name: "Belt Parcel",
+          shape: "box",
+          position: [1.35, 0, 0.39],
+          velocity: [0, 0, 0],
+          acceleration: [0, 0, 0],
+          sizeM: 0.06,
+          sizeXyz: [0.06, 0.06, 0.06],
+          massKg: 0.3,
+          color: "#eab308",
+          conveyorId: "conv-infeed",
+          beltOffsetM: 0,
+        },
+        {
+          id: "parcel-far",
+          name: "Far Shelf Parcel",
+          shape: "cube",
+          position: [2.25, -0.85, 0.42],
+          velocity: [0, 0, 0],
+          acceleration: [0, 0, 0],
+          sizeM: 0.06,
+          massKg: 0.3,
+          color: "#2563eb",
+          conveyorId: null,
+          beltOffsetM: 0,
+        },
+      ],
+      obstacles: [],
+      dropZone: [1.8, 0, 0.36],
+    });
+    expect(worldEval.workpieces[0]?.worldPos[2]).toBeCloseTo(0.39, 5);
+    expect(worldEval.workpieces[1]?.worldPos[0]).toBeCloseTo(2.25, 5);
   });
 });

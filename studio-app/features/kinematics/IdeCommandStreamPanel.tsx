@@ -12,7 +12,6 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import { studioCardClass } from "@hiyelx/ui";
 
 export type LiveLogLevel = "ok" | "info" | "warn" | "error";
 export type LiveLogCategory = "motion" | "gripper" | "pose" | "scene" | "safety" | "system";
@@ -227,10 +226,10 @@ export function IdeCommandStreamPanel({
   return (
     <div
       aria-label="Live IDE command stream"
-      className={studioCardClass(false, "overflow-hidden")}
+      className="overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] text-slate-100 shadow-xs"
     >
-      {/* Header Toolbar */}
-      <div className="flex items-center justify-between gap-1.5 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+      {/* HIYELX Obsidian Console Header Toolbar */}
+      <div className="flex items-center justify-between gap-1.5 border-b border-slate-800 bg-[#0f1624] px-3 py-2">
         <button
           type="button"
           aria-expanded={!collapsed}
@@ -242,11 +241,11 @@ export function IdeCommandStreamPanel({
           ) : (
             <ChevronDown className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
           )}
-          <Activity className="h-3.5 w-3.5 shrink-0 text-[#2563eb]" aria-hidden="true" />
-          <span className="truncate font-mono text-[9.5px] font-semibold tracking-wider text-slate-700 uppercase">
+          <Activity className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+          <span className="truncate font-mono text-[9.5px] font-semibold tracking-wider text-slate-200 uppercase">
             Execution Trace
           </span>
-          <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-600 tabular-nums">
+          <span className="rounded-full border border-slate-700 bg-slate-800/90 px-1.5 py-0.2 font-mono text-[8.5px] font-semibold text-slate-300 tabular-nums">
             {filteredEvents.length === sourceEvents.length
               ? `${sourceEvents.length} event${sourceEvents.length === 1 ? "" : "s"}`
               : `${filteredEvents.length}/${sourceEvents.length}`}
@@ -262,8 +261,8 @@ export function IdeCommandStreamPanel({
             onClick={togglePause}
             className={`rounded p-1 transition ${
               paused
-                ? "bg-amber-100 text-amber-800"
-                : "text-slate-400 hover:bg-slate-200/70 hover:text-[#111317]"
+                ? "bg-amber-500/20 text-amber-300"
+                : "text-slate-400 hover:bg-slate-800 hover:text-white"
             }`}
           >
             {paused ? <Play className="h-3 w-3" aria-hidden="true" /> : <Pause className="h-3 w-3" aria-hidden="true" />}
@@ -274,10 +273,10 @@ export function IdeCommandStreamPanel({
             title="Copy filtered events as JSONL"
             disabled={filteredEvents.length === 0}
             onClick={handleCopyLogs}
-            className="rounded p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-[#111317] disabled:opacity-40"
+            className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:opacity-35"
           >
             {copiedJsonl ? (
-              <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+              <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
             ) : (
               <Copy className="h-3 w-3" aria-hidden="true" />
             )}
@@ -288,7 +287,7 @@ export function IdeCommandStreamPanel({
             title="Export filtered events (.jsonl)"
             disabled={filteredEvents.length === 0}
             onClick={handleDownloadLogs}
-            className="rounded p-1 text-slate-400 transition hover:bg-slate-200/70 hover:text-[#111317] disabled:opacity-40"
+            className="rounded p-1 text-slate-400 transition hover:bg-slate-800 hover:text-white disabled:opacity-35"
           >
             <Download className="h-3 w-3" aria-hidden="true" />
           </button>
@@ -303,7 +302,7 @@ export function IdeCommandStreamPanel({
                 setExpandedId(null);
                 onClear();
               }}
-              className="rounded p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+              className="rounded p-1 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300"
             >
               <Trash2 className="h-3 w-3" aria-hidden="true" />
             </button>
@@ -313,9 +312,9 @@ export function IdeCommandStreamPanel({
 
       {!collapsed && (
         <>
-          {/* Filter Pills + Search Row (compact when idle, full controls when events exist) */}
+          {/* Filter Pills + Search Row */}
           {sourceEvents.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#eceef1] bg-white px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 bg-[#0d131f] px-2.5 py-1.5">
               <div role="group" aria-label="Command stream filters" className="flex items-center gap-1">
                 {(
                   [
@@ -334,10 +333,10 @@ export function IdeCommandStreamPanel({
                       filter === f.id
                         ? f.id === "errors" && errorCount > 0
                           ? "bg-rose-600 text-white"
-                          : "bg-[#111317] text-white"
+                          : "bg-[#2563eb] text-white"
                         : f.id === "errors" && errorCount > 0
-                          ? "bg-rose-50 text-rose-700 hover:bg-rose-100"
-                          : "bg-[#f4f5f6] text-slate-600 hover:bg-slate-200/80 hover:text-[#111317]"
+                          ? "bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+                          : "bg-slate-800/80 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
                     }`}
                   >
                     {f.label}
@@ -346,36 +345,36 @@ export function IdeCommandStreamPanel({
               </div>
 
               <label className="relative flex min-w-[96px] flex-1 items-center">
-                <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-slate-400" aria-hidden="true" />
+                <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-slate-500" aria-hidden="true" />
                 <input
                   type="text"
                   aria-label="Filter command stream"
                   placeholder="Filter..."
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  className="w-full rounded-md border border-[#e2e5e9] bg-[#fafafa] py-0.5 pr-1.5 pl-5 font-mono text-[9.5px] text-[#111317] outline-none focus:border-[#2563eb] focus:bg-white"
+                  className="w-full rounded-md border border-slate-700/80 bg-[#0b0f17] py-0.5 pr-1.5 pl-5 font-mono text-[9.5px] text-slate-100 outline-none placeholder:text-slate-500 focus:border-[#2563eb]"
                 />
               </label>
             </div>
           )}
 
-          {/* Console Log Body — Calm single-line idle state, high-density structured trace when active */}
+          {/* Console Log Body */}
           {sourceEvents.length === 0 ? (
-            <div className="bg-[#fafafa] px-3 py-2.5 text-[10.5px] text-slate-500">
-              No execution events yet. Run a Python SDK script or trigger a motion command to inspect real-time steps and faults here.
+            <div className="bg-[#0b0f17] px-3 py-3 font-mono text-[10px] leading-relaxed text-slate-400">
+              Awaiting telemetry stream. Run a Python SDK script or jog the robot to inspect live step commands and faults.
             </div>
           ) : filteredEvents.length === 0 ? (
-            <div className="bg-[#0f172a] px-3 py-4 text-center font-mono text-[10px] text-slate-400">
+            <div className="bg-[#0b0f17] px-3 py-4 text-center font-mono text-[10px] text-slate-400">
               No log entries match the active filter.
             </div>
           ) : (
-            <ul className="max-h-56 divide-y divide-slate-800/80 overflow-y-auto bg-[#0f172a] font-mono text-[9.5px] text-slate-200">
+            <ul className="max-h-60 divide-y divide-slate-800/70 overflow-y-auto bg-[#0b0f17] font-mono text-[9.5px] text-slate-200">
               {filteredEvents.map((ev) => {
                 const expanded = expandedId === ev.id;
                 const src = formatSourceTag(ev.source);
                 const deltaText = formatDeltaMs(ev.deltaMs);
                 return (
-                  <li key={ev.id} className="transition-colors hover:bg-slate-800/60">
+                  <li key={ev.id} className="transition-colors hover:bg-slate-800/45">
                     <button
                       type="button"
                       aria-expanded={expanded}
@@ -411,12 +410,12 @@ export function IdeCommandStreamPanel({
                               {ev.command}
                             </span>
                             {ev.count > 1 && (
-                              <span className="shrink-0 rounded bg-slate-700/90 px-1 text-[8px] text-sky-300">
+                              <span className="shrink-0 rounded bg-slate-800 px-1 text-[8px] text-sky-300">
                                 ×{ev.count}
                               </span>
                             )}
                           </div>
-                          <span className="shrink-0 text-[8.5px] text-slate-400 tabular-nums">
+                          <span className="shrink-0 text-[8.5px] text-slate-500 tabular-nums">
                             {ev.time}
                           </span>
                         </div>
@@ -465,8 +464,8 @@ export function IdeCommandStreamPanel({
 
       {/* Footer Bridge to Observe */}
       {onOpenObserve && (
-        <div className="flex items-center justify-between gap-2 border-t border-[#eceef1] bg-[#fafafa] px-3 py-2">
-          <span className="font-mono text-[9.5px] text-slate-500">
+        <div className="flex items-center justify-between gap-2 border-t border-slate-800 bg-[#0f1624] px-3 py-2">
+          <span className="font-mono text-[9.5px] text-slate-400">
             {recordedRunCount
               ? `${recordedRunCount} recorded run${recordedRunCount === 1 ? "" : "s"}`
               : "Program runs auto-record to Observe"}
@@ -475,7 +474,7 @@ export function IdeCommandStreamPanel({
             type="button"
             aria-label="Open live runs in Observe"
             onClick={onOpenObserve}
-            className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-[#2563eb] hover:underline"
+            className="inline-flex items-center gap-1 rounded-md bg-[#2563eb]/20 px-2 py-0.5 font-mono text-[9.5px] font-semibold text-sky-300 transition hover:bg-[#2563eb] hover:text-white"
           >
             Open in Observe
             <ArrowRight className="h-3 w-3" aria-hidden="true" />

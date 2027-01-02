@@ -201,7 +201,10 @@ import {
   type StoredStudioProject,
 } from "../../../../features/projects/projectLibrary.ts";
 import { ProjectsHubView } from "../../../../features/projects/ProjectsHubView.tsx";
-import { ReplayTimelineView } from "../../../../features/replay/ReplayTimelineView.tsx";
+import {
+  ReplayTimelineView,
+  runBelongsToMachine,
+} from "../../../../features/replay/ReplayTimelineView.tsx";
 import {
   buildFreshTenantSnapshot,
   loadTenantAccountSnapshot,
@@ -706,6 +709,8 @@ function StudioWorkbench() {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [liveHistoryRuns, setLiveHistoryRuns] = useState<readonly ReplayRunSummary[]>([]);
   const [liveReplayTimeline, setLiveReplayTimeline] = useState<ReplayTimeline | null>(null);
+  const [liveReplayLoading, setLiveReplayLoading] = useState<boolean>(false);
+  const [liveReplayError, setLiveReplayError] = useState<string | null>(null);
   const [observeProof, setObserveProof] = useState<ObserveProofResponse | null>(null);
   const [localHilReports, setLocalHilReports] = useState<readonly HilComparisonReport[]>([]);
   const [pendingObserveRunId, setPendingObserveRunId] = useState<string | null>(null);
@@ -1811,11 +1816,43 @@ function StudioWorkbench() {
   // Automatically refresh persisted runs & Observe proof surfaces whenever entering Observe online
   useEffect(() => {
     if (activeSection === "observe" && connectedOrigin && apiClientRef.current) {
-      void handleRefreshHistoryRuns();
+      void handleRefreshHistoryRuns(pendingObserveRunId ?? undefined);
       void handleRefreshObserveProof();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSection, connectedOrigin]);
+
+  // Automatically pull new IDE Python / StudioHost recorded runs into Observe as soon as they appear
+  const lastRecordedRunCountRef = useRef<number>(0);
+  useEffect(() => {
+    const count = liveExternalState?.recorded_run_count ?? 0;
+    if (!connectedOrigin || !apiClientRef.current) {
+      lastRecordedRunCountRef.current = 0;
+      return;
+    }
+    if (count > 0 && count !== lastRecordedRunCountRef.current) {
+      lastRecordedRunCountRef.current = count;
+      void handleRefreshHistoryRuns();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveExternalState?.recorded_run_count, connectedOrigin]);
+
+  // Also refresh Observe runs when a local IDE scene/route finishes running via StudioHost
+  const lastProjectRunStatusRef = useRef<string | null>(null);
+  useEffect(() => {
+    const status = projectRunStatus?.status ?? null;
+    if (
+      status &&
+      status !== lastProjectRunStatusRef.current &&
+      (status === "completed" || status === "failed" || status === "stopped") &&
+      connectedOrigin &&
+      apiClientRef.current
+    ) {
+      void handleRefreshHistoryRuns();
+    }
+    lastProjectRunStatusRef.current = status;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectRunStatus?.status, connectedOrigin]);
   const inHub = activeView === "projects";
   const inFleetConsole =
     activeView === "projects" ||
@@ -4987,21 +5024,47 @@ function StudioWorkbench() {
     }
   }
 
-  async function handleRefreshHistoryRuns() {
+  async function handleRefreshHistoryRuns(preferredRunId?: string) {
     const client = apiClientRef.current;
     if (client === null) return;
+    setLiveReplayLoading(true);
+    setLiveReplayError(null);
     try {
       const runs = await client.fetchHistoryRuns();
       setLiveHistoryRuns(runs);
-      const firstRun = runs[0];
-      if (firstRun !== undefined) {
-        const timeline = await client.fetchRunReplay(firstRun.run_id);
-        setLiveReplayTimeline(timeline);
+      const machineTokens = [
+        activeMachineId,
+        activeProjectId,
+        activeMachineRecord.slug,
+        effectiveRobotConfig?.robot.id,
+        effectiveRobotConfig?.robot.name,
+        activeMachineRecord.name,
+      ];
+      const preferred =
+        (preferredRunId ? runs.find((r) => r.run_id === preferredRunId) : undefined) ??
+        runs.find((r) => runBelongsToMachine(r, machineTokens, true)) ??
+        runs[0];
+      if (preferred !== undefined) {
+        try {
+          const timeline = await client.fetchRunReplay(preferred.run_id);
+          setLiveReplayTimeline(timeline);
+          setLiveReplayError(null);
+        } catch (err) {
+          setLiveReplayError(
+            err instanceof Error
+              ? err.message
+              : "Could not load 3D replay frames from StudioHost.",
+          );
+        }
       } else {
         setLiveReplayTimeline(null);
       }
-    } catch {
-      // Keep previous read-only snapshot if history is momentarily unavailable.
+    } catch (err) {
+      setLiveReplayError(
+        err instanceof Error ? err.message : "StudioHost history endpoint unavailable.",
+      );
+    } finally {
+      setLiveReplayLoading(false);
     }
   }
 
@@ -5031,11 +5094,17 @@ function StudioWorkbench() {
   async function handleSelectHistoryRun(runId: string) {
     const client = apiClientRef.current;
     if (client === null) return;
+    setLiveReplayLoading(true);
+    setLiveReplayError(null);
     try {
       const timeline = await client.fetchRunReplay(runId);
       setLiveReplayTimeline(timeline);
-    } catch {
-      // Sanitized failure: keep last valid timeline.
+    } catch (err) {
+      setLiveReplayError(
+        err instanceof Error ? err.message : "Could not load 3D replay timeline for selected run.",
+      );
+    } finally {
+      setLiveReplayLoading(false);
     }
   }
 
@@ -6745,7 +6814,7 @@ function StudioWorkbench() {
             onOpenConnect={handleOpenPythonConnect}
             onOpenObserve={(runId) => {
               setPendingObserveRunId(runId ?? null);
-              void handleRefreshHistoryRuns();
+              void handleRefreshHistoryRuns(runId);
               setActiveView("replay");
             }}
             onOpenWorkspaceSettings={() => handleOpenWorkspaceSettings("general")}
@@ -6834,12 +6903,14 @@ function StudioWorkbench() {
             liveTimeline={liveReplayTimeline}
             localTimelines={activeLocalReplayTimelines}
             initialSelectedRunId={pendingObserveRunId}
+            isLoadingTimeline={liveReplayLoading}
+            timelineError={liveReplayError}
             onSelectRun={(runId) => {
               setPendingObserveRunId(runId);
               void handleSelectHistoryRun(runId);
             }}
             onRefreshRuns={() => {
-              void handleRefreshHistoryRuns();
+              void handleRefreshHistoryRuns(pendingObserveRunId ?? undefined);
             }}
             onCorrelateFault={(record) => {
               appendDiagnosticLog(record, activeMachineId);

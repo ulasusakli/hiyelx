@@ -151,45 +151,51 @@ export function PraxisPlannerPanel({
   }
 
   return (
-    <div aria-label="HIYELX Praxis Spatial Intelligence Planner" className="space-y-3">
-      {/* Brand Header Card */}
-      <div className="rounded-xl border border-indigo-200/80 bg-gradient-to-br from-slate-950 via-[#111827] to-[#1e1b4b] p-3 text-white shadow-xs">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-white/10 text-sky-300 ring-1 ring-white/15">
+    <div aria-label="HIYELX Praxis Spatial Intelligence Planner" className="space-y-2.5">
+      {/* Authentic HIYELX Obsidian Spatial Intelligence Header */}
+      <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] text-white shadow-xs">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800/90 px-3 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[#2563eb]/20 text-sky-400 ring-1 ring-[#2563eb]/40">
               <Compass className="h-4 w-4" aria-hidden="true" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <h3 className="text-[12px] font-bold tracking-tight text-white">HIYELX Praxis</h3>
-                <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[8.5px] font-semibold tracking-wider text-sky-300 uppercase">
-                  HIYELX SI
+                <h3 className="truncate text-[12px] font-bold tracking-tight text-white">
+                  HIYELX Praxis
+                </h3>
+                <span className="rounded bg-[#2563eb]/25 px-1.5 py-0.2 font-mono text-[8.5px] font-semibold tracking-wider text-sky-300 uppercase">
+                  SI
                 </span>
               </div>
-              <p className="font-mono text-[9.5px] text-slate-300">
-                Spatial Intent → 50 Hz Motion &amp; Python Code
+              <p className="truncate font-mono text-[9px] text-slate-400">
+                Intent → 50 Hz Plan · Python SDK
               </p>
             </div>
           </div>
-          <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-300">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 font-mono text-[8.5px] font-semibold text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
             LOCAL SI
           </span>
         </div>
 
-        {/* Grounded Environment Context Strip (Single Source of Truth in Configure) */}
-        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 font-mono text-[9.5px] text-slate-300">
-          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-            <Layers className="h-3 w-3 shrink-0 text-sky-400" aria-hidden="true" />
-            <span className="truncate">
+        {/* Grounded Environment Telemetry Pills */}
+        <div className="flex items-center justify-between gap-2 bg-[#0f1624] px-3 py-2 font-mono text-[9.5px]">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-slate-300">
+            <span className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 text-[9px] text-sky-300">
+              <Layers className="h-2.5 w-2.5" aria-hidden="true" />
+              {targetFrameId}
+            </span>
+            <span className="text-[9px] text-slate-400">
               {scene.workpieces.length + liveWorldObjects.length} obj · {sceneZones.length} zones ·{" "}
               {scene.obstacles.length} obs
             </span>
-          </span>
+          </div>
           {onOpenBuilderEnvironment && (
             <button
               type="button"
               onClick={onOpenBuilderEnvironment}
-              className="inline-flex shrink-0 items-center gap-0.5 text-sky-300 transition hover:text-white"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-300 transition hover:bg-slate-800 hover:text-white"
             >
               Configure
               <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
@@ -198,84 +204,94 @@ export function PraxisPlannerPanel({
         </div>
       </div>
 
-      {/* Natural Language Motion Prompt */}
+      {/* Unified Spatial Intent Composer + Compact 2-Column Quick Presets */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           onCompileAndRun();
         }}
-        className={studioCardClass(false, "space-y-2 p-3")}
+        className={studioCardClass(false, "overflow-hidden bg-white")}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-3 py-1.5">
           <label
             htmlFor="hiyelx-praxis-prompt"
-            className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase"
+            className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase"
           >
-            Motion Intent (TR / EN)
+            <span className="h-2 w-0.5 rounded-full bg-[#2563eb]" aria-hidden="true" />
+            Spatial Intent (TR / EN)
           </label>
-          <span className="font-mono text-[9px] text-slate-400">⌘↵ to plan</span>
+          <span className="rounded border border-[#e2e5e9] bg-white px-1.5 py-0.2 font-mono text-[8.5px] text-slate-500">
+            ⌘↵ Plan
+          </span>
         </div>
-        <textarea
-          id="hiyelx-praxis-prompt"
-          aria-label="HIYELX Praxis task instruction"
-          rows={3}
-          value={prompt}
-          onChange={(e) => onChangePrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-              e.preventDefault();
-              onCompileAndRun();
-            }
-          }}
-          placeholder='e.g. "Mavi küpü al yeşil alana bırak" or "Pick the blue cube and place it in the green zone"'
-          className="w-full resize-none rounded-lg border border-[#d6dae0] bg-[#fafafa] p-2 text-[11px] leading-relaxed text-[#111317] outline-none transition focus:border-[#2563eb] focus:bg-white"
-        />
-        <button
-          type="submit"
-          className={studioButtonClass("primary", "sm", "w-full font-semibold")}
-        >
-          <Play className="h-3.5 w-3.5" aria-hidden="true" />
-          Plan Motion &amp; Generate Python
-        </button>
-      </form>
 
-      {/* Quick Archetype Prompts */}
-      <div className={studioCardClass(false, "space-y-2 p-3")}>
-        <span className="inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold tracking-wider text-slate-500 uppercase">
-          <Sparkles className="h-3 w-3 text-[#2563eb]" aria-hidden="true" />
-          Quick Spatial Tasks
-        </span>
-        <div className="space-y-1.5">
-          {samplePrompts.map((sample) => (
-            <button
-              key={sample.label}
-              type="button"
-              onClick={() => {
-                onChangePrompt(sample.prompt);
-                onCompileAndRun(sample.prompt);
-              }}
-              className="flex w-full flex-col rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2.5 py-1.5 text-left transition hover:border-[#2563eb]/50 hover:bg-blue-50/40"
-            >
-              <span className="font-mono text-[9px] font-semibold text-[#2563eb]">
-                {sample.label}
+        <div className="space-y-2.5 p-2.5">
+          <textarea
+            id="hiyelx-praxis-prompt"
+            aria-label="HIYELX Praxis task instruction"
+            rows={2}
+            value={prompt}
+            onChange={(e) => onChangePrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                e.preventDefault();
+                onCompileAndRun();
+              }
+            }}
+            placeholder='e.g. "Mavi küpü al yeşil alana bırak" or "Pick blue cube and place in green zone"'
+            className="w-full resize-none rounded-lg border border-[#d6dae0] bg-[#fafafa] px-2.5 py-2 text-[11px] leading-relaxed text-[#111317] outline-none transition focus:border-[#2563eb] focus:bg-white"
+          />
+
+          <button
+            type="submit"
+            className={studioButtonClass("primary", "sm", "w-full font-semibold")}
+          >
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            Plan Motion &amp; Generate Python
+          </button>
+
+          {/* Compact 2-Column Quick Spatial Tasks */}
+          {samplePrompts.length > 0 && (
+            <div className="space-y-1.5 border-t border-[#eceef1] pt-2">
+              <span className="inline-flex items-center gap-1 font-mono text-[8.5px] font-semibold tracking-wider text-slate-400 uppercase">
+                <Sparkles className="h-2.5 w-2.5 text-[#2563eb]" aria-hidden="true" />
+                Quick Spatial Tasks
               </span>
-              <span className="mt-0.5 text-[10.5px] leading-snug text-slate-700">
-                {sample.prompt}
-              </span>
-            </button>
-          ))}
+              <div className="grid grid-cols-2 gap-1.5">
+                {samplePrompts.map((sample) => (
+                  <button
+                    key={sample.label}
+                    type="button"
+                    title={sample.prompt}
+                    onClick={() => {
+                      onChangePrompt(sample.prompt);
+                      onCompileAndRun(sample.prompt);
+                    }}
+                    className="group flex flex-col rounded-lg border border-[#e2e5e9] bg-[#fafafa] px-2 py-1.5 text-left transition hover:border-[#2563eb] hover:bg-blue-50/40"
+                  >
+                    <span className="truncate font-mono text-[9px] font-semibold text-[#111317] group-hover:text-[#2563eb]">
+                      {sample.label}
+                    </span>
+                    <span className="mt-0.5 line-clamp-2 text-[9.5px] leading-tight text-slate-500">
+                      {sample.prompt}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      </form>
 
       {/* Compiled Spatial Plan Steps */}
       {lastResult && (
         <div
           aria-label="HIYELX Praxis plan result"
-          className={studioCardClass(false, "space-y-2 p-3")}
+          className={studioCardClass(false, "overflow-hidden bg-white")}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-3 py-1.5">
             <span
-              className={`inline-flex items-center gap-1 font-mono text-[10px] font-semibold ${
+              className={`inline-flex items-center gap-1 font-mono text-[9.5px] font-semibold ${
                 lastResult.ok ? "text-emerald-700" : "text-amber-700"
               }`}
             >
@@ -286,78 +302,81 @@ export function PraxisPlannerPanel({
               )}
               {lastResult.ok ? "50 Hz Plan Compiled" : "Environment Missing Item"}
             </span>
-            <span className="font-mono text-[9.5px] text-slate-400">
+            <span className="rounded bg-slate-200/70 px-1.5 py-0.2 font-mono text-[8.5px] font-semibold text-slate-600">
               {lastResult.steps.length} steps
             </span>
           </div>
-          <p className="text-[10.5px] leading-snug text-slate-600">{lastResult.summary}</p>
 
-          {lastResult.actions.length > 0 && (
-            <ol aria-label="Praxis compiled actions" className="space-y-1.5">
-              {lastResult.actions.map((act) => (
-                <li
-                  key={act.index}
-                  className={`rounded-lg border px-2.5 py-1.5 text-[10.5px] ${
-                    act.status === "ready"
-                      ? "border-emerald-200/80 bg-emerald-50/40 text-slate-800"
-                      : act.status === "warning"
-                        ? "border-amber-200 bg-amber-50/50 text-amber-950"
-                        : "border-rose-200 bg-rose-50/50 text-rose-950"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="font-semibold">
-                      {act.index}. {act.summary}
-                    </span>
-                    <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 font-mono text-[8.5px] uppercase">
-                      {act.intent.replace(/_/g, " ")}
-                    </span>
-                  </div>
-                  {act.detail && <p className="mt-0.5 text-[10px] opacity-80">{act.detail}</p>}
-                </li>
-              ))}
-            </ol>
-          )}
+          <div className="space-y-2 p-2.5">
+            <p className="text-[10.5px] leading-snug text-slate-600">{lastResult.summary}</p>
 
-          {lastResult.missingEntities.length > 0 && onAddMissingEntity && (
-            <div className="space-y-1.5 border-t border-[#eceef1] pt-2">
-              <p className="font-mono text-[9px] font-semibold tracking-wider text-rose-700 uppercase">
-                Quick-Add to Working Environment
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {lastResult.missingEntities.map((item) => (
-                  <button
-                    key={`${item.kind}-${item.colorName}-${item.shape}`}
-                    type="button"
-                    onClick={() => onAddMissingEntity(item)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-semibold text-blue-800 transition hover:bg-[#2563eb] hover:text-white"
+            {lastResult.actions.length > 0 && (
+              <ol aria-label="Praxis compiled actions" className="space-y-1">
+                {lastResult.actions.map((act) => (
+                  <li
+                    key={act.index}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${
+                      act.status === "ready"
+                        ? "border-emerald-200/80 bg-emerald-50/35 text-slate-800"
+                        : act.status === "warning"
+                          ? "border-amber-200 bg-amber-50/50 text-amber-950"
+                          : "border-rose-200 bg-rose-50/50 text-rose-950"
+                    }`}
                   >
-                    <span
-                      className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: item.colorHex }}
-                    />
-                    <Plus className="h-3 w-3" aria-hidden="true" />
-                    Add {item.label}
-                  </button>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-semibold">
+                        {act.index}. {act.summary}
+                      </span>
+                      <span className="shrink-0 rounded bg-white/90 px-1.5 py-0.2 font-mono text-[8px] font-semibold uppercase">
+                        {act.intent.replace(/_/g, " ")}
+                      </span>
+                    </div>
+                    {act.detail && <p className="mt-0.5 text-[9.5px] opacity-80">{act.detail}</p>}
+                  </li>
                 ))}
+              </ol>
+            )}
+
+            {lastResult.missingEntities.length > 0 && onAddMissingEntity && (
+              <div className="space-y-1.5 border-t border-[#eceef1] pt-2">
+                <p className="font-mono text-[9px] font-semibold tracking-wider text-rose-700 uppercase">
+                  Quick-Add to Working Environment
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {lastResult.missingEntities.map((item) => (
+                    <button
+                      key={`${item.kind}-${item.colorName}-${item.shape}`}
+                      type="button"
+                      onClick={() => onAddMissingEntity(item)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] font-semibold text-blue-800 transition hover:bg-[#2563eb] hover:text-white"
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.colorHex }}
+                      />
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      Add {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
-      {/* Generated HiyelxProgram Python Code Card */}
+      {/* Generated HiyelxProgram Python Code Deck */}
       <div
         aria-label="HIYELX Praxis generated Python code"
-        className={studioCardClass(false, "overflow-hidden")}
+        className="overflow-hidden rounded-xl border border-slate-800 bg-[#0b0f17] shadow-xs"
       >
-        <div className="flex items-center justify-between gap-2 border-b border-[#eceef1] bg-[#fafafa] px-3 py-2">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-[#0f1624] px-3 py-1.5">
           <button
             type="button"
             onClick={() => setCodeExpanded((v) => !v)}
-            className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-slate-600 uppercase hover:text-[#111317]"
+            className="inline-flex items-center gap-1.5 font-mono text-[9.5px] font-semibold tracking-wider text-slate-200 uppercase hover:text-white"
           >
-            <Code2 className="h-3.5 w-3.5 text-[#2563eb]" aria-hidden="true" />
+            <Code2 className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
             Generated HiyelxProgram
           </button>
           <div className="flex items-center gap-1">
@@ -365,10 +384,10 @@ export function PraxisPlannerPanel({
               type="button"
               aria-label="Copy Praxis Python code"
               onClick={handleCopyCode}
-              className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 transition hover:border-[#2563eb] hover:text-[#2563eb]"
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-200 transition hover:border-sky-400 hover:text-white"
             >
               {copiedCode ? (
-                <Check className="h-2.5 w-2.5 text-emerald-600" aria-hidden="true" />
+                <Check className="h-2.5 w-2.5 text-emerald-400" aria-hidden="true" />
               ) : (
                 <Copy className="h-2.5 w-2.5" aria-hidden="true" />
               )}
@@ -379,7 +398,7 @@ export function PraxisPlannerPanel({
               aria-label="Download Praxis Python file"
               title="Download runnable .py script"
               onClick={handleDownloadCode}
-              className="inline-flex items-center gap-1 rounded border border-[#e2e5e9] bg-white px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-700 transition hover:border-[#111317] hover:text-[#111317]"
+              className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-200 transition hover:border-sky-400 hover:text-white"
             >
               <Download className="h-2.5 w-2.5" aria-hidden="true" />
               .py
@@ -387,7 +406,7 @@ export function PraxisPlannerPanel({
           </div>
         </div>
         {codeExpanded && (
-          <pre className="max-h-56 overflow-auto bg-[#0f172a] p-2.5 font-mono text-[9.5px] leading-relaxed text-slate-100">
+          <pre className="max-h-52 overflow-auto bg-[#0b0f17] p-2.5 font-mono text-[9.5px] leading-relaxed text-slate-200">
             <code>{compiledPython}</code>
           </pre>
         )}

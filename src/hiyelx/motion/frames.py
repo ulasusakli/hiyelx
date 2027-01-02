@@ -373,8 +373,77 @@ def _is_primary_arm_component(comp: ComponentDefinition) -> bool:
     )
 
 
+def _is_wheel_component_frame(comp: ComponentDefinition) -> bool:
+    lower = comp.id.value.lower()
+    return (
+        "wheel" in lower
+        or "traction" in lower
+        or "drive_motor" in lower
+        or (comp.model == "sim.bldc" and ("left" in lower or "right" in lower))
+    )
+
+
+def _discrete_joint_components(config: RobotConfig) -> tuple[ComponentDefinition, ...]:
+    return tuple(
+        c
+        for c in config.components
+        if c.category.value == "actuator"
+        and not _is_wheel_component_frame(c)
+        and (
+            c.model in {"sim.servo", "sim.bldc", "mock.motor"}
+            or c.model.startswith("motor.dynamixel")
+        )
+    )
+
+
 def _find_primary_arm(config: RobotConfig) -> ComponentDefinition | None:
-    return next((c for c in config.components if _is_primary_arm_component(c)), None)
+    integrated = next((c for c in config.components if _is_primary_arm_component(c)), None)
+    if integrated is not None:
+        return integrated
+    discrete = _discrete_joint_components(config)
+    if len(discrete) >= 2:
+        return discrete[-1]
+    return None
+
+
+def _has_mobile_base(config: RobotConfig) -> bool:
+    wheel_count = sum(1 for c in config.components if _is_wheel_component_frame(c))
+    if wheel_count >= 2:
+        return True
+    design_ref = (config.robot.design_ref or "").lower()
+    return any(tok in design_ref for tok in ("hera-m6", "lagari-r2", "nike-r2", "rover-diff"))
+
+
+def _is_robot_rig_component(
+    comp: ComponentDefinition,
+    config: RobotConfig,
+    comp_by_id: dict[str, ComponentDefinition] | None = None,
+) -> bool:
+    if _is_primary_arm_component(comp) or _is_wheel_component_frame(comp):
+        return True
+    discrete_ids = {c.id.value for c in _discrete_joint_components(config)}
+    if comp.id.value in discrete_ids:
+        return True
+    if _has_mobile_base(config):
+        lower = comp.id.value.lower()
+        if (
+            comp.model in {"sim.imu", "sim.range_sensor"}
+            or comp.category.value in {"spatial", "feedback"}
+            or any(tok in lower for tok in ("chassis", "base_imu", "encoder", "lidar", "wheel"))
+        ):
+            return True
+        if comp_by_id is not None and comp.frame is not None:
+            cur = comp.frame.parent
+            visited: set[str] = {comp.id.value}
+            while cur and cur != "world" and cur not in visited:
+                visited.add(cur)
+                parent_comp = comp_by_id.get(cur)
+                if parent_comp is None:
+                    break
+                if _is_robot_rig_component(parent_comp, config, None):
+                    return True
+                cur = parent_comp.frame.parent if parent_comp.frame is not None else "world"
+    return False
 
 
 def _ancestor_chain_to_arm(
@@ -436,7 +505,7 @@ def list_controllable_target_frames(config: RobotConfig) -> tuple[str, ...]:
     if primary_arm is None:
         return ("tool0",)
     arm_id = primary_arm.id.value
-    result: list[str] = [arm_id]
+    result: list[str] = [arm_id if _is_primary_arm_component(primary_arm) else "tool0"]
     for comp in config.components:
         cid = comp.id.value
         if cid == arm_id:
@@ -465,9 +534,15 @@ def resolve_target_frame_chain(
     arm_id = primary_arm.id.value if primary_arm is not None else None
     tree = FrameTree.from_robot_config(config)
 
-    # Apply primary arm's world base offset onto joint 0 if mounted away from (0, 0, 0).
+    # Apply integrated primary arm's world base offset onto joint 0 if mounted away from (0, 0, 0).
+    # Discrete-joint chains already compose their ancestor chassis/pedestal offset into joint 0.
     adjusted_joints = base_chain.joints
-    if primary_arm is not None and primary_arm.frame is not None and adjusted_joints:
+    if (
+        primary_arm is not None
+        and _is_primary_arm_component(primary_arm)
+        and primary_arm.frame is not None
+        and adjusted_joints
+    ):
         arm_world = tree.world_pose(primary_arm.id.value)
         if abs(arm_world.x) > 1e-6 or abs(arm_world.y) > 1e-6 or abs(arm_world.z) > 1e-6:
             j0 = adjusted_joints[0]
@@ -568,7 +643,11 @@ def extract_frame_obstacles(
         if comp.frame is None or comp.frame.geometry is None:
             continue
         cid = comp.id.value
-        if cid == arm_id or _ancestor_chain_to_arm(cid, comp_by_id, arm_id) is not None:
+        if (
+            cid == arm_id
+            or _ancestor_chain_to_arm(cid, comp_by_id, arm_id) is not None
+            or _is_robot_rig_component(comp, config, comp_by_id)
+        ):
             continue
         geom = comp.frame.geometry
         world_pose = tree.world_pose(cid)
